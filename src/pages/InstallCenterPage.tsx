@@ -1,0 +1,236 @@
+import { doc, onSnapshot } from 'firebase/firestore';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  HelpCircle,
+  Info,
+  Monitor,
+  Smartphone,
+  TabletSmartphone,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { HaxchatLogo } from '../components/HaxchatLogo';
+import { useAuth } from '../contexts/AuthContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { db } from '../lib/firebase';
+import { DEFAULT_PWA_CONFIG, type PwaConfig } from '../lib/types';
+
+type PlatformTab = 'android' | 'ios' | 'desktop';
+
+function detectInitialPlatform(): PlatformTab {
+  if (typeof navigator === 'undefined') return 'desktop';
+  const ua = navigator.userAgent.toLowerCase();
+  if (/iphone|ipad|ipod/.test(ua)) return 'ios';
+  if (/android/.test(ua)) return 'android';
+  return 'desktop';
+}
+
+export function InstallCenterPage() {
+  const { user } = useAuth();
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [config, setConfig] = useState<PwaConfig>(DEFAULT_PWA_CONFIG);
+  const [activeTab, setActiveTab] = useState<PlatformTab>(() => detectInitialPlatform());
+  const [installFeedback, setInstallFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'appConfig', 'pwa'),
+      (snap) => {
+        if (snap.exists()) {
+          setConfig({ ...DEFAULT_PWA_CONFIG, ...(snap.data() as Partial<PwaConfig>) });
+        }
+      },
+      () => {
+        // Silently keep defaults if config document has not been published yet
+      },
+    );
+    return unsub;
+  }, []);
+
+  const handleInstall = async () => {
+    setInstallFeedback(null);
+    if (!isInstallable) {
+      setInstallFeedback(
+        isIOS
+          ? 'On iPhone and iPad, tap Share in Safari and select "Add to Home Screen".'
+          : 'Follow the step-by-step instructions below to install HAXCHAT from your browser menu.',
+      );
+      return;
+    }
+    const accepted = await install();
+    if (accepted) {
+      setInstallFeedback('HAXCHAT installation started. Launch it from your home screen or applications menu.');
+    } else {
+      setInstallFeedback('Installation prompt dismissed. You can install anytime from this page or your browser menu.');
+    }
+  };
+
+  const instructionsMap: Record<PlatformTab, string> = {
+    android: config.androidInstructions || DEFAULT_PWA_CONFIG.androidInstructions || '',
+    ios: config.iosInstructions || DEFAULT_PWA_CONFIG.iosInstructions || '',
+    desktop: config.desktopInstructions || DEFAULT_PWA_CONFIG.desktopInstructions || '',
+  };
+
+  const platformTabs: { id: PlatformTab; label: string; icon: typeof Smartphone }[] = [
+    { id: 'android', label: 'Android', icon: Smartphone },
+    { id: 'ios', label: 'iPhone & iPad', icon: TabletSmartphone },
+    { id: 'desktop', label: 'Windows / macOS / Linux', icon: Monitor },
+  ];
+
+  return (
+    <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg)] text-[var(--text)]">
+      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
+        <div className="flex items-center gap-3">
+          <Link
+            to={user ? '/app/settings' : '/'}
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+            aria-label={user ? 'Back to Settings' : 'Back to Home'}
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </Link>
+          <div>
+            <h1 className="font-display text-lg font-bold tracking-tight sm:text-xl">
+              PWA Installation Center
+            </h1>
+            <p className="text-xs text-[var(--text-muted)]">
+              Install {config.appName} v{config.version} · Powered by HackifyPro
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <div className="mx-auto w-full max-w-4xl space-y-6 p-4 sm:p-6">
+        {config.maintenanceBanner?.trim() && (
+          <div className="flex items-start gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-[var(--text)]">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
+            <p className="leading-relaxed">{config.maintenanceBanner}</p>
+          </div>
+        )}
+
+        {/* Hero Install Card */}
+        <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8">
+          <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-4">
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--bg)]">
+                <HaxchatLogo size={42} />
+              </div>
+              <div>
+                <h2 className="font-display text-2xl font-extrabold tracking-tight">
+                  {config.appName}
+                </h2>
+                <p className="mt-0.5 font-mono-tabular text-xs text-[var(--accent)]">
+                  Version {config.version} · Progressive Web App
+                </p>
+                <p className="mt-2 max-w-lg text-sm leading-relaxed text-[var(--text-muted)]">
+                  {config.description}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-col gap-2 sm:items-end">
+              {isInstalled ? (
+                <div className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/12 px-5 text-sm font-semibold text-[var(--accent)]">
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  Already Installed
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleInstall()}
+                  disabled={config.installEnabled === false}
+                  className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-6 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  {isInstallable ? 'Install App Now' : 'How to Install'}
+                </button>
+              )}
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {isInstalled
+                  ? 'Running in standalone app mode'
+                  : isInstallable
+                    ? 'Ready for one-click install on this browser'
+                    : isIOS
+                      ? 'Use Safari Share → Add to Home Screen'
+                      : 'Browser menu installation supported'}
+              </span>
+            </div>
+          </div>
+
+          {installFeedback && (
+            <p role="status" className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 py-2.5 text-sm text-[var(--text)]">
+              {installFeedback}
+            </p>
+          )}
+        </section>
+
+        {/* Honest Web/PWA vs APK disclosure */}
+        <section className="flex items-start gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <Info className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent-2)]" aria-hidden="true" />
+          <div className="text-sm">
+            <h3 className="font-display font-semibold text-[var(--text)]">
+              Progressive Web App vs Native APK
+            </h3>
+            <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
+              HAXCHAT is distributed as an installable Progressive Web App (PWA) directly over HTTPS — there is <strong className="text-[var(--text)]">no separate Android APK or iOS App Store binary</strong> required or published yet. Installing the PWA gives you a home-screen icon, standalone window mode, fast cached shell loading, and an offline fallback screen with automatic updates.
+            </p>
+          </div>
+        </section>
+
+        {/* Platform Installation Instructions */}
+        <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+          <h2 className="font-display text-lg font-bold">Installation Guides by Device</h2>
+          <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
+            {platformTabs.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-xl border px-4 text-sm font-medium whitespace-nowrap transition ${
+                  activeTab === id
+                    ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
+            <p className="whitespace-pre-line text-sm leading-relaxed text-[var(--text)]">
+              {instructionsMap[activeTab]}
+            </p>
+          </div>
+        </section>
+
+        {/* Release Notes & Troubleshooting */}
+        <div className="grid gap-6 md:grid-cols-2">
+          <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+            <h2 className="font-display text-base font-bold">Release Notes (v{config.version})</h2>
+            <p className="mt-3 whitespace-pre-line text-sm leading-relaxed text-[var(--text-muted)]">
+              {config.releaseNotes || 'No release notes published for this version.'}
+            </p>
+          </section>
+
+          <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+            <div className="flex items-center gap-2">
+              <HelpCircle className="h-4 w-4 text-[var(--accent-2)]" aria-hidden="true" />
+              <h2 className="font-display text-base font-bold">Updates &amp; Troubleshooting</h2>
+            </div>
+            <p className="mt-3 whitespace-pre-line text-sm leading-relaxed text-[var(--text-muted)]">
+              {config.troubleshootingNotes}
+            </p>
+          </section>
+        </div>
+
+        <p className="pb-4 text-center text-xs text-[var(--text-muted)]">
+          {config.appName} is a product of HackifyPro · https://haxchat.nileshbarela.site
+        </p>
+      </div>
+    </div>
+  );
+}

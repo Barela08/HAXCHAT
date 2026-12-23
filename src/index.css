@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #F5F8F6;
+  --surface: #FFFFFF;
+  --surface-2: #EEF4F0;
+  --accent: #168C53;
+  --accent-hover: #127545;
+  --accent-fg: #FFFFFF;
+  --accent-2: #00A9B8;
+  --text: #152019;
+  --text-muted: #5A6960;
+  --border: #D5E0D9;
+  --border-subtle: #E3EBE6;
+  --danger: #C93B3B;
+  --danger-bg: #FCEAEA;
+  --warn: #A36B00;
+  --warn-bg: #FEF6E4;
+  --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+  --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.dark {
+  --bg: #080D0B;
+  --surface: #111A14;
+  --surface-2: #17221A;
+  --accent: #39E879;
+  --accent-hover: #2DD66B;
+  --accent-fg: #080D0B;
+  --accent-2: #00C8D7;
+  --text: #F3F7F4;
+  --text-muted: #9AA9A0;
+  --border: #233328;
+  --border-subtle: #1A271E;
+  --danger: #F27272;
+  --danger-bg: #2E1517;
+  --warn: #F0B84D;
+  --warn-bg: #2B2211;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dark mode optical readability */
+.dark body {
+  letter-spacing: 0.006em;
+}
+
+/* Smooth focus ring for accessibility */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Safe area helper for mobile standalone PWA */
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 8px);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

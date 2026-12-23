@@ -1,0 +1,339 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export type ThemePreference = 'dark' | 'light' | 'system';
+
+export type VisibilityOption = 'everyone' | 'contacts' | 'nobody';
+
+export interface PrivacySettings {
+  onlineVisibility: VisibilityOption;
+  lastSeenVisibility: VisibilityOption;
+  photoVisibility: VisibilityOption;
+  bioVisibility: VisibilityOption;
+  storyAudience: 'everyone' | 'private';
+}
+
+export interface NotificationSettings {
+  messages: boolean;
+  calls: boolean;
+  communities: boolean;
+  stories: boolean;
+}
+
+export type AccountStatus = 'active' | 'disabled' | 'suspended' | 'banned';
+
+export interface UserPublicProfile {
+  uid: string;
+  username: string;
+  usernameLowercase: string;
+  displayName: string;
+  photoURL?: string;
+  bio?: string;
+  accountStatus: AccountStatus;
+  adminVerified?: boolean;
+  onboardingCompleted?: boolean;
+  searchable?: boolean;
+  privacySettings?: PrivacySettings;
+  isOnline?: boolean;
+  lastSeenAt?: Timestamp | null;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface UserPrivateInfo {
+  uid: string;
+  email: string;
+  notificationSettings?: NotificationSettings;
+  e2eeStatus?: 'pending';
+  updatedAt: Timestamp | null;
+}
+
+export interface UsernameReservation {
+  uid: string;
+  username: string;
+  displayName: string;
+  photoURL?: string;
+  bio?: string;
+  searchable: boolean;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export type MessageType = 'text' | 'image' | 'document' | 'voice' | 'system';
+
+export interface UserChatMeta {
+  ownerUid: string;
+  conversationId: string;
+  peerUid: string;
+  peerUsername: string;
+  peerDisplayName: string;
+  peerPhotoURL?: string;
+  lastMessageText?: string;
+  lastMessageSenderId?: string;
+  lastMessageType?: MessageType;
+  unreadCount: number;
+  pinned: boolean;
+  archived: boolean;
+  muted: boolean;
+  updatedAt: Timestamp | null;
+}
+
+export interface BlockEntry {
+  blockerUid: string;
+  blockedUid: string;
+  blockedUsername?: string;
+  createdAt: Timestamp | null;
+}
+
+export interface Conversation {
+  conversationId: string;
+  participants: [string, string];
+  createdBy: string;
+  lastMessageText?: string;
+  lastMessageSenderId?: string;
+  lastMessageType?: MessageType;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface ParticipantState {
+  uid: string;
+  isTyping: boolean;
+  lastReadAt?: Timestamp | null;
+  lastDeliveredAt?: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface ReplyRef {
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  snippet: string;
+}
+
+export interface AttachmentMeta {
+  name: string;
+  mimeType: string;
+  size: number;
+  dataUrl?: string;
+  durationSeconds?: number;
+}
+
+export interface Message {
+  messageId: string;
+  conversationId: string;
+  senderId: string;
+  messageType: MessageType;
+  text: string;
+  replyTo?: ReplyRef | null;
+  attachment?: AttachmentMeta | null;
+  reactions?: Record<string, string>;
+  forwarded: boolean;
+  edited: boolean;
+  deleted: boolean;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface Story {
+  storyId: string;
+  authorUid: string;
+  authorUsername: string;
+  authorDisplayName: string;
+  authorPhotoURL?: string;
+  storyType: 'text' | 'image';
+  text?: string;
+  backgroundColor?: string;
+  imageDataUrl?: string;
+  audience: 'everyone' | 'private';
+  expiresAt: Timestamp | null;
+  createdAt: Timestamp | null;
+}
+
+export interface StoryView {
+  viewerUid: string;
+  viewerUsername: string;
+  viewerDisplayName: string;
+  viewedAt: Timestamp | null;
+}
+
+export interface StoryReply {
+  replyId: string;
+  storyId: string;
+  senderUid: string;
+  senderUsername: string;
+  text: string;
+  createdAt: Timestamp | null;
+}
+
+export type CallType = 'voice' | 'video';
+export type CallStatus = 'ringing' | 'accepted' | 'rejected' | 'ended' | 'missed';
+
+export interface CallRecord {
+  callId: string;
+  callerUid: string;
+  callerUsername: string;
+  callerDisplayName?: string;
+  calleeUid: string;
+  calleeUsername: string;
+  calleeDisplayName?: string;
+  callType: CallType;
+  status: CallStatus;
+  offer?: { type: string; sdp: string } | null;
+  answer?: { type: string; sdp: string } | null;
+  durationSeconds: number;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+  endedAt?: Timestamp | null;
+}
+
+export type CommunityRole = 'owner' | 'admin' | 'moderator' | 'member';
+
+export interface Community {
+  communityId: string;
+  name: string;
+  description?: string;
+  iconColor?: string;
+  ownerUid: string;
+  isPublic: boolean;
+  inviteCode: string;
+  memberCount: number;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface CommunityMember {
+  uid: string;
+  username: string;
+  displayName: string;
+  role: CommunityRole;
+  joinedAt: Timestamp | null;
+}
+
+export interface CommunityChannel {
+  channelId: string;
+  name: string;
+  description?: string;
+  type: 'announcement' | 'subgroup';
+  createdBy: string;
+  createdAt: Timestamp | null;
+}
+
+export interface ChannelMessage {
+  messageId: string;
+  senderUid: string;
+  senderUsername: string;
+  senderDisplayName: string;
+  text: string;
+  createdAt: Timestamp | null;
+}
+
+export type ReportStatus = 'open' | 'reviewing' | 'resolved' | 'dismissed';
+
+export interface ReportRecord {
+  reportId: string;
+  reporterUid: string;
+  targetType: 'user' | 'community' | 'message';
+  targetId: string;
+  reason: string;
+  details?: string;
+  status: ReportStatus;
+  moderatorNotes?: string;
+  reviewedBy?: string;
+  reviewedAt?: Timestamp | null;
+  createdAt: Timestamp | null;
+}
+
+export type AuditTargetType = 'user' | 'report' | 'community' | 'pwa' | 'platform' | 'admin';
+
+export type NotificationType = 'message' | 'call' | 'community' | 'story' | 'system';
+
+export interface NotificationRecord {
+  notificationId: string;
+  recipientUid: string;
+  actorUid?: string;
+  actorUsername?: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  link?: string;
+  read: boolean;
+  createdAt: Timestamp | null;
+}
+
+export interface AdminAuditLog {
+  logId: string;
+  actorUid: string;
+  actorEmail: string;
+  action: string;
+  targetType: AuditTargetType;
+  targetId: string;
+  summary: string;
+  createdAt: Timestamp | null;
+}
+
+export interface PwaConfig {
+  appName: string;
+  version: string;
+  description: string;
+  releaseNotes?: string;
+  maintenanceBanner?: string;
+  androidInstructions?: string;
+  iosInstructions?: string;
+  desktopInstructions?: string;
+  troubleshootingNotes?: string;
+  installEnabled?: boolean;
+  updatedBy?: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PlatformConfig {
+  maintenanceMode: boolean;
+  maintenanceMessage?: string;
+  registrationsOpen?: boolean;
+  requireEmailVerification?: boolean;
+  supportEmail?: string;
+  updatedBy?: string;
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_PWA_CONFIG: PwaConfig = {
+  appName: 'HAXCHAT',
+  version: '1.1.0',
+  description:
+    'Install HAXCHAT by HackifyPro directly from your browser for a fast, full-screen messaging experience across Android, iPhone, iPad, Windows, macOS, and Linux.',
+  releaseNotes:
+    '• Added dedicated Admin Panel with audit logs and live user/community moderation.\n• Added Email OTP verification workflow via Gmail SMTP backend.\n• Added PWA Installation Center with platform-specific guides.\n• Improved responsive layouts across mobile, tablet, and desktop screens.',
+  maintenanceBanner: '',
+  androidInstructions:
+    '1. Open haxchat.nileshbarela.site in Chrome or Edge on Android.\n2. Tap the Install App button above, or open the browser menu (⋮).\n3. Choose "Install app" or "Add to Home screen" and confirm.',
+  iosInstructions:
+    '1. Open haxchat.nileshbarela.site in Safari (required on iPhone and iPad).\n2. Tap the Share button (square with arrow pointing up).\n3. Scroll down and tap "Add to Home Screen", then tap "Add".',
+  desktopInstructions:
+    '1. Open haxchat.nileshbarela.site in Chrome, Edge, or Brave on Windows, macOS, or Linux.\n2. Click the Install App button above or the install icon in the address bar.\n3. Confirm installation to launch HAXCHAT in its own window.',
+  troubleshootingNotes:
+    '• If the Install button does not appear, confirm you are on HTTPS and not inside an in-app browser (like Instagram or Facebook webviews).\n• To refresh to the latest version, close all HAXCHAT tabs and reopen, or clear site data in your browser settings.\n• On iOS, Safari does not support one-click install prompts; always use Share → Add to Home Screen.',
+  installEnabled: true,
+};
+
+export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
+  maintenanceMode: false,
+  maintenanceMessage: '',
+  registrationsOpen: true,
+  requireEmailVerification: true,
+  supportEmail: 'support@nileshbarela.site',
+};
+
+export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
+  onlineVisibility: 'everyone',
+  lastSeenVisibility: 'everyone',
+  photoVisibility: 'everyone',
+  bioVisibility: 'everyone',
+  storyAudience: 'everyone',
+};
+
+export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
+  messages: true,
+  calls: true,
+  communities: true,
+  stories: true,
+};

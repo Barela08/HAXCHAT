@@ -1,0 +1,1317 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  Archive,
+  ArrowLeft,
+  Ban,
+  Check,
+  CheckCheck,
+  Copy,
+  Edit3,
+  FileText,
+  Flag,
+  Forward,
+  Image as ImageIcon,
+  Lock,
+  MessageSquarePlus,
+  MoreVertical,
+  Paperclip,
+  Phone,
+  Pin,
+  Reply,
+  Search,
+  Send,
+  Smile,
+  Trash2,
+  UserPlus,
+  Video,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Avatar } from '../components/Avatar';
+import { useAuth } from '../contexts/AuthContext';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { compressImageToDataUrl } from '../lib/media';
+import type {
+  AttachmentMeta,
+  Message,
+  ParticipantState,
+  ReplyRef,
+  UserChatMeta,
+  UsernameReservation,
+  UserPublicProfile,
+} from '../lib/types';
+import {
+  formatBytes,
+  formatMessageTime,
+  formatRelativeTime,
+  generateSafeId,
+  getConversationId,
+  MESSAGE_TEXT_MAX,
+  normalizeUsername,
+} from '../lib/validation';
+
+const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '✅'];
+const PICKER_EMOJIS = [
+  '😀', '😂', '🥹', '😊', '😍', '🤝', '👍', '👎',
+  '❤️', '🔥', '🎉', '✅', '🙏', '💡', '🚀', '⚡',
+  '😎', '🤔', '😅', '😢', '😮', '👏', '✨', '🔒',
+];
+
+export function ChatsPage() {
+  const { user, profile } = useAuth();
+  const { conversationId: activeConvId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+
+  const [chats, setChats] = useState<UserChatMeta[]>([]);
+  const [loadingChats, setLoadingChats] = useState(true);
+  const [filterMode, setFilterMode] = useState<'all' | 'unread' | 'archived'>('all');
+  const [searchText, setSearchText] = useState('');
+
+  // New chat modal
+  const [showNewChat, setShowNewChat] = useState(false);
+  const [handleQuery, setHandleQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<UsernameReservation[]>([]);
+  const [searchingUsers, setSearchingUsers] = useState(false);
+  const [newChatError, setNewChatError] = useState<string | null>(null);
+
+  // Active conversation state
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [peerProfile, setPeerProfile] = useState<UserPublicProfile | null>(null);
+  const [peerState, setPeerState] = useState<ParticipantState | null>(null);
+  const [isBlocked, setIsBlocked] = useState(false);
+
+  // Composer state
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [replyTo, setReplyTo] = useState<ReplyRef | null>(null);
+  const [editingMsg, setEditingMsg] = useState<Message | null>(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [pendingAttachment, setPendingAttachment] = useState<{ type: 'image' | 'document'; meta: AttachmentMeta } | null>(null);
+
+  // Menus & Modals
+  const [showChatMenu, setShowChatMenu] = useState(false);
+  const [activeMsgMenu, setActiveMsgMenu] = useState<string | null>(null);
+  const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportReason, setReportReason] = useState('Harassment or spam');
+  const [reportDetails, setReportDetails] = useState('');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isTypingSentRef = useRef(false);
+
+  const uid = user?.uid || '';
+  const activeChat = useMemo(
+    () => chats.find((c) => c.conversationId === activeConvId) || null,
+    [chats, activeConvId],
+  );
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
+  };
+
+  // Subscribe to user's inbox list
+  useEffect(() => {
+    if (!uid) return;
+    const path = `users/${uid}/chats`;
+    const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(50));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as UserChatMeta);
+        list.sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          return (b.updatedAt?.toMillis() ?? 0) - (a.updatedAt?.toMillis() ?? 0);
+        });
+        setChats(list);
+        setLoadingChats(false);
+      },
+      (err) => {
+        setLoadingChats(false);
+        handleFirestoreError(err, OperationType.LIST, path);
+      },
+    );
+    return unsub;
+  }, [uid]);
+
+  // Open conversation from ?start=username link (e.g. QR public profile)
+  const startConversationWith = useCallback(
+    async (target: UsernameReservation) => {
+      if (!uid || !profile) return;
+      if (target.uid === uid) {
+        setNewChatError('You cannot start a direct chat with yourself.');
+        return;
+      }
+      const convId = getConversationId(uid, target.uid);
+      const participants: [string, string] = [uid, target.uid].sort() as [string, string];
+
+      try {
+        const convRef = doc(db, 'conversations', convId);
+        const convSnap = await getDoc(convRef);
+        const batch = writeBatch(db);
+        if (!convSnap.exists()) {
+          batch.set(convRef, {
+            conversationId: convId,
+            participants,
+            createdBy: uid,
+            lastMessageText: '',
+            lastMessageSenderId: '',
+            lastMessageType: 'text',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const myMetaRef = doc(db, 'users', uid, 'chats', convId);
+        const myMetaSnap = await getDoc(myMetaRef);
+        if (!myMetaSnap.exists()) {
+          batch.set(myMetaRef, {
+            ownerUid: uid,
+            conversationId: convId,
+            peerUid: target.uid,
+            peerUsername: target.username,
+            peerDisplayName: target.displayName,
+            peerPhotoURL: target.photoURL || '',
+            lastMessageText: '',
+            lastMessageSenderId: '',
+            lastMessageType: 'text',
+            unreadCount: 0,
+            pinned: false,
+            archived: false,
+            muted: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const peerMetaRef = doc(db, 'users', target.uid, 'chats', convId);
+        const peerMetaSnap = await getDoc(peerMetaRef);
+        if (!peerMetaSnap.exists()) {
+          batch.set(peerMetaRef, {
+            ownerUid: target.uid,
+            conversationId: convId,
+            peerUid: uid,
+            peerUsername: profile.username,
+            peerDisplayName: profile.displayName,
+            peerPhotoURL: profile.photoURL || '',
+            lastMessageText: '',
+            lastMessageSenderId: '',
+            lastMessageType: 'text',
+            unreadCount: 0,
+            pinned: false,
+            archived: false,
+            muted: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        await batch.commit();
+        setShowNewChat(false);
+        setHandleQuery('');
+        setSearchResults([]);
+        navigate(`/app/chats/${convId}`);
+      } catch (err) {
+        setNewChatError(err instanceof Error ? err.message : 'Unable to start conversation.');
+      }
+    },
+    [uid, profile, navigate],
+  );
+
+  useEffect(() => {
+    if (searchParams.get('new') === '1') {
+      setShowNewChat(true);
+      setSearchParams({}, { replace: true });
+      return;
+    }
+    const startHandle = searchParams.get('start');
+    if (!startHandle || !uid || !profile) return;
+    const clean = normalizeUsername(startHandle);
+    setSearchParams({}, { replace: true });
+    if (!clean) return;
+    getDoc(doc(db, 'usernames', clean))
+      .then((snap) => {
+        if (snap.exists()) {
+          void startConversationWith(snap.data() as UsernameReservation);
+        } else {
+          notify(`User @${clean} was not found.`);
+        }
+      })
+      .catch(() => notify('Could not look up that username.'));
+  }, [searchParams, uid, profile, setSearchParams, startConversationWith]);
+
+  // Listen to messages + peer state + peer profile + block state when a chat is active
+  useEffect(() => {
+    if (!activeConvId || !uid) {
+      setMessages([]);
+      setPeerProfile(null);
+      setPeerState(null);
+      setIsBlocked(false);
+      return;
+    }
+
+    setLoadingMessages(true);
+    const msgPath = `conversations/${activeConvId}/messages`;
+    const msgQuery = query(collection(db, msgPath), orderBy('createdAt', 'asc'), limit(100));
+    const unsubMsgs = onSnapshot(
+      msgQuery,
+      (snap) => {
+        setMessages(snap.docs.map((d) => d.data() as Message));
+        setLoadingMessages(false);
+      },
+      (err) => {
+        setLoadingMessages(false);
+        handleFirestoreError(err, OperationType.LIST, msgPath);
+      },
+    );
+
+    // Clear unread count and mark read timestamp
+    const myMetaRef = doc(db, 'users', uid, 'chats', activeConvId);
+    void updateDoc(myMetaRef, { unreadCount: 0, updatedAt: serverTimestamp() }).catch(() => {});
+
+    const myPartRef = doc(db, 'conversations', activeConvId, 'participants', uid);
+    void setDoc(
+      myPartRef,
+      {
+        uid,
+        isTyping: false,
+        lastReadAt: serverTimestamp(),
+        lastDeliveredAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    ).catch(() => {});
+
+    return () => {
+      unsubMsgs();
+    };
+  }, [activeConvId, uid]);
+
+  useEffect(() => {
+    if (!activeConvId || !activeChat?.peerUid || !uid) return;
+    const peerUid = activeChat.peerUid;
+
+    const unsubPeer = onSnapshot(doc(db, 'users', peerUid), (snap) => {
+      if (snap.exists()) setPeerProfile(snap.data() as UserPublicProfile);
+    });
+
+    const unsubState = onSnapshot(doc(db, 'conversations', activeConvId, 'participants', peerUid), (snap) => {
+      if (snap.exists()) setPeerState(snap.data() as ParticipantState);
+    });
+
+    const unsubBlock = onSnapshot(doc(db, 'users', uid, 'blocks', peerUid), (snap) => {
+      setIsBlocked(snap.exists());
+    });
+
+    return () => {
+      unsubPeer();
+      unsubState();
+      unsubBlock();
+    };
+  }, [activeConvId, activeChat?.peerUid, uid]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, activeConvId]);
+
+  const setTyping = useCallback(
+    async (typing: boolean) => {
+      if (!activeConvId || !uid || isTypingSentRef.current === typing) return;
+      isTypingSentRef.current = typing;
+      try {
+        await setDoc(
+          doc(db, 'conversations', activeConvId, 'participants', uid),
+          { uid, isTyping: typing, updatedAt: serverTimestamp() },
+          { merge: true },
+        );
+      } catch {
+        // ignore transient typing failures
+      }
+    },
+    [activeConvId, uid],
+  );
+
+  const handleDraftChange = (val: string) => {
+    setDraft(val);
+    if (!activeConvId) return;
+    void setTyping(val.trim().length > 0);
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => {
+      void setTyping(false);
+    }, 2500);
+  };
+
+  const handleSearchUsers = async (e: FormEvent) => {
+    e.preventDefault();
+    setNewChatError(null);
+    const clean = normalizeUsername(handleQuery);
+    if (!clean) return;
+    setSearchingUsers(true);
+    try {
+      const exactSnap = await getDoc(doc(db, 'usernames', clean));
+      const found: UsernameReservation[] = [];
+      if (exactSnap.exists()) {
+        found.push(exactSnap.data() as UsernameReservation);
+      }
+      // Also run bounded prefix query for discoverability
+      const prefixQ = query(
+        collection(db, 'usernames'),
+        where('searchable', '==', true),
+        limit(20),
+      );
+      const listSnap = await getDocs(prefixQ);
+      listSnap.docs.forEach((d) => {
+        const u = d.data() as UsernameReservation;
+        if (
+          u.uid !== uid &&
+          !found.some((f) => f.uid === u.uid) &&
+          (u.username.toLowerCase().includes(clean) || u.displayName.toLowerCase().includes(clean))
+        ) {
+          found.push(u);
+        }
+      });
+      setSearchResults(found.filter((u) => u.uid !== uid));
+      if (found.filter((u) => u.uid !== uid).length === 0) {
+        setNewChatError(`No user found matching "${clean}".`);
+      }
+    } catch (err) {
+      setNewChatError(err instanceof Error ? err.message : 'Search failed.');
+    } finally {
+      setSearchingUsers(false);
+    }
+  };
+
+  const handleSend = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeConvId || !activeChat || !uid || !profile) return;
+    if (isBlocked) {
+      setComposerError('You have blocked this user. Unblock them to send messages.');
+      return;
+    }
+
+    const text = draft.trim();
+    if (editingMsg) {
+      if (!text) return;
+      setSending(true);
+      setComposerError(null);
+      try {
+        await updateDoc(doc(db, 'conversations', activeConvId, 'messages', editingMsg.messageId), {
+          text: text.slice(0, MESSAGE_TEXT_MAX),
+          edited: true,
+          updatedAt: serverTimestamp(),
+        });
+        setEditingMsg(null);
+        setDraft('');
+        notify('Message edited');
+      } catch (err) {
+        setComposerError(err instanceof Error ? err.message : 'Failed to edit message.');
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    if (!text && !pendingAttachment) return;
+    setSending(true);
+    setComposerError(null);
+
+    const msgId = generateSafeId('msg');
+    const messageType = pendingAttachment ? pendingAttachment.type : 'text';
+    const preview = pendingAttachment
+      ? pendingAttachment.type === 'image'
+        ? `Photo${text ? `: ${text}` : ''}`
+        : `Document: ${pendingAttachment.meta.name}`
+      : text;
+
+    try {
+      const batch = writeBatch(db);
+      const msgRef = doc(db, 'conversations', activeConvId, 'messages', msgId);
+      batch.set(msgRef, {
+        messageId: msgId,
+        conversationId: activeConvId,
+        senderId: uid,
+        messageType,
+        text: text.slice(0, MESSAGE_TEXT_MAX),
+        replyTo: replyTo || null,
+        attachment: pendingAttachment ? pendingAttachment.meta : null,
+        reactions: {},
+        forwarded: false,
+        edited: false,
+        deleted: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const shortPreview = preview.slice(0, 180);
+      batch.update(doc(db, 'conversations', activeConvId), {
+        lastMessageText: shortPreview,
+        lastMessageSenderId: uid,
+        lastMessageType: messageType,
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.update(doc(db, 'users', uid, 'chats', activeConvId), {
+        lastMessageText: shortPreview,
+        lastMessageSenderId: uid,
+        lastMessageType: messageType,
+        unreadCount: 0,
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.update(doc(db, 'users', activeChat.peerUid, 'chats', activeConvId), {
+        lastMessageText: shortPreview,
+        lastMessageSenderId: uid,
+        lastMessageType: messageType,
+        unreadCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      setDraft('');
+      setReplyTo(null);
+      setPendingAttachment(null);
+      setShowEmojiPicker(false);
+      void setTyping(false);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `conversations/${activeConvId}/messages/${msgId}`);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleImagePick = async (file: File | undefined) => {
+    if (!file) return;
+    setComposerError(null);
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 960, 0.72, 360000);
+      setPendingAttachment({
+        type: 'image',
+        meta: { name: file.name.slice(0, 80), mimeType: 'image/jpeg', size: dataUrl.length, dataUrl },
+      });
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'Unable to process image.');
+    }
+  };
+
+  const handleDocumentPick = (file: File | undefined) => {
+    if (!file) return;
+    setComposerError(null);
+    // Honest zero-budget limitation: Firebase Storage requires Blaze/check; store document metadata notice safely
+    setPendingAttachment({
+      type: 'document',
+      meta: { name: file.name.slice(0, 100), mimeType: file.type || 'application/octet-stream', size: file.size },
+    });
+    notify('Document metadata attached (direct file hosting requires Storage setup).');
+  };
+
+  const handleReaction = async (msg: Message, emoji: string) => {
+    if (!activeConvId || !uid) return;
+    const currentReactions = { ...(msg.reactions || {}) };
+    if (currentReactions[uid] === emoji) {
+      delete currentReactions[uid];
+    } else {
+      currentReactions[uid] = emoji;
+    }
+    setActiveMsgMenu(null);
+    try {
+      await updateDoc(doc(db, 'conversations', activeConvId, 'messages', msg.messageId), {
+        reactions: currentReactions,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `conversations/${activeConvId}/messages/${msg.messageId}`);
+    }
+  };
+
+  const handleDeleteMessage = async (msg: Message) => {
+    if (!activeConvId || msg.senderId !== uid) return;
+    setActiveMsgMenu(null);
+    try {
+      await updateDoc(doc(db, 'conversations', activeConvId, 'messages', msg.messageId), {
+        text: 'This message was deleted.',
+        deleted: true,
+        updatedAt: serverTimestamp(),
+      });
+      notify('Message deleted');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `conversations/${activeConvId}/messages/${msg.messageId}`);
+    }
+  };
+
+  const handleForwardTo = async (targetChat: UserChatMeta) => {
+    if (!forwardingMsg || !uid) return;
+    const msgId = generateSafeId('msg');
+    const batch = writeBatch(db);
+    const preview = forwardingMsg.text.slice(0, 180);
+    batch.set(doc(db, 'conversations', targetChat.conversationId, 'messages', msgId), {
+      messageId: msgId,
+      conversationId: targetChat.conversationId,
+      senderId: uid,
+      messageType: 'text',
+      text: forwardingMsg.text.slice(0, MESSAGE_TEXT_MAX),
+      replyTo: null,
+      attachment: null,
+      reactions: {},
+      forwarded: true,
+      edited: false,
+      deleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'conversations', targetChat.conversationId), {
+      lastMessageText: preview,
+      lastMessageSenderId: uid,
+      lastMessageType: 'text',
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', uid, 'chats', targetChat.conversationId), {
+      lastMessageText: preview,
+      lastMessageSenderId: uid,
+      lastMessageType: 'text',
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', targetChat.peerUid, 'chats', targetChat.conversationId), {
+      lastMessageText: preview,
+      lastMessageSenderId: uid,
+      lastMessageType: 'text',
+      unreadCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    try {
+      await batch.commit();
+      setForwardingMsg(null);
+      notify(`Forwarded to ${targetChat.peerDisplayName}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `conversations/${targetChat.conversationId}/messages/${msgId}`);
+    }
+  };
+
+  const toggleChatFlag = async (flag: 'pinned' | 'archived' | 'muted') => {
+    if (!activeConvId || !activeChat || !uid) return;
+    setShowChatMenu(false);
+    try {
+      await updateDoc(doc(db, 'users', uid, 'chats', activeConvId), {
+        [flag]: !activeChat[flag],
+        updatedAt: serverTimestamp(),
+      });
+      notify(`Conversation ${!activeChat[flag] ? flag : `un${flag}`}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/chats/${activeConvId}`);
+    }
+  };
+
+  const toggleBlock = async () => {
+    if (!activeChat || !uid) return;
+    setShowChatMenu(false);
+    const ref = doc(db, 'users', uid, 'blocks', activeChat.peerUid);
+    try {
+      if (isBlocked) {
+        await deleteDoc(ref);
+        notify(`Unblocked @${activeChat.peerUsername}`);
+      } else {
+        await setDoc(ref, {
+          blockerUid: uid,
+          blockedUid: activeChat.peerUid,
+          blockedUsername: activeChat.peerUsername,
+          createdAt: serverTimestamp(),
+        });
+        notify(`Blocked @${activeChat.peerUsername}`);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${uid}/blocks/${activeChat.peerUid}`);
+    }
+  };
+
+  const submitReport = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeChat || !uid) return;
+    const reportId = generateSafeId('rep');
+    try {
+      await setDoc(doc(db, 'reports', reportId), {
+        reportId,
+        reporterUid: uid,
+        targetType: 'user',
+        targetId: activeChat.peerUid,
+        reason: reportReason.slice(0, 80),
+        details: reportDetails.trim().slice(0, 1000),
+        status: 'open',
+        createdAt: serverTimestamp(),
+      });
+      setShowReportModal(false);
+      setReportDetails('');
+      notify('Report submitted confidentially.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `reports/${reportId}`);
+    }
+  };
+
+  const visibleChats = useMemo(() => {
+    return chats.filter((c) => {
+      if (filterMode === 'archived' && !c.archived) return false;
+      if (filterMode === 'all' && c.archived) return false;
+      if (filterMode === 'unread' && (c.archived || c.unreadCount <= 0)) return false;
+      if (!searchText.trim()) return true;
+      const q = searchText.trim().toLowerCase();
+      return (
+        c.peerDisplayName.toLowerCase().includes(q) ||
+        c.peerUsername.toLowerCase().includes(q) ||
+        (c.lastMessageText || '').toLowerCase().includes(q)
+      );
+    });
+  }, [chats, filterMode, searchText]);
+
+  const peerReadMs = peerState?.lastReadAt?.toMillis() ?? 0;
+
+  return (
+    <div className="flex h-full w-full overflow-hidden">
+      {/* Left Conversation List Panel */}
+      <section
+        aria-label="Conversations"
+        className={`${
+          activeConvId ? 'hidden md:flex' : 'flex'
+        } h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface)] md:w-80 lg:w-96`}
+      >
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
+          <h1 className="font-display text-xl font-bold tracking-tight">Chats</h1>
+          <button
+            type="button"
+            onClick={() => {
+              setShowNewChat(true);
+              setNewChatError(null);
+            }}
+            aria-label="Start new chat"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+          >
+            <MessageSquarePlus className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="space-y-2.5 border-b border-[var(--border-subtle)] p-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
+            <input
+              type="search"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Filter conversations…"
+              aria-label="Filter conversations"
+              className="min-h-[40px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] pl-9 pr-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
+          <div className="flex gap-1 rounded-lg bg-[var(--surface-2)] p-1">
+            {(['all', 'unread', 'archived'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setFilterMode(tab)}
+                className={`flex-1 rounded-md py-1.5 text-xs font-semibold capitalize transition ${
+                  filterMode === tab
+                    ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto">
+          {loadingChats ? (
+            <div className="space-y-3 p-4">
+              {[1, 2, 3].map((n) => (
+                <div key={n} className="flex animate-pulse items-center gap-3">
+                  <div className="h-11 w-11 rounded-full bg-[var(--surface-2)]" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3.5 w-2/5 rounded bg-[var(--surface-2)]" />
+                    <div className="h-3 w-4/5 rounded bg-[var(--surface-2)]" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : visibleChats.length === 0 ? (
+            <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+              <UserPlus className="h-9 w-9 text-[var(--text-muted)]" aria-hidden="true" />
+              <p className="mt-3 font-display text-base font-semibold">
+                {filterMode === 'archived'
+                  ? 'No archived chats'
+                  : filterMode === 'unread'
+                    ? 'All caught up'
+                    : 'Your conversations start here.'}
+              </p>
+              <p className="mt-1 text-sm text-[var(--text-muted)]">
+                {filterMode === 'archived'
+                  ? 'Archived threads will appear here.'
+                  : filterMode === 'unread'
+                    ? 'No unread messages right now.'
+                    : 'Search a friend by @username to start a real-time conversation.'}
+              </p>
+              {filterMode === 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setShowNewChat(true)}
+                  className="mt-5 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)]"
+                >
+                  <Search className="h-4 w-4" aria-hidden="true" />
+                  Start New Chat
+                </button>
+              )}
+            </div>
+          ) : (
+            <ul>
+              {visibleChats.map((c) => {
+                const isSelected = c.conversationId === activeConvId;
+                return (
+                  <li key={c.conversationId}>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/app/chats/${c.conversationId}`)}
+                      className={`flex w-full items-center gap-3 border-b border-[var(--border-subtle)] px-4 py-3 text-left transition ${
+                        isSelected ? 'bg-[var(--surface-2)]' : 'hover:bg-[var(--surface-2)]/60'
+                      }`}
+                    >
+                      <Avatar name={c.peerDisplayName} photoURL={c.peerPhotoURL} size="md" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-sm font-semibold text-[var(--text)]">
+                            {c.peerDisplayName}
+                          </span>
+                          <span className="font-mono-tabular shrink-0 text-[11px] text-[var(--text-muted)]">
+                            {formatRelativeTime(c.updatedAt?.toMillis())}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <p className="truncate text-xs text-[var(--text-muted)]">
+                            {c.lastMessageText || `@${c.peerUsername}`}
+                          </p>
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {c.pinned && <Pin className="h-3 w-3 text-[var(--text-muted)]" aria-label="Pinned" />}
+                            {c.muted && <VolumeX className="h-3 w-3 text-[var(--text-muted)]" aria-label="Muted" />}
+                            {c.unreadCount > 0 && (
+                              <span className="font-mono-tabular inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-fg)]">
+                                {c.unreadCount}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      {/* Right Active Conversation Panel */}
+      <section
+        aria-label="Conversation screen"
+        className={`${
+          activeConvId ? 'flex' : 'hidden md:flex'
+        } min-w-0 flex-1 flex-col bg-[var(--bg)]`}
+      >
+        {!activeConvId || !activeChat ? (
+          <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+            <Lock className="h-9 w-9 text-[var(--accent)]" aria-hidden="true" />
+            <h2 className="mt-4 font-display text-xl font-bold">Select a conversation</h2>
+            <p className="mt-1.5 max-w-sm text-sm text-[var(--text-muted)]">
+              Direct conversations are strictly limited to the two participants. Signal-protocol E2EE is currently pending.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowNewChat(true)}
+              className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-5 text-sm font-semibold text-[var(--text)] hover:bg-[var(--surface-2)]"
+            >
+              <UserPlus className="h-4 w-4" aria-hidden="true" />
+              New Chat
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Chat Header */}
+            <header className="relative flex h-16 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface)] px-3 sm:px-5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => navigate('/app/chats')}
+                  aria-label="Back to chats"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text)] hover:bg-[var(--surface-2)] md:hidden"
+                >
+                  <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+                </button>
+                <Avatar
+                  name={peerProfile?.displayName || activeChat.peerDisplayName}
+                  photoURL={peerProfile?.photoURL || activeChat.peerPhotoURL}
+                  size="sm"
+                  online={Boolean(peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody')}
+                />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-[var(--text)]">
+                    {peerProfile?.displayName || activeChat.peerDisplayName}
+                  </p>
+                  <p className="truncate text-xs text-[var(--text-muted)]">
+                    {peerState?.isTyping
+                      ? 'Typing…'
+                      : peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody'
+                        ? 'Online'
+                        : `@${activeChat.peerUsername}`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => navigate(`/app/calls?peer=${encodeURIComponent(activeChat.peerUsername)}&type=voice`)}
+                  aria-label="Start voice call"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                >
+                  <Phone className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/app/calls?peer=${encodeURIComponent(activeChat.peerUsername)}&type=video`)}
+                  aria-label="Start video call"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                >
+                  <Video className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowChatMenu((v) => !v)}
+                    aria-label="Conversation options"
+                    aria-expanded={showChatMenu}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                  >
+                    <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  {showChatMenu && (
+                    <div className="absolute right-0 top-12 z-30 w-48 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-lg">
+                      <button type="button" onClick={() => void toggleChatFlag('pinned')} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
+                        <Pin className="h-3.5 w-3.5" /> {activeChat.pinned ? 'Unpin chat' : 'Pin chat'}
+                      </button>
+                      <button type="button" onClick={() => void toggleChatFlag('archived')} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
+                        <Archive className="h-3.5 w-3.5" /> {activeChat.archived ? 'Unarchive' : 'Archive'}
+                      </button>
+                      <button type="button" onClick={() => void toggleChatFlag('muted')} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
+                        {activeChat.muted ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                        {activeChat.muted ? 'Unmute' : 'Mute'}
+                      </button>
+                      <button type="button" onClick={() => void toggleBlock()} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-bg)]">
+                        <Ban className="h-3.5 w-3.5" /> {isBlocked ? 'Unblock user' : 'Block user'}
+                      </button>
+                      <button type="button" onClick={() => { setShowChatMenu(false); setShowReportModal(true); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-bg)]">
+                        <Flag className="h-3.5 w-3.5" /> Report user
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            {/* Messages Stream */}
+            <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6" onClick={() => { setShowChatMenu(false); setActiveMsgMenu(null); }}>
+              <div className="mx-auto mb-5 max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3.5 py-2 text-center text-[11px] text-[var(--text-muted)]">
+                Access is limited to you and @{activeChat.peerUsername}. Full Signal-protocol E2EE is marked pending.
+              </div>
+
+              {loadingMessages ? (
+                <p className="py-12 text-center text-sm text-[var(--text-muted)]">Loading messages…</p>
+              ) : messages.length === 0 ? (
+                <p className="py-12 text-center text-sm text-[var(--text-muted)]">
+                  Say hello to start your conversation.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {messages.map((m) => {
+                    const isMine = m.senderId === uid;
+                    const createdMs = m.createdAt?.toMillis() ?? 0;
+                    const isRead = isMine && createdMs > 0 && peerReadMs >= createdMs;
+                    const reactions = Object.entries(m.reactions || {});
+                    return (
+                      <div key={m.messageId} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                        <div className={`group relative flex max-w-[82%] items-start gap-1.5 sm:max-w-[68%] ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
+                          <div
+                            className={`rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                              isMine
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]'
+                            } ${m.deleted ? 'italic opacity-70' : ''}`}
+                          >
+                            {m.forwarded && !m.deleted && (
+                              <p className="mb-1 flex items-center gap-1 text-[10px] font-medium opacity-75">
+                                <Forward className="h-3 w-3" /> Forwarded
+                              </p>
+                            )}
+                            {m.replyTo && !m.deleted && (
+                              <div className={`mb-1.5 rounded-lg px-2.5 py-1.5 text-xs ${isMine ? 'bg-black/15' : 'bg-[var(--surface-2)]'}`}>
+                                <p className="font-semibold">{m.replyTo.senderName}</p>
+                                <p className="truncate opacity-80">{m.replyTo.snippet}</p>
+                              </div>
+                            )}
+                            {m.attachment && m.messageType === 'image' && m.attachment.dataUrl && !m.deleted && (
+                              <img
+                                src={m.attachment.dataUrl}
+                                alt={m.attachment.name}
+                                className="mb-2 max-h-64 w-auto rounded-xl object-cover"
+                              />
+                            )}
+                            {m.attachment && m.messageType === 'document' && !m.deleted && (
+                              <div className={`mb-1.5 flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs ${isMine ? 'bg-black/15' : 'bg-[var(--surface-2)]'}`}>
+                                <FileText className="h-4 w-4 shrink-0" />
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold">{m.attachment.name}</p>
+                                  <p className="opacity-75">{formatBytes(m.attachment.size)} · Metadata only</p>
+                                </div>
+                              </div>
+                            )}
+                            {m.text && <p className="whitespace-pre-wrap break-words">{m.text}</p>}
+                            <div className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${isMine ? 'opacity-80' : 'text-[var(--text-muted)]'}`}>
+                              {m.edited && !m.deleted && <span>edited</span>}
+                              <span className="font-mono-tabular">{formatMessageTime(createdMs)}</span>
+                              {isMine && (
+                                isRead
+                                  ? <CheckCheck className="h-3.5 w-3.5" aria-label="Read" />
+                                  : <Check className="h-3.5 w-3.5" aria-label="Sent" />
+                              )}
+                            </div>
+                          </div>
+
+                          {!m.deleted && (
+                            <div className="relative">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveMsgMenu(activeMsgMenu === m.messageId ? null : m.messageId);
+                                }}
+                                aria-label="Message actions"
+                                className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-60 transition hover:bg-[var(--surface-2)] hover:opacity-100 md:opacity-0 md:group-hover:opacity-100"
+                              >
+                                <MoreVertical className="h-3.5 w-3.5" />
+                              </button>
+                              {activeMsgMenu === m.messageId && (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className={`absolute top-8 z-30 w-44 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-lg ${
+                                    isMine ? 'right-0' : 'left-0'
+                                  }`}
+                                >
+                                  <div className="mb-1 flex flex-wrap gap-0.5 border-b border-[var(--border-subtle)] pb-1">
+                                    {QUICK_EMOJIS.slice(0, 6).map((em) => (
+                                      <button
+                                        key={em}
+                                        type="button"
+                                        onClick={() => void handleReaction(m, em)}
+                                        className="rounded-md p-1 text-sm hover:bg-[var(--surface-2)]"
+                                      >
+                                        {em}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <button type="button" onClick={() => { setReplyTo({ messageId: m.messageId, senderId: m.senderId, senderName: isMine ? 'You' : activeChat.peerDisplayName, snippet: m.text.slice(0, 80) || 'Attachment' }); setActiveMsgMenu(null); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-2)]">
+                                    <Reply className="h-3.5 w-3.5" /> Reply
+                                  </button>
+                                  <button type="button" onClick={() => { void navigator.clipboard?.writeText(m.text); notify('Copied to clipboard'); setActiveMsgMenu(null); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-2)]">
+                                    <Copy className="h-3.5 w-3.5" /> Copy
+                                  </button>
+                                  <button type="button" onClick={() => { setForwardingMsg(m); setActiveMsgMenu(null); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-2)]">
+                                    <Forward className="h-3.5 w-3.5" /> Forward
+                                  </button>
+                                  {isMine && m.messageType === 'text' && (
+                                    <button type="button" onClick={() => { setEditingMsg(m); setDraft(m.text); setActiveMsgMenu(null); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-2)]">
+                                      <Edit3 className="h-3.5 w-3.5" /> Edit
+                                    </button>
+                                  )}
+                                  {isMine && (
+                                    <button type="button" onClick={() => void handleDeleteMessage(m)} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--danger)] hover:bg-[var(--danger-bg)]">
+                                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        {reactions.length > 0 && (
+                          <div className="mt-1 flex gap-1">
+                            {reactions.map(([rUid, emoji]) => (
+                              <span key={rUid} className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-xs">
+                                {emoji}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Composer */}
+            <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface)] p-3 pb-safe">
+              {composerError && (
+                <p role="alert" className="mb-2 rounded-lg bg-[var(--danger-bg)] px-3 py-1.5 text-xs text-[var(--danger)]">
+                  {composerError}
+                </p>
+              )}
+              {(replyTo || editingMsg || pendingAttachment) && (
+                <div className="mb-2 flex items-center justify-between gap-3 rounded-xl bg-[var(--surface-2)] px-3 py-2 text-xs">
+                  <div className="min-w-0">
+                    {editingMsg && <p className="font-semibold text-[var(--accent)]">Editing message</p>}
+                    {replyTo && (
+                      <>
+                        <p className="font-semibold text-[var(--accent)]">Replying to {replyTo.senderName}</p>
+                        <p className="truncate text-[var(--text-muted)]">{replyTo.snippet}</p>
+                      </>
+                    )}
+                    {pendingAttachment && (
+                      <p className="truncate font-medium">
+                        Attached {pendingAttachment.type}: {pendingAttachment.meta.name}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplyTo(null);
+                      setEditingMsg(null);
+                      setPendingAttachment(null);
+                      if (editingMsg) setDraft('');
+                    }}
+                    aria-label="Cancel attachment or reply"
+                    className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--surface)]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {showEmojiPicker && (
+                <div className="mb-2 flex flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2">
+                  {PICKER_EMOJIS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => handleDraftChange(draft + em)}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg text-lg hover:bg-[var(--surface-2)]"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <form onSubmit={handleSend} className="flex items-end gap-2">
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => void handleImagePick(e.target.files?.[0])}
+                />
+                <input
+                  ref={docInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => handleDocumentPick(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowEmojiPicker((v) => !v)}
+                  aria-label="Toggle emoji picker"
+                  className="flex h-11 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                >
+                  <Smile className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  aria-label="Attach image"
+                  className="flex h-11 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                >
+                  <ImageIcon className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => docInputRef.current?.click()}
+                  aria-label="Attach document"
+                  className="hidden h-11 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)] sm:flex"
+                >
+                  <Paperclip className="h-5 w-5" />
+                </button>
+                <input
+                  type="text"
+                  value={draft}
+                  onChange={(e) => handleDraftChange(e.target.value)}
+                  disabled={isBlocked}
+                  placeholder={isBlocked ? 'Unblock user to message' : 'Write a message…'}
+                  aria-label="Message input"
+                  maxLength={MESSAGE_TEXT_MAX}
+                  className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={sending || isBlocked || (!draft.trim() && !pendingAttachment)}
+                  aria-label={editingMsg ? 'Save edited message' : 'Send message'}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-40"
+                >
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </form>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* New Chat Search Modal */}
+      {showNewChat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-labelledby="new-chat-title" className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+            <div className="flex items-center justify-between">
+              <h2 id="new-chat-title" className="font-display text-lg font-bold">Start New Chat</h2>
+              <button type="button" onClick={() => setShowNewChat(false)} aria-label="Close modal" className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-[var(--surface-2)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSearchUsers} className="mt-4 flex gap-2">
+              <input
+                type="text"
+                value={handleQuery}
+                onChange={(e) => setHandleQuery(e.target.value)}
+                placeholder="Search @username or name…"
+                className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+              />
+              <button type="submit" disabled={searchingUsers} className="min-h-[44px] rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-50">
+                {searchingUsers ? '…' : 'Search'}
+              </button>
+            </form>
+            {newChatError && <p className="mt-3 text-xs text-[var(--danger)]">{newChatError}</p>}
+            <ul className="mt-4 max-h-60 space-y-1.5 overflow-y-auto">
+              {searchResults.map((u) => (
+                <li key={u.uid}>
+                  <button
+                    type="button"
+                    onClick={() => void startConversationWith(u)}
+                    className="flex w-full items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2.5 text-left transition hover:border-[var(--accent)]"
+                  >
+                    <Avatar name={u.displayName} photoURL={u.photoURL} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold">{u.displayName}</p>
+                      <p className="truncate text-xs text-[var(--text-muted)]">@{u.username}</p>
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {/* Forward Message Modal */}
+      {forwardingMsg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold">Forward message</h2>
+              <button type="button" onClick={() => setForwardingMsg(null)} aria-label="Close" className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <ul className="mt-4 max-h-60 space-y-1.5 overflow-y-auto">
+              {chats.map((c) => (
+                <li key={c.conversationId}>
+                  <button
+                    type="button"
+                    onClick={() => void handleForwardTo(c)}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-2)]"
+                  >
+                    <Avatar name={c.peerDisplayName} photoURL={c.peerPhotoURL} size="sm" />
+                    <span className="truncate text-sm font-medium">{c.peerDisplayName}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {/* Report Modal */}
+      {showReportModal && activeChat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <form onSubmit={submitReport} role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold">Report @{activeChat.peerUsername}</h2>
+              <button type="button" onClick={() => setShowReportModal(false)} aria-label="Close" className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label htmlFor="report-reason" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Reason</label>
+              <select
+                id="report-reason"
+                value={reportReason}
+                onChange={(e) => setReportReason(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+              >
+                <option>Harassment or spam</option>
+                <option>Impersonation</option>
+                <option>Scam or phishing attempt</option>
+                <option>Inappropriate content</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="report-details" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Details (optional)</label>
+              <textarea
+                id="report-details"
+                value={reportDetails}
+                onChange={(e) => setReportDetails(e.target.value)}
+                rows={3}
+                maxLength={1000}
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowReportModal(false)} className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-sm font-medium">Cancel</button>
+              <button type="submit" className="min-h-[40px] rounded-xl bg-[var(--danger)] px-4 text-sm font-semibold text-white">Submit Report</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {toast && (
+        <div role="status" className="fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-xs font-medium shadow-lg">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

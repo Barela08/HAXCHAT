@@ -1,0 +1,327 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public non-PII user profile document. Never stores email addresses or private settings.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_]+$" },
+        "usernameLowercase": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "bio": { "type": "string", "maxLength": 240 },
+        "accountStatus": { "type": "string", "enum": ["active", "disabled", "suspended", "banned"] },
+        "adminVerified": { "type": "boolean" },
+        "privacySettings": { "type": "object" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "isOnline": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "usernameLowercase", "displayName", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly owner-only private PII and notification preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "notificationSettings": { "type": "object" },
+        "e2eeStatus": { "type": "string", "enum": ["pending"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Case-insensitive unique username lookup and public profile card (no email/PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "bio": { "type": "string", "maxLength": 240 },
+        "searchable": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "searchable", "createdAt", "updatedAt"]
+    },
+    "UserChatMeta": {
+      "title": "UserChatMeta",
+      "description": "Per-user conversation list metadata for quota-efficient inbox rendering.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "peerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "peerUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "peerDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "peerPhotoURL": { "type": "string", "maxLength": 512 },
+        "lastMessageText": { "type": "string", "maxLength": 200 },
+        "lastMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "document", "voice", "system"] },
+        "unreadCount": { "type": "integer" },
+        "pinned": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "muted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "conversationId", "peerUid", "peerUsername", "peerDisplayName", "pinned", "archived", "muted", "unreadCount", "updatedAt"]
+    },
+    "BlockEntry": {
+      "title": "BlockEntry",
+      "description": "Owner-only blocked user entry.",
+      "type": "object",
+      "properties": {
+        "blockerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blockedUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerUid", "blockedUid", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct 1:1 conversation between exactly two participants.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastMessageText": { "type": "string", "maxLength": 200 },
+        "lastMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "document", "voice", "system"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "participants", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ConversationParticipantState": {
+      "title": "ConversationParticipantState",
+      "description": "Per-participant typing indicator, delivery and read receipt timestamps.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "isTyping": { "type": "boolean" },
+        "lastReadAt": { "type": "string", "format": "date-time" },
+        "lastDeliveredAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "isTyping", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Direct conversation message readable and writable only by conversation participants.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "messageType": { "type": "string", "enum": ["text", "image", "document", "voice", "system"] },
+        "text": { "type": "string", "maxLength": 4000 },
+        "replyTo": { "type": "object" },
+        "attachment": { "type": "object" },
+        "reactions": { "type": "object" },
+        "forwarded": { "type": "boolean" },
+        "edited": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "conversationId", "senderId", "messageType", "text", "forwarded", "edited", "deleted", "createdAt", "updatedAt"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "24-hour user status update.",
+      "type": "object",
+      "properties": {
+        "storyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "authorDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorPhotoURL": { "type": "string", "maxLength": 512 },
+        "storyType": { "type": "string", "enum": ["text", "image"] },
+        "text": { "type": "string", "maxLength": 500 },
+        "backgroundColor": { "type": "string", "maxLength": 16 },
+        "imageDataUrl": { "type": "string", "maxLength": 450000 },
+        "audience": { "type": "string", "enum": ["everyone", "private"] },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storyId", "authorUid", "authorUsername", "authorDisplayName", "storyType", "audience", "expiresAt", "createdAt"]
+    },
+    "CallRecord": {
+      "title": "CallRecord",
+      "description": "Authenticated WebRTC signalling record and call history entry.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "callerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "callerUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "callerDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "calleeUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "calleeUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "calleeDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "callType": { "type": "string", "enum": ["voice", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "accepted", "rejected", "ended", "missed"] },
+        "offer": { "type": "object" },
+        "answer": { "type": "object" },
+        "durationSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callId", "callerUid", "callerUsername", "calleeUid", "calleeUsername", "callType", "status", "durationSeconds", "createdAt", "updatedAt"]
+    },
+    "Community": {
+      "title": "Community",
+      "description": "Role-based community space with announcement channels and subgroups.",
+      "type": "object",
+      "properties": {
+        "communityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 300 },
+        "iconColor": { "type": "string", "maxLength": 16 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "isPublic": { "type": "boolean" },
+        "inviteCode": { "type": "string", "minLength": 6, "maxLength": 16 },
+        "memberCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["communityId", "name", "ownerUid", "isPublic", "inviteCode", "memberCount", "createdAt", "updatedAt"]
+    },
+    "CommunityMember": {
+      "title": "CommunityMember",
+      "description": "Community membership record with protected RBAC role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "role": { "type": "string", "enum": ["owner", "admin", "moderator", "member"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "role", "joinedAt"]
+    },
+    "CommunityChannel": {
+      "title": "CommunityChannel",
+      "description": "Announcement or subgroup channel inside a community.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "description": { "type": "string", "maxLength": 200 },
+        "type": { "type": "string", "enum": ["announcement", "subgroup"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "name", "type", "createdBy", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Abuse report submitted by a verified user. No public reads.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["user", "community", "message"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "resolved", "dismissed"] },
+        "moderatorNotes": { "type": "string", "maxLength": 1000 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "reporterUid", "targetType", "targetId", "reason", "status", "createdAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Console/backend-managed administrator membership record. Read-only from client.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["owner", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Append-only log of sensitive administrator actions.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "maxLength": 64 },
+        "targetType": { "type": "string", "enum": ["user", "report", "community", "pwa", "platform", "admin"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "actorUid", "actorEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "PwaConfig": {
+      "title": "PwaConfig",
+      "description": "Public PWA Installation Center metadata managed by administrators.",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "maxLength": 60 },
+        "version": { "type": "string", "maxLength": 24 },
+        "description": { "type": "string", "maxLength": 400 },
+        "releaseNotes": { "type": "string", "maxLength": 1500 },
+        "maintenanceBanner": { "type": "string", "maxLength": 400 },
+        "androidInstructions": { "type": "string", "maxLength": 1200 },
+        "iosInstructions": { "type": "string", "maxLength": 1200 },
+        "desktopInstructions": { "type": "string", "maxLength": 1200 },
+        "troubleshootingNotes": { "type": "string", "maxLength": 1200 },
+        "installEnabled": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appName", "version", "description", "updatedBy", "updatedAt"]
+    },
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Public non-sensitive platform toggles managed by administrators.",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 400 },
+        "registrationsOpen": { "type": "boolean" },
+        "requireEmailVerification": { "type": "boolean" },
+        "supportEmail": { "type": "string", "maxLength": 254 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["maintenanceMode", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserPublicProfile" }, "description": "Non-PII public profile" },
+    "/users/{uid}/private/info": { "schema": { "$ref": "#/entities/UserPrivateInfo" }, "description": "Owner-only PII" },
+    "/users/{uid}/chats/{conversationId}": { "schema": { "$ref": "#/entities/UserChatMeta" }, "description": "Per-user inbox metadata" },
+    "/users/{uid}/blocks/{blockedUid}": { "schema": { "$ref": "#/entities/BlockEntry" }, "description": "Blocked users" },
+    "/usernames/{usernameLowercase}": { "schema": { "$ref": "#/entities/UsernameReservation" }, "description": "Unique username registry" },
+    "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "1:1 conversation header" },
+    "/conversations/{conversationId}/participants/{uid}": { "schema": { "$ref": "#/entities/ConversationParticipantState" }, "description": "Typing and receipt state" },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Conversation messages" },
+    "/stories/{storyId}": { "schema": { "$ref": "#/entities/Story" }, "description": "24-hour updates" },
+    "/calls/{callId}": { "schema": { "$ref": "#/entities/CallRecord" }, "description": "WebRTC calls" },
+    "/communities/{communityId}": { "schema": { "$ref": "#/entities/Community" }, "description": "Community header" },
+    "/communities/{communityId}/members/{uid}": { "schema": { "$ref": "#/entities/CommunityMember" }, "description": "Community roles" },
+    "/communities/{communityId}/channels/{channelId}": { "schema": { "$ref": "#/entities/CommunityChannel" }, "description": "Community channels" },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "Moderation reports" },
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRole" }, "description": "Admin role registry" },
+    "/adminAuditLogs/{logId}": { "schema": { "$ref": "#/entities/AdminAuditLog" }, "description": "Append-only admin audit log" },
+    "/appConfig/pwa": { "schema": { "$ref": "#/entities/PwaConfig" }, "description": "PWA install center config" },
+    "/appConfig/platform": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Platform toggles config" }
+  }
+}

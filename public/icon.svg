@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="haxGrad" x1="88" y1="68" x2="424" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#39E879" />
+      <stop offset="52%" stop-color="#17D8AC" />
+      <stop offset="100%" stop-color="#00C8D7" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#080D0B" />
+  <!-- Top-left to bottom-left outer speech frame with chamfered corners -->
+  <path
+    d="M174 88L98 164V352H150V424L226 352H260L208 308H146V184L198 132H278L318 92H174Z"
+    fill="url(#haxGrad)"
+  />
+  <!-- Bottom-right to top-right outer speech frame with chamfered corners -->
+  <path
+    d="M342 96L294 144H366V294L312 348H244L204 388H330L414 304V96H342Z"
+    fill="url(#haxGrad)"
+  />
+  <!-- Central geometric H -->
+  <path
+    d="M182 162H228V232H284V162H330V314H284V274H228V314H182V162Z"
+    fill="url(#haxGrad)"
+  />
+</svg>
