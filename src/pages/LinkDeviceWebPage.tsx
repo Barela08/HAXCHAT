@@ -17,22 +17,24 @@ interface PairSessionState {
 }
 
 async function generateQrImageUrl(payload: string): Promise<string> {
-  // Primary: crisp vector SVG data URL (immune to blank-canvas / DPI issues)
+  // Primary: crisp high-contrast PNG data URL (renders reliably on every mobile browser & WebView)
   try {
+    return await QRCode.toDataURL(payload, {
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#04120A', light: '#FFFFFF' },
+    });
+  } catch {
+    // Fallback: inline vector SVG data URL
     const svg = await QRCode.toString(payload, {
       type: 'svg',
-      width: 280,
+      width: 320,
       margin: 2,
+      errorCorrectionLevel: 'M',
       color: { dark: '#04120A', light: '#FFFFFF' },
     });
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  } catch {
-    // Fallback: PNG data URL
-    return QRCode.toDataURL(payload, {
-      width: 280,
-      margin: 2,
-      color: { dark: '#04120A', light: '#FFFFFF' },
-    });
   }
 }
 
@@ -43,6 +45,7 @@ export function LinkDeviceWebPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -173,7 +176,7 @@ export function LinkDeviceWebPage() {
       } catch {
         // Ignore transient polling blips
       }
-    }, 2500);
+    }, 3000);
 
     return () => {
       clearInterval(timer);
@@ -187,6 +190,18 @@ export function LinkDeviceWebPage() {
       await navigator.clipboard.writeText(session.pairingCode);
       setCopiedCode(true);
       window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCopyDirectLink = async () => {
+    if (!session) return;
+    const directUrl = `${window.location.origin}/app/linked-devices?pair=${encodeURIComponent(session.pairId)}&code=${encodeURIComponent(session.pairingCode)}`;
+    try {
+      await navigator.clipboard.writeText(directUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 1800);
     } catch {
       // ignore
     }
@@ -331,14 +346,24 @@ export function LinkDeviceWebPage() {
                     <span>Expires in <strong className="font-mono-tabular text-[var(--text)]">{mm}:{ss}</strong></span>
                   </div>
                   <p className="mt-1 text-[11px] text-[var(--text-muted)]">Requesting browser: {session?.deviceName}</p>
-                  <button
-                    type="button"
-                    onClick={() => void createSession(true)}
-                    className="mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Refresh Code
-                  </button>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyDirectLink()}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/18"
+                    >
+                      {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedLink ? 'Link Copied' : 'Copy Link'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void createSession(true)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Refresh Code
+                    </button>
+                  </div>
                 </>
               )}
             </div>

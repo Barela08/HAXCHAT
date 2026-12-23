@@ -32,13 +32,16 @@ export function ChatCallTimelineCard({
   const isActive = log.status === 'ringing' || log.status === 'accepted';
 
   let title = isVideo ? 'Video call' : 'Voice call';
-  let subtitle = '';
-  let toneClasses = 'border-[var(--accent)]/35 bg-[var(--accent)]/8 text-[var(--accent)]';
+  let bubbleClasses = isOutgoing
+    ? 'border-[#39E879]/35 bg-[#10261D] text-[#F2F7F4]'
+    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text)]';
+  let iconBgClasses = isOutgoing ? 'bg-[#39E879]/18 text-[#39E879]' : 'bg-[var(--accent)]/15 text-[var(--accent)]';
   let Icon = isOutgoing ? PhoneOutgoing : PhoneIncoming;
 
   if (isMissed) {
     title = isVideo ? 'Missed video call' : 'Missed voice call';
-    toneClasses = 'border-[var(--danger)]/40 bg-[var(--danger-bg)] text-[var(--danger)]';
+    bubbleClasses = 'border-[var(--danger)]/40 bg-[var(--danger-bg)] text-[var(--text)]';
+    iconBgClasses = 'bg-[var(--danger)]/20 text-[var(--danger)]';
     Icon = PhoneMissed;
   } else if (isRejected || isNoAnswer) {
     title = isOutgoing
@@ -46,10 +49,15 @@ export function ChatCallTimelineCard({
         ? `Declined ${isVideo ? 'video' : 'voice'} call`
         : `No answer (${isVideo ? 'video' : 'voice'})`
       : `Declined ${isVideo ? 'video' : 'voice'} call`;
-    toneClasses = 'border-amber-500/40 bg-amber-500/10 text-amber-400';
+    bubbleClasses = isOutgoing
+      ? 'border-amber-500/40 bg-[#1B1D14] text-[#F2F7F4]'
+      : 'border-amber-500/40 bg-amber-500/10 text-[var(--text)]';
+    iconBgClasses = 'bg-amber-500/20 text-amber-400';
     Icon = PhoneOff;
   } else if (isActive) {
-    title = log.status === 'accepted' ? `Ongoing ${isVideo ? 'video' : 'voice'} call` : `Calling (${isVideo ? 'video' : 'voice'})…`;
+    title = log.status === 'accepted'
+      ? `Ongoing ${isVideo ? 'video' : 'voice'} call`
+      : `Calling (${isVideo ? 'video' : 'voice'})…`;
     Icon = isVideo ? Video : Phone;
   }
 
@@ -58,36 +66,45 @@ export function ChatCallTimelineCard({
   const dayStr = formatDayShort(log.startedAtMs);
 
   const details: string[] = [];
-  if (isOutgoing) details.push('Outgoing');
-  else details.push('Incoming');
-  if (log.durationSeconds > 0) details.push(`Duration ${formatCallDuration(log.durationSeconds)}`);
+  details.push(isOutgoing ? 'Outgoing' : 'Incoming');
+  if (log.durationSeconds > 0) details.push(formatCallDuration(log.durationSeconds));
   if (startStr) details.push(`Started ${startStr}`);
   if (endStr) details.push(`Cut ${endStr}`);
-  subtitle = details.join(' · ');
+  const subtitle = details.join(' · ');
 
   return (
-    <div className="my-2 flex justify-center">
+    <div className={`my-1.5 flex w-full ${isOutgoing ? 'justify-end' : 'justify-start'}`}>
       <button
         type="button"
         onClick={() => onCallBack(log.callType)}
-        className={`flex w-full max-w-md items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition hover:scale-[1.01] hover:brightness-110 active:scale-[0.99] ${toneClasses}`}
+        className={`flex max-w-[88%] items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition hover:scale-[1.01] hover:brightness-105 active:scale-[0.99] sm:max-w-[340px] ${bubbleClasses}`}
         title="Tap to call back"
       >
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/20">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${iconBgClasses}`}>
             <Icon className="h-4 w-4" aria-hidden="true" />
           </span>
           <div className="min-w-0">
-            <p className="truncate text-xs font-bold text-[var(--text)]">
+            <p className="truncate text-xs font-bold">
               {title}
-              {dayStr ? <span className="ml-1.5 font-normal text-[var(--text-muted)]">· {dayStr}</span> : null}
+              {dayStr ? (
+                <span className={`ml-1.5 font-normal ${isOutgoing ? 'text-white/60' : 'text-[var(--text-muted)]'}`}>
+                  · {dayStr}
+                </span>
+              ) : null}
             </p>
-            <p className="mt-0.5 truncate font-mono-tabular text-[10px] text-[var(--text-muted)]">
+            <p className={`mt-0.5 truncate font-mono-tabular text-[10px] ${isOutgoing ? 'text-white/65' : 'text-[var(--text-muted)]'}`}>
               {subtitle || (isVideo ? 'Video call' : 'Voice call')}
             </p>
           </div>
         </div>
-        <span className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-current/30 bg-[var(--surface)]/60 px-2.5 text-[10px] font-bold">
+        <span
+          className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border px-2.5 text-[10px] font-bold ${
+            isOutgoing
+              ? 'border-[#39E879]/40 bg-[#39E879]/15 text-[#39E879]'
+              : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
+          }`}
+        >
           {isVideo ? <Video className="h-3.5 w-3.5" /> : <Phone className="h-3.5 w-3.5" />}
           Call
         </span>

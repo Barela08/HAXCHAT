@@ -18,6 +18,8 @@ import {
   AlertCircle,
   Mic,
   MicOff,
+  MonitorOff,
+  MonitorUp,
   Pause,
   PhoneOff,
   Play,
@@ -34,6 +36,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -42,6 +45,12 @@ import { useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { IncomingCallOverlay } from '../components/IncomingCallOverlay';
 import { UserProfileModal } from '../components/UserProfileModal';
+import {
+  computeBeautyFilterCss,
+  VIDEO_FILTER_PRESETS,
+  VideoEffectOverlay,
+  type VideoFilterCategory,
+} from '../components/VideoFilterOverlay';
 import { useAuth } from './AuthContext';
 import { db } from '../lib/firebase';
 import {
@@ -75,22 +84,7 @@ const STUN_SERVERS: RTCConfiguration = {
   ],
 };
 
-interface VideoFilterOption {
-  id: string;
-  label: string;
-  css: string;
-}
-
-const VIDEO_FILTERS: VideoFilterOption[] = [
-  { id: 'normal', label: 'Normal', css: 'none' },
-  { id: 'vivid', label: 'Vivid', css: 'saturate(1.45) contrast(1.08)' },
-  { id: 'warm', label: 'Warm', css: 'sepia(0.28) saturate(1.25) brightness(1.04)' },
-  { id: 'cool', label: 'Cool', css: 'hue-rotate(18deg) saturate(1.18) brightness(1.03)' },
-  { id: 'glow', label: 'Glow', css: 'brightness(1.12) contrast(0.95) saturate(1.15)' },
-  { id: 'bw', label: 'B&W', css: 'grayscale(1) contrast(1.15)' },
-  { id: 'vintage', label: 'Vintage', css: 'sepia(0.55) contrast(1.05) brightness(0.96)' },
-  { id: 'cinema', label: 'Cinema', css: 'contrast(1.22) saturate(0.85) hue-rotate(-6deg)' },
-];
+// Video filter presets live in ../components/VideoFilterOverlay
 
 export interface DirectCallPeer {
   uid: string;
@@ -193,7 +187,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [callError, setCallError] = useState<string | null>(null);
   const [peerPhotoURL, setPeerPhotoURL] = useState<string | undefined>(undefined);
   const [activeFilterId, setActiveFilterId] = useState<string>('normal');
+  const [filterTab, setFilterTab] = useState<VideoFilterCategory>('beauty');
+  const [fairGlow, setFairGlow] = useState<number>(0);
+  const [skinSmooth, setSkinSmooth] = useState<number>(0);
+  const [ringLight, setRingLight] = useState<number>(0);
   const [showFilters, setShowFilters] = useState(false);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [flippingCamera, setFlippingCamera] = useState(false);
   const [showAddParticipant, setShowAddParticipant] = useState(false);
   const [addableChats, setAddableChats] = useState<UserChatMeta[]>([]);
   const [loadingAddable, setLoadingAddable] = useState(false);
@@ -206,10 +206,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
   });
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const videoSenderRef = useRef<RTCRtpSender | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const savedCameraTrackRef = useRef<MediaStreamTrack | null>(null);
+  const currentDeviceIdRef = useRef<string | undefined>(undefined);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localSmoothVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteSmoothVideoRef = useRef<HTMLVideoElement | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const handledCallIdsRef = useRef<Set<string>>(new Set());
   const unsubCallRef = useRef<(() => void) | null>(null);
@@ -229,8 +235,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
     activeCallIdRef.current = activeCall?.callId ?? null;
   }, [activeCall?.callId]);
 
-  const activeFilterCss =
-    VIDEO_FILTERS.find((f) => f.id === activeFilterId)?.css || 'none';
+  const activePreset = useMemo(
+    () => VIDEO_FILTER_PRESETS.find((f) => f.id === activeFilterId),
+    [activeFilterId],
+  );
+  const beautyLevels = useMemo(
+    () => ({ fairGlow, skinSmooth, ringLight }),
+    [fairGlow, skinSmooth, ringLight],
+  );
+  const activeFilterCss = useMemo(
+    () => computeBeautyFilterCss(activePreset, beautyLevels),
+    [activePreset, beautyLevels],
+  );
+  const hasAnyVideoEffect =
+    activeFilterId !== 'normal' || fairGlow > 0 || skinSmooth > 0 || ringLight > 0;
 
   /** Write a structured call event message directly inside the 1:1 chat thread. */
   const logCallIntoChat = useCallback(
@@ -312,17 +330,30 @@ export function CallProvider({ children }: { children: ReactNode }) {
   );
 
   const attachStreamsToElements = useCallback(() => {
-    if (localVideoRef.current && localStreamRef.current) {
-      if (localVideoRef.current.srcObject !== localStreamRef.current) {
-        localVideoRef.current.srcObject = localStreamRef.current;
+    const localSrc = screenStreamRef.current || localStreamRef.current;
+    if (localVideoRef.current && localSrc) {
+      if (localVideoRef.current.srcObject !== localSrc) {
+        localVideoRef.current.srcObject = localSrc;
       }
       void localVideoRef.current.play().catch(() => {});
+    }
+    if (localSmoothVideoRef.current && localSrc) {
+      if (localSmoothVideoRef.current.srcObject !== localSrc) {
+        localSmoothVideoRef.current.srcObject = localSrc;
+      }
+      void localSmoothVideoRef.current.play().catch(() => {});
     }
     if (remoteVideoRef.current && remoteStreamRef.current) {
       if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
         remoteVideoRef.current.srcObject = remoteStreamRef.current;
       }
       void remoteVideoRef.current.play().catch(() => {});
+    }
+    if (remoteSmoothVideoRef.current && remoteStreamRef.current) {
+      if (remoteSmoothVideoRef.current.srcObject !== remoteStreamRef.current) {
+        remoteSmoothVideoRef.current.srcObject = remoteStreamRef.current;
+      }
+      void remoteSmoothVideoRef.current.play().catch(() => {});
     }
   }, []);
 
@@ -331,7 +362,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     attachStreamsToElements();
     const id = window.setTimeout(attachStreamsToElements, 120);
     return () => window.clearTimeout(id);
-  }, [activeCall, hasRemoteStream, attachStreamsToElements]);
+  }, [activeCall, hasRemoteStream, skinSmooth, isScreenSharing, attachStreamsToElements]);
 
   // Live network speed & latency monitor using WebRTC getStats() + navigator.connection fallback
   useEffect(() => {
@@ -453,6 +484,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
       remoteAudioContainerRef.current.innerHTML = '';
     }
     setExtraParticipants([]);
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+    if (savedCameraTrackRef.current) {
+      try {
+        savedCameraTrackRef.current.stop();
+      } catch {
+        // ignore
+      }
+      savedCameraTrackRef.current = null;
+    }
+    videoSenderRef.current = null;
+    currentDeviceIdRef.current = undefined;
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
@@ -460,17 +505,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
     remoteStreamRef.current = null;
     pendingIceRef.current = [];
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (localSmoothVideoRef.current) localSmoothVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteSmoothVideoRef.current) remoteSmoothVideoRef.current.srcObject = null;
     setActiveCall(null);
     setHasRemoteStream(false);
     setElapsedSec(0);
     setMuted(false);
     setOnHold(false);
     setVideoOff(false);
+    setIsScreenSharing(false);
+    setFlippingCamera(false);
     setFacingMode('user');
     setConnState('idle');
     setPeerPhotoURL(undefined);
     setActiveFilterId('normal');
+    setFilterTab('beauty');
+    setFairGlow(0);
+    setSkinSmooth(0);
+    setRingLight(0);
     setShowFilters(false);
     setShowAddParticipant(false);
     setShowPeerProfile(false);
@@ -567,8 +620,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const remoteStream = new MediaStream();
       remoteStreamRef.current = remoteStream;
 
+      videoSenderRef.current = null;
       stream.getTracks().forEach((track) => {
-        pc.addTrack(track, stream);
+        const sender = pc.addTrack(track, stream);
+        if (track.kind === 'video') {
+          videoSenderRef.current = sender;
+          currentDeviceIdRef.current = track.getSettings?.().deviceId;
+        }
       });
 
       pc.ontrack = (event) => {
@@ -1001,32 +1059,223 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setVideoOff(nextOff);
   };
 
-  const switchCamera = async () => {
-    if (!activeCall || activeCall.callType !== 'video' || !pcRef.current) return;
-    const nextFacing: 'user' | 'environment' = facingMode === 'user' ? 'environment' : 'user';
-    try {
-      const nextStream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: nextFacing },
-      });
-      const newTrack = nextStream.getVideoTracks()[0];
-      if (!newTrack) return;
-      const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender) await sender.replaceTrack(newTrack);
-      extraPeersRef.current.forEach((entry) => {
-        const s = entry.pc.getSenders().find((snd) => snd.track?.kind === 'video');
-        if (s) void s.replaceTrack(newTrack).catch(() => {});
-      });
-      localStreamRef.current?.getVideoTracks().forEach((t) => {
+  const findPrimaryVideoSender = () => {
+    const pc = pcRef.current;
+    if (!pc) return null;
+    if (videoSenderRef.current && pc.getSenders().includes(videoSenderRef.current)) {
+      return videoSenderRef.current;
+    }
+    const found =
+      pc.getSenders().find((s) => s.track?.kind === 'video') ||
+      pc.getSenders().find((s) => s.track === null && s !== pc.getSenders().find((a) => a.track?.kind === 'audio')) ||
+      null;
+    if (found) videoSenderRef.current = found;
+    return found;
+  };
+
+  const replaceVideoTrackEverywhere = async (newTrack: MediaStreamTrack) => {
+    const sender = findPrimaryVideoSender();
+    if (sender) {
+      await sender.replaceTrack(newTrack);
+    }
+    extraPeersRef.current.forEach((entry) => {
+      const s = entry.pc.getSenders().find((snd) => snd.track?.kind === 'video');
+      if (s) void s.replaceTrack(newTrack).catch(() => {});
+    });
+  };
+
+  const stopScreenShare = useCallback(async () => {
+    if (!screenStreamRef.current && !isScreenSharing) return;
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => {
+        t.onended = null;
         t.stop();
-        localStreamRef.current?.removeTrack(t);
+      });
+      screenStreamRef.current = null;
+    }
+    setIsScreenSharing(false);
+
+    // Restore saved camera track (or re-acquire if stopped)
+    let camTrack = savedCameraTrackRef.current;
+    savedCameraTrackRef.current = null;
+    if (!camTrack || camTrack.readyState === 'ended') {
+      if (activeCall?.callType === 'video') {
+        try {
+          const restored = await acquireMediaStream('video', facingMode);
+          camTrack = restored.getVideoTracks()[0] || null;
+          restored.getAudioTracks().forEach((t) => t.stop());
+        } catch {
+          camTrack = null;
+        }
+      } else {
+        camTrack = null;
+      }
+    }
+
+    if (camTrack && localStreamRef.current) {
+      camTrack.enabled = !videoOff && !onHold;
+      localStreamRef.current.getVideoTracks().forEach((t) => {
+        if (t !== camTrack) {
+          t.stop();
+          localStreamRef.current?.removeTrack(t);
+        }
+      });
+      if (!localStreamRef.current.getVideoTracks().includes(camTrack)) {
+        localStreamRef.current.addTrack(camTrack);
+      }
+      currentDeviceIdRef.current = camTrack.getSettings?.().deviceId;
+      await replaceVideoTrackEverywhere(camTrack).catch(() => {});
+    }
+    attachStreamsToElements();
+  }, [isScreenSharing, activeCall?.callType, facingMode, videoOff, onHold, attachStreamsToElements]);
+
+  const toggleScreenShare = async () => {
+    if (!activeCall || !pcRef.current) return;
+    if (isScreenSharing) {
+      await stopScreenShare();
+      return;
+    }
+    if (activeCall.callType !== 'video') {
+      setCallError('Switch to a video call to share your screen with your friend.');
+      return;
+    }
+    if (typeof navigator === 'undefined' || typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
+      setCallError('Screen sharing is not supported in this browser. Try Chrome, Edge, or desktop Safari.');
+      return;
+    }
+    setCallError(null);
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: { cursor: 'always' } as MediaTrackConstraints,
+        audio: false,
+      });
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack) {
+        displayStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      // Save existing camera track so we can restore it seamlessly on stop
+      const existingCam = localStreamRef.current?.getVideoTracks()[0] || null;
+      if (existingCam && existingCam.readyState === 'live') {
+        savedCameraTrackRef.current = existingCam;
+      }
+      screenStreamRef.current = displayStream;
+      screenTrack.onended = () => {
+        void stopScreenShare();
+      };
+      await replaceVideoTrackEverywhere(screenTrack);
+      setIsScreenSharing(true);
+      setShowFilters(false);
+      attachStreamsToElements();
+    } catch (err) {
+      const name = err instanceof DOMException || err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'AbortError') {
+        // User cancelled the OS share sheet — no loud error needed
+        return;
+      }
+      setCallError('Could not start screen sharing. Check browser screen-capture permission.');
+    }
+  };
+
+  const switchCamera = async () => {
+    if (!activeCall || activeCall.callType !== 'video' || !pcRef.current || flippingCamera) return;
+    setFlippingCamera(true);
+    setCallError(null);
+
+    try {
+      if (isScreenSharing) {
+        await stopScreenShare();
+      }
+      const nextFacing: 'user' | 'environment' = facingMode === 'user' ? 'environment' : 'user';
+      const oldTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+      const oldDeviceId = oldTrack?.getSettings?.().deviceId || currentDeviceIdRef.current;
+
+      // Enumerate available cameras so switching also works on laptops / multi-cam Android devices
+      let targetDeviceId: string | undefined;
+      let camCount = 0;
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+        camCount = videoInputs.length;
+        if (videoInputs.length >= 2) {
+          const curIdx = videoInputs.findIndex((d) => d.deviceId === oldDeviceId);
+          const nextIdx = curIdx >= 0 ? (curIdx + 1) % videoInputs.length : 1;
+          targetDeviceId = videoInputs[nextIdx]?.deviceId;
+        }
+      } catch {
+        // fall back to facingMode
+      }
+
+      const tryAcquire = async (): Promise<MediaStream> => {
+        const attempts: MediaTrackConstraints[] = [];
+        if (targetDeviceId) {
+          attempts.push({ deviceId: { exact: targetDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } });
+        }
+        attempts.push({ facingMode: { ideal: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 } });
+        attempts.push({ facingMode: nextFacing });
+        attempts.push({ facingMode: { ideal: nextFacing } });
+        let lastErr: unknown;
+        for (const constraint of attempts) {
+          try {
+            return await navigator.mediaDevices.getUserMedia({ audio: false, video: constraint });
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        throw lastErr || new Error('Could not open camera.');
+      };
+
+      let nextStream: MediaStream;
+      try {
+        nextStream = await tryAcquire();
+      } catch {
+        // Mobile hardware lock fix: stop the active camera track first, wait briefly, then retry
+        oldTrack?.stop();
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+        try {
+          nextStream = await tryAcquire();
+        } catch {
+          // Restore default camera so user isn't left black-screened
+          nextStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+        }
+      }
+
+      const newTrack = nextStream.getVideoTracks()[0];
+      if (!newTrack) {
+        setCallError('No alternate camera found on this device.');
+        return;
+      }
+
+      const newSettings = newTrack.getSettings?.() || {};
+      const newDeviceId = newSettings.deviceId;
+      await replaceVideoTrackEverywhere(newTrack);
+
+      localStreamRef.current?.getVideoTracks().forEach((t) => {
+        if (t !== newTrack) {
+          t.stop();
+          localStreamRef.current?.removeTrack(t);
+        }
       });
       localStreamRef.current?.addTrack(newTrack);
+      currentDeviceIdRef.current = newDeviceId;
       newTrack.enabled = !videoOff && !onHold;
-      setFacingMode(nextFacing);
+
+      const resolvedFacing: 'user' | 'environment' =
+        newSettings.facingMode === 'environment'
+          ? 'environment'
+          : newSettings.facingMode === 'user'
+            ? 'user'
+            : nextFacing;
+      setFacingMode(resolvedFacing);
       attachStreamsToElements();
+
+      if (camCount === 1 && oldDeviceId && newDeviceId && oldDeviceId === newDeviceId) {
+        setCallError('Only one camera was detected on this device.');
+      }
     } catch {
-      setCallError('Unable to switch camera on this device.');
+      setCallError('Unable to switch camera on this device. Check camera permissions.');
+    } finally {
+      setFlippingCamera(false);
     }
   };
 
@@ -1304,15 +1553,37 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
           {/* Main full-viewport media canvas */}
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
-            <video
-              ref={remoteVideoRef}
-              autoPlay
-              playsInline
-              style={{ filter: activeFilterCss }}
-              className={`h-full w-full rounded-2xl bg-[#0D1813] object-cover ${
+            {/* Remote Video + Skin Smooth Duplicate Layer + AR/Light Overlay */}
+            <div
+              className={`relative h-full w-full overflow-hidden rounded-2xl bg-[#0D1813] ${
                 activeCall.callType === 'video' && hasRemoteStream ? 'block' : 'hidden'
               }`}
-            />
+            >
+              <video
+                ref={remoteVideoRef}
+                autoPlay
+                playsInline
+                style={{ filter: activeFilterCss }}
+                className="h-full w-full object-cover"
+              />
+              {skinSmooth > 0 && (
+                <video
+                  ref={remoteSmoothVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  style={{
+                    filter: `blur(${(skinSmooth / 100) * 5.5}px) brightness(1.06)`,
+                    opacity: Math.min(0.45, (skinSmooth / 100) * 0.4),
+                    mixBlendMode: 'soft-light',
+                  }}
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                />
+              )}
+              {activeCall.callType === 'video' && (
+                <VideoEffectOverlay preset={activePreset} levels={beautyLevels} />
+              )}
+            </div>
 
             {(activeCall.callType === 'voice' || !hasRemoteStream) && (
               <div className="flex flex-col items-center gap-4 text-center">
@@ -1338,50 +1609,182 @@ export function CallProvider({ children }: { children: ReactNode }) {
               </div>
             )}
 
-            {/* Local self-preview PiP for video calls (live filter preview) */}
-            <video
-              ref={localVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`absolute bottom-4 right-4 h-36 w-26 rounded-2xl border border-white/25 bg-black object-cover shadow-2xl sm:h-48 sm:w-36 ${
-                activeCall.callType === 'video' && !videoOff ? 'block' : 'hidden'
-              }`}
-              style={{
-                transform: facingMode === 'user' ? 'scaleX(-1)' : 'none',
-                filter: activeFilterCss,
-              }}
-            />
+            {/* Screen Sharing Live Status Banner */}
+            {isScreenSharing && (
+              <div className="absolute left-4 top-4 z-20 inline-flex items-center gap-2 rounded-full border border-[#39E879]/50 bg-black/75 px-3 py-1.5 text-[11px] font-semibold text-[#39E879] backdrop-blur-md">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-[#39E879]" />
+                Sharing your screen
+              </div>
+            )}
 
-            {/* Video Filter Picker Bar */}
+            {/* Local self-preview PiP for video calls (live beauty + Snap AR + smooth skin preview) */}
+            <div
+              className={`absolute bottom-4 right-4 h-36 w-[104px] overflow-hidden rounded-2xl border border-white/25 bg-black shadow-2xl sm:h-48 sm:w-36 ${
+                activeCall.callType === 'video' && (!videoOff || isScreenSharing) ? 'block' : 'hidden'
+              }`}
+            >
+              <video
+                ref={localVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className="h-full w-full object-cover"
+                style={{
+                  transform: !isScreenSharing && facingMode === 'user' ? 'scaleX(-1)' : 'none',
+                  filter: isScreenSharing ? 'none' : activeFilterCss,
+                }}
+              />
+              {!isScreenSharing && skinSmooth > 0 && (
+                <video
+                  ref={localSmoothVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  style={{
+                    transform: facingMode === 'user' ? 'scaleX(-1)' : 'none',
+                    filter: `blur(${(skinSmooth / 100) * 5.5}px) brightness(1.06)`,
+                    opacity: Math.min(0.48, (skinSmooth / 100) * 0.44),
+                    mixBlendMode: 'soft-light',
+                  }}
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                />
+              )}
+              {!isScreenSharing && (
+                <VideoEffectOverlay preset={activePreset} levels={beautyLevels} compact />
+              )}
+            </div>
+
+            {/* Upgraded WhatsApp-style Beauty + Snapchat AR Filter Drawer */}
             {showFilters && activeCall.callType === 'video' && (
-              <div className="absolute bottom-4 left-3 right-3 z-20 flex gap-2 overflow-x-auto rounded-2xl border border-white/15 bg-black/75 p-2 backdrop-blur-md sm:left-6 sm:right-auto">
-                {VIDEO_FILTERS.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setActiveFilterId(f.id)}
-                    className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                      activeFilterId === f.id
-                        ? 'bg-[#39E879] text-[#080D0B]'
-                        : 'bg-white/10 text-white hover:bg-white/20'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
+              <div className="absolute bottom-3 left-3 right-3 z-30 max-w-md space-y-2.5 rounded-2xl border border-white/20 bg-black/82 p-3 backdrop-blur-lg sm:left-6 sm:right-auto sm:w-[400px]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 rounded-xl bg-white/10 p-0.5">
+                    {([
+                      { id: 'beauty', label: 'Beauty' },
+                      { id: 'snap', label: 'Snap Fun' },
+                      { id: 'mood', label: 'Mood' },
+                    ] as Array<{ id: VideoFilterCategory; label: string }>).map((tabItem) => (
+                      <button
+                        key={tabItem.id}
+                        type="button"
+                        onClick={() => setFilterTab(tabItem.id)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                          filterTab === tabItem.id
+                            ? 'bg-[#39E879] text-[#080D0B]'
+                            : 'text-white/75 hover:text-white'
+                        }`}
+                      >
+                        {tabItem.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {hasAnyVideoEffect && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveFilterId('normal');
+                          setFairGlow(0);
+                          setSkinSmooth(0);
+                          setRingLight(0);
+                        }}
+                        className="rounded-lg bg-white/10 px-2 py-1 text-[10px] font-semibold text-white/80 hover:bg-white/20"
+                      >
+                        Reset
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowFilters(false)}
+                      aria-label="Close filters"
+                      className="rounded-lg p-1 text-white/60 hover:bg-white/10 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Filter Preset Strip */}
+                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  {VIDEO_FILTER_PRESETS.filter((p) => p.category === filterTab).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveFilterId(f.id);
+                        if (f.id === 'normal') {
+                          setFairGlow(0);
+                          setSkinSmooth(0);
+                          setRingLight(0);
+                        } else if (f.category === 'beauty' || f.category === 'snap') {
+                          if (typeof f.defaultFair === 'number') setFairGlow(f.defaultFair);
+                          if (typeof f.defaultSmooth === 'number') setSkinSmooth(f.defaultSmooth);
+                          if (typeof f.defaultLight === 'number') setRingLight(f.defaultLight);
+                        }
+                      }}
+                      className={`flex shrink-0 flex-col items-center gap-0.5 rounded-xl border px-2.5 py-1.5 text-[10px] font-semibold transition ${
+                        activeFilterId === f.id
+                          ? 'border-[#39E879] bg-[#39E879]/20 text-[#39E879]'
+                          : 'border-white/10 bg-white/8 text-white/85 hover:bg-white/16'
+                      }`}
+                    >
+                      <span className="text-lg leading-none">{f.icon}</span>
+                      <span className="whitespace-nowrap">{f.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Live WhatsApp-style Beauty Sliders */}
+                <div className="grid gap-1.5 border-t border-white/10 pt-2 text-[10px]">
+                  <label className="flex items-center gap-2">
+                    <span className="w-20 shrink-0 font-semibold text-white/80">Fair Glow</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={fairGlow}
+                      onChange={(e) => setFairGlow(Number(e.target.value))}
+                      className="h-1.5 flex-1 accent-[#39E879]"
+                    />
+                    <span className="w-8 text-right font-mono-tabular text-white/60">{fairGlow}%</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <span className="w-20 shrink-0 font-semibold text-white/80">Skin Smooth</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={skinSmooth}
+                      onChange={(e) => setSkinSmooth(Number(e.target.value))}
+                      className="h-1.5 flex-1 accent-[#00C8D7]"
+                    />
+                    <span className="w-8 text-right font-mono-tabular text-white/60">{skinSmooth}%</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <span className="w-20 shrink-0 font-semibold text-white/80">Ring Light</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={ringLight}
+                      onChange={(e) => setRingLight(Number(e.target.value))}
+                      className="h-1.5 flex-1 accent-amber-300"
+                    />
+                    <span className="w-8 text-right font-mono-tabular text-white/60">{ringLight}%</span>
+                  </label>
+                </div>
               </div>
             )}
           </div>
 
-          {/* Bottom Controls: Mute, Hold, Video/Filter/Flip, Add Person, End Call */}
-          <div className="shrink-0 bg-gradient-to-t from-black/80 to-transparent px-3 pt-3 pb-6 pb-safe sm:px-6">
-            <div className="mx-auto flex max-w-lg flex-wrap items-center justify-center gap-2.5 sm:gap-3.5">
+          {/* Bottom Controls: Mute, Hold, Cam, Filter, Flip, Screen Share, Add Person, End Call */}
+          <div className="shrink-0 bg-gradient-to-t from-black/85 to-transparent px-2.5 pt-3 pb-5 pb-safe sm:px-6 sm:pb-6">
+            <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2 sm:gap-3">
               <ControlButton
                 onClick={toggleMute}
                 active={muted}
                 label={muted ? 'Unmute' : 'Mute'}
-                icon={muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                icon={muted ? <MicOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Mic className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
               />
 
               <ControlButton
@@ -1389,7 +1792,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 active={onHold}
                 activeClass="bg-amber-400 text-[#080D0B]"
                 label={onHold ? 'Resume' : 'Hold'}
-                icon={onHold ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
+                icon={onHold ? <Play className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Pause className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
               />
 
               {activeCall.callType === 'video' && (
@@ -1398,19 +1801,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
                     onClick={toggleVideo}
                     active={videoOff}
                     label={videoOff ? 'Cam On' : 'Cam Off'}
-                    icon={videoOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                    icon={videoOff ? <VideoOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Video className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
                   />
                   <ControlButton
                     onClick={() => setShowFilters((v) => !v)}
-                    active={showFilters || activeFilterId !== 'normal'}
+                    active={showFilters || hasAnyVideoEffect}
                     activeClass="bg-[#00C8D7] text-[#080D0B]"
                     label="Filter"
-                    icon={<Sparkles className="h-5 w-5" />}
+                    icon={<Sparkles className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
                   />
                   <ControlButton
                     onClick={() => void switchCamera()}
-                    label="Flip"
-                    icon={<RefreshCw className="h-5 w-5" />}
+                    label={flippingCamera ? 'Flipping' : 'Flip'}
+                    icon={<RefreshCw className={`h-[18px] w-[18px] sm:h-5 sm:w-5 ${flippingCamera ? 'animate-spin' : ''}`} />}
+                  />
+                  <ControlButton
+                    onClick={() => void toggleScreenShare()}
+                    active={isScreenSharing}
+                    activeClass="bg-[#39E879] text-[#080D0B]"
+                    label={isScreenSharing ? 'Stop' : 'Share'}
+                    icon={isScreenSharing ? <MonitorOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <MonitorUp className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
                   />
                 </>
               )}
@@ -1418,7 +1828,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
               <ControlButton
                 onClick={() => void openAddParticipantModal()}
                 label="Add"
-                icon={<UserPlus className="h-5 w-5" />}
+                icon={<UserPlus className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
               />
 
               <button
@@ -1427,7 +1837,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 aria-label="End call"
                 className="flex flex-col items-center gap-1"
               >
-                <span className="flex h-13 w-13 items-center justify-center rounded-full bg-[#E5484D] text-white shadow-lg transition hover:bg-[#F2555A] active:scale-95 sm:h-14 sm:w-14">
+                <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#E5484D] text-white shadow-lg transition hover:bg-[#F2555A] active:scale-95 sm:h-14 sm:w-14">
                   <PhoneOff className="h-5 w-5" />
                 </span>
                 <span className="text-[10px] font-medium text-white/80">End</span>

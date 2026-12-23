@@ -14,7 +14,6 @@ export function PublicLayout({ children }: { children: ReactNode }) {
     { label: 'Features', to: '/#features' },
     { label: 'Security', to: '/#security' },
     { label: 'Communities', to: '/#communities' },
-    { label: 'Install App', to: '/install' },
     { label: 'About', to: '/about' },
   ];
 
@@ -136,7 +135,6 @@ export function PublicLayout({ children }: { children: ReactNode }) {
               <div>
                 <h3 className="text-sm font-semibold text-[var(--text)]">Platform</h3>
                 <ul className="mt-3 space-y-2 text-sm text-[var(--text-muted)]">
-                  <li><Link to="/install" className="font-medium text-[var(--accent)] hover:underline">Install App</Link></li>
                   <li><Link to="/help" className="hover:text-[var(--text)]">Help &amp; Support</Link></li>
                   <li><Link to="/about" className="hover:text-[var(--text)]">About HAXCHAT</Link></li>
                   <li><Link to="/privacy" className="hover:text-[var(--text)]">Privacy Policy</Link></li>

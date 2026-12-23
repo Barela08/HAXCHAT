@@ -16,8 +16,8 @@ import {
   Smartphone,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { QrScannerModal } from '../components/QrScannerModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -39,6 +39,8 @@ export function LinkedDevicesPage() {
   const { user } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const autoCheckedRef = useRef(false);
 
   const [devices, setDevices] = useState<LinkedDevice[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,7 +69,7 @@ export function LinkedDevicesPage() {
     return unsub;
   }, [uid]);
 
-  const lookupPairing = async (params: { pairId?: string; code?: string }) => {
+  const lookupPairing = useCallback(async (params: { pairId?: string; code?: string }) => {
     if (!user) return;
     setError(null);
     const rl = checkClientRateLimit('device_link', uid);
@@ -81,9 +83,14 @@ export function LinkedDevicesPage() {
       const token = await user.getIdToken();
       const qs = new URLSearchParams();
       if (params.pairId) qs.set('pairId', params.pairId);
-      if (params.code) qs.set('code', params.code.trim().toUpperCase());
+      if (params.code) {
+        const clean = params.code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        const formatted = clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : params.code.trim().toUpperCase();
+        qs.set('code', formatted);
+      }
       const res = await fetch(`/api/devices/pair/lookup?${qs.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
       });
       const data = await res.json();
       if (!res.ok) {
@@ -96,7 +103,21 @@ export function LinkedDevicesPage() {
     } finally {
       setLookingUp(false);
     }
-  };
+  }, [user, uid]);
+
+  // Auto-open approval dialog when arriving from a direct /app/linked-devices?pair=...&code=... link
+  useEffect(() => {
+    if (!user || autoCheckedRef.current) return;
+    const pairParam = searchParams.get('pair')?.trim() || '';
+    const codeParam = searchParams.get('code')?.trim() || '';
+    if (!pairParam && !codeParam) return;
+    autoCheckedRef.current = true;
+    const next = new URLSearchParams(searchParams);
+    next.delete('pair');
+    next.delete('code');
+    setSearchParams(next, { replace: true });
+    void lookupPairing({ pairId: pairParam || undefined, code: codeParam || undefined });
+  }, [user, searchParams, setSearchParams, lookupPairing]);
 
   const handleQrDetect = (raw: string) => {
     setScannerOpen(false);

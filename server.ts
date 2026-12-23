@@ -123,6 +123,14 @@ function generatePairingCode(): string {
   return out;
 }
 
+function normalizePairingCode(raw: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8);
+  if (cleaned.length === 8) {
+    return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
+  }
+  return raw.trim().toUpperCase();
+}
+
 function prunePairingSessions(now = Date.now()) {
   for (const [id, session] of pairingSessions.entries()) {
     if (now > session.expiresAt + 60_000) {
@@ -156,15 +164,21 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
 
-  // Global sliding-window rate limiter on every /api/* route
-  const apiGlobalLimiter = new SlidingWindowLimiter(60, 60_000);
+  // Global sliding-window rate limiter on every /api/* route (generous for polling / NAT)
+  const apiGlobalLimiter = new SlidingWindowLimiter(240, 60_000);
   const otpSendIpLimiter = new SlidingWindowLimiter(10, 60 * 60_000);
   const otpVerifyIpLimiter = new SlidingWindowLimiter(20, 15 * 60_000);
   const adminApiLimiter = new SlidingWindowLimiter(30, 60_000);
-  const pairCreateLimiter = new SlidingWindowLimiter(25, 5 * 60_000);
-  const pairApproveLimiter = new SlidingWindowLimiter(12, 5 * 60_000);
+  const pairCreateLimiter = new SlidingWindowLimiter(30, 5 * 60_000);
+  const pairApproveLimiter = new SlidingWindowLimiter(20, 5 * 60_000);
 
-  app.use('/api', createRateLimitMiddleware(apiGlobalLimiter, 'Too many API requests'));
+  app.use('/api', (req: Request, res: Response, next: express.NextFunction) => {
+    if (req.path.startsWith('/devices/pair/status/')) {
+      next();
+      return;
+    }
+    createRateLimitMiddleware(apiGlobalLimiter, 'Too many API requests')(req, res, next);
+  });
 
   // Public health check
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -351,6 +365,7 @@ async function startServer() {
       pairingSessions.set(pairId, session);
       pairingCodeIndex.set(code, pairId);
 
+      res.setHeader('Cache-Control', 'no-store');
       res.status(201).json({
         pairId: session.pairId,
         pairingCode: session.code,
@@ -366,6 +381,7 @@ async function startServer() {
 
   // Poll status of an existing pairing session (returns no private user tokens or emails).
   app.get('/api/devices/pair/status/:pairId', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     prunePairingSessions();
     const pairId = String(req.params.pairId || '').trim();
     const session = pairingSessions.get(pairId);
@@ -399,9 +415,10 @@ async function startServer() {
         res.status(401).json({ error: 'Sign in on your device before scanning a link code.' });
         return;
       }
+      res.setHeader('Cache-Control', 'no-store');
       prunePairingSessions();
       const rawPairId = typeof req.query.pairId === 'string' ? req.query.pairId.trim() : '';
-      const rawCode = typeof req.query.code === 'string' ? req.query.code.trim().toUpperCase() : '';
+      const rawCode = typeof req.query.code === 'string' ? normalizePairingCode(req.query.code) : '';
       const resolvedId = rawPairId || pairingCodeIndex.get(rawCode) || '';
       const session = pairingSessions.get(resolvedId);
       if (!session || session.status !== 'pending' || Date.now() > session.expiresAt) {
@@ -424,6 +441,7 @@ async function startServer() {
     '/api/devices/pair/approve',
     createRateLimitMiddleware(pairApproveLimiter, 'Too many device link approvals'),
     async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
       const decoded = await verifyBearerToken(req);
       if (!decoded) {
         res.status(401).json({ error: 'Authentication required to approve a linked device.' });
@@ -431,7 +449,7 @@ async function startServer() {
       }
       prunePairingSessions();
       const rawPairId = typeof req.body?.pairId === 'string' ? req.body.pairId.trim() : '';
-      const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+      const rawCode = typeof req.body?.code === 'string' ? normalizePairingCode(req.body.code) : '';
       const resolvedId = rawPairId || pairingCodeIndex.get(rawCode) || '';
       const session = pairingSessions.get(resolvedId);
       if (!session) {

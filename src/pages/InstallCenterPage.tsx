@@ -39,7 +39,10 @@ export function InstallCenterPage() {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [installQrUrl, setInstallQrUrl] = useState<string>('');
 
-  const shareUrl = typeof window !== 'undefined' ? window.location.href : 'https://haxchat.nileshbarela.site/install';
+  const shareUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/haxchatinstall`
+      : 'https://haxchat.nileshbarela.site/haxchatinstall';
 
   useEffect(() => {
     QRCode.toDataURL(shareUrl, {

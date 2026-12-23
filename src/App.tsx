@@ -67,10 +67,10 @@ export default function App() {
                 {/* Standalone direct-only Linked Device QR pairing page (no public links) */}
                 <Route path="/webhaxchat" element={<LinkDeviceWebPage />} />
 
-                {/* Standalone public App Download / Install pages (no login required) */}
+                {/* Standalone public App Download / Install page (no login required, hidden from nav) */}
                 <Route path="/haxchatinstall" element={<InstallCenterPage />} />
-                <Route path="/install" element={<InstallCenterPage />} />
-                <Route path="/download" element={<InstallCenterPage />} />
+                <Route path="/install" element={<Navigate to="/haxchatinstall" replace />} />
+                <Route path="/download" element={<Navigate to="/haxchatinstall" replace />} />
 
                 {/* Default /app entry redirects into protected chats */}
                 <Route path="/app" element={<Navigate to="/app/chats" replace />} />
