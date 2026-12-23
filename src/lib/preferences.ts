@@ -1,0 +1,497 @@
+/**
+ * Client-side preferences for ringtones, chat wallpapers, and global notifications.
+ * Persisted cleanly in localStorage so they apply instantly across every screen and reload.
+ */
+
+export type RingtoneId =
+  | 'classic_chime'
+  | 'emerald_pulse'
+  | 'neon_bell'
+  | 'soft_harp'
+  | 'digital_ring'
+  | 'retro_phone'
+  | 'silent';
+
+export interface RingtonePreset {
+  id: RingtoneId;
+  name: string;
+  description: string;
+}
+
+export const RINGTONE_PRESETS: RingtonePreset[] = [
+  { id: 'classic_chime', name: 'Classic Chime', description: 'Warm ascending 3-note chime' },
+  { id: 'emerald_pulse', name: 'Emerald Pulse', description: 'Signature HAXCHAT modern ring' },
+  { id: 'neon_bell', name: 'Neon Bell', description: 'Crisp double-bell alert' },
+  { id: 'soft_harp', name: 'Soft Harp', description: 'Gentle melodic arpeggio' },
+  { id: 'digital_ring', name: 'Digital Ring', description: 'Bright dual-tone smartphone ring' },
+  { id: 'retro_phone', name: 'Retro Phone', description: 'Classic telephone trill' },
+  { id: 'silent', name: 'Silent (Off)', description: 'No ringtone sound on incoming calls' },
+];
+
+export type WallpaperPresetId =
+  | 'default'
+  | 'emerald_aurora'
+  | 'midnight_grid'
+  | 'carbon_dots'
+  | 'ocean_mist'
+  | 'sunset_dusk'
+  | 'forest_velvet'
+  | 'warm_sand'
+  | 'custom';
+
+export interface WallpaperPreset {
+  id: WallpaperPresetId;
+  name: string;
+  previewStyle: Record<string, string>;
+  surfaceStyle: Record<string, string>;
+}
+
+export const CHAT_WALLPAPERS: WallpaperPreset[] = [
+  {
+    id: 'default',
+    name: 'Default',
+    previewStyle: { backgroundColor: 'var(--bg)' },
+    surfaceStyle: {},
+  },
+  {
+    id: 'emerald_aurora',
+    name: 'Emerald Aurora',
+    previewStyle: {
+      background:
+        'radial-gradient(circle at 20% 20%, rgba(57,232,121,0.28), transparent 48%), radial-gradient(circle at 80% 80%, rgba(0,200,215,0.22), transparent 52%), #07120D',
+    },
+    surfaceStyle: {
+      backgroundImage:
+        'radial-gradient(circle at 18% 18%, rgba(57,232,121,0.16), transparent 46%), radial-gradient(circle at 84% 78%, rgba(0,200,215,0.14), transparent 50%), linear-gradient(160deg, #07120D 0%, #091610 55%, #061012 100%)',
+    },
+  },
+  {
+    id: 'midnight_grid',
+    name: 'Midnight Grid',
+    previewStyle: {
+      backgroundColor: '#080E14',
+      backgroundImage:
+        'linear-gradient(rgba(57,232,121,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(57,232,121,0.12) 1px, transparent 1px)',
+      backgroundSize: '18px 18px',
+    },
+    surfaceStyle: {
+      backgroundColor: '#080E14',
+      backgroundImage:
+        'linear-gradient(rgba(57,232,121,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(57,232,121,0.06) 1px, transparent 1px)',
+      backgroundSize: '28px 28px',
+    },
+  },
+  {
+    id: 'carbon_dots',
+    name: 'Carbon Dots',
+    previewStyle: {
+      backgroundColor: '#0C120F',
+      backgroundImage: 'radial-gradient(rgba(255,255,255,0.18) 1px, transparent 1px)',
+      backgroundSize: '12px 12px',
+    },
+    surfaceStyle: {
+      backgroundColor: '#0C120F',
+      backgroundImage: 'radial-gradient(rgba(255,255,255,0.09) 1px, transparent 1px)',
+      backgroundSize: '20px 20px',
+    },
+  },
+  {
+    id: 'ocean_mist',
+    name: 'Ocean Mist',
+    previewStyle: {
+      background: 'linear-gradient(135deg, #061A26 0%, #0A2E3A 50%, #081521 100%)',
+    },
+    surfaceStyle: {
+      backgroundImage:
+        'radial-gradient(circle at 75% 15%, rgba(0,200,215,0.18), transparent 45%), linear-gradient(145deg, #061A26 0%, #0A2A36 55%, #07141E 100%)',
+    },
+  },
+  {
+    id: 'sunset_dusk',
+    name: 'Sunset Dusk',
+    previewStyle: {
+      background: 'linear-gradient(135deg, #241023 0%, #3B1C32 45%, #16182C 100%)',
+    },
+    surfaceStyle: {
+      backgroundImage:
+        'radial-gradient(circle at 20% 80%, rgba(255,114,53,0.16), transparent 45%), radial-gradient(circle at 80% 20%, rgba(168,85,247,0.16), transparent 45%), linear-gradient(145deg, #1A0E1B 0%, #241427 55%, #121524 100%)',
+    },
+  },
+  {
+    id: 'forest_velvet',
+    name: 'Forest Velvet',
+    previewStyle: {
+      background: 'linear-gradient(160deg, #0F2318 0%, #163322 50%, #091610 100%)',
+    },
+    surfaceStyle: {
+      backgroundImage:
+        'radial-gradient(circle at 50% 0%, rgba(57,232,121,0.12), transparent 55%), linear-gradient(165deg, #0E2117 0%, #12291C 50%, #09150F 100%)',
+    },
+  },
+  {
+    id: 'warm_sand',
+    name: 'Warm Sand',
+    previewStyle: {
+      background: 'linear-gradient(145deg, #EFE7DA 0%, #E3D7C3 55%, #D8CCB8 100%)',
+    },
+    surfaceStyle: {
+      backgroundImage:
+        'radial-gradient(circle at 25% 20%, rgba(255,255,255,0.45), transparent 50%), linear-gradient(145deg, #EFE8DC 0%, #E5DAC8 55%, #DDD1BC 100%)',
+    },
+  },
+];
+
+const KEY_RINGTONE = 'haxchat_ringtone';
+const KEY_WALLPAPER = 'haxchat_chat_wallpaper';
+const KEY_WALLPAPER_CUSTOM = 'haxchat_chat_wallpaper_custom';
+const KEY_NOTIF_MASTER = 'haxchat_notifications_master';
+const KEY_RECENT_EMOJIS = 'haxchat_recent_emojis';
+
+export function getSelectedRingtone(): RingtoneId {
+  try {
+    const val = localStorage.getItem(KEY_RINGTONE) as RingtoneId | null;
+    if (val && RINGTONE_PRESETS.some((r) => r.id === val)) return val;
+  } catch {
+    // ignore storage errors
+  }
+  return 'emerald_pulse';
+}
+
+export function setSelectedRingtone(id: RingtoneId): void {
+  try {
+    localStorage.setItem(KEY_RINGTONE, id);
+    window.dispatchEvent(new CustomEvent('haxchat:prefs-updated', { detail: { ringtone: id } }));
+  } catch {
+    // ignore
+  }
+}
+
+export interface ChatWallpaperSetting {
+  presetId: WallpaperPresetId;
+  customDataUrl?: string;
+}
+
+export function getChatWallpaper(): ChatWallpaperSetting {
+  try {
+    const presetId = (localStorage.getItem(KEY_WALLPAPER) as WallpaperPresetId | null) || 'default';
+    const customDataUrl = localStorage.getItem(KEY_WALLPAPER_CUSTOM) || undefined;
+    if (presetId === 'custom' && customDataUrl) {
+      return { presetId: 'custom', customDataUrl };
+    }
+    if (CHAT_WALLPAPERS.some((w) => w.id === presetId)) {
+      return { presetId, customDataUrl };
+    }
+  } catch {
+    // ignore
+  }
+  return { presetId: 'default' };
+}
+
+export function setChatWallpaper(setting: ChatWallpaperSetting): void {
+  try {
+    localStorage.setItem(KEY_WALLPAPER, setting.presetId);
+    if (setting.customDataUrl !== undefined) {
+      if (setting.customDataUrl) {
+        localStorage.setItem(KEY_WALLPAPER_CUSTOM, setting.customDataUrl);
+      } else {
+        localStorage.removeItem(KEY_WALLPAPER_CUSTOM);
+      }
+    }
+    window.dispatchEvent(new CustomEvent('haxchat:prefs-updated', { detail: { wallpaper: setting } }));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function getWallpaperCss(setting: ChatWallpaperSetting): Record<string, string> {
+  if (setting.presetId === 'custom' && setting.customDataUrl) {
+    return {
+      backgroundImage: `linear-gradient(rgba(6,12,9,0.52), rgba(6,12,9,0.52)), url("${setting.customDataUrl}")`,
+      backgroundSize: 'cover',
+      backgroundPosition: 'center',
+      backgroundAttachment: 'local',
+    };
+  }
+  return CHAT_WALLPAPERS.find((w) => w.id === setting.presetId)?.surfaceStyle || {};
+}
+
+export function isGlobalNotificationsEnabled(): boolean {
+  try {
+    const val = localStorage.getItem(KEY_NOTIF_MASTER);
+    if (val === '0' || val === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+export function setGlobalNotificationsEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(KEY_NOTIF_MASTER, enabled ? '1' : '0');
+    window.dispatchEvent(new CustomEvent('haxchat:prefs-updated', { detail: { notificationsEnabled: enabled } }));
+  } catch {
+    // ignore
+  }
+}
+
+export function getRecentEmojis(): string[] {
+  try {
+    const raw = localStorage.getItem(KEY_RECENT_EMOJIS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((x) => typeof x === 'string').slice(0, 24);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function pushRecentEmoji(emoji: string): void {
+  try {
+    const current = getRecentEmojis().filter((e) => e !== emoji);
+    const next = [emoji, ...current].slice(0, 24);
+    localStorage.setItem(KEY_RECENT_EMOJIS, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+/** Synthesize crisp ringtone patterns via Web Audio API (no external MP3 dependencies). */
+export function playRingtonePattern(ctx: AudioContext, ringtoneId: RingtoneId): void {
+  if (ringtoneId === 'silent') return;
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    const now = ctx.currentTime;
+
+    const scheduleTone = (
+      freq: number,
+      start: number,
+      dur: number,
+      type: OscillatorType = 'sine',
+      peak = 0.14,
+      endFreq?: number,
+    ) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now + start);
+      if (endFreq) {
+        osc.frequency.linearRampToValueAtTime(endFreq, now + start + dur);
+      }
+      gain.gain.setValueAtTime(0.0001, now + start);
+      gain.gain.exponentialRampToValueAtTime(peak, now + start + Math.min(0.035, dur * 0.25));
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + start);
+      osc.stop(now + start + dur + 0.03);
+    };
+
+    switch (ringtoneId) {
+      case 'classic_chime':
+        scheduleTone(523.25, 0.0, 0.22, 'sine', 0.14);
+        scheduleTone(659.25, 0.16, 0.26, 'sine', 0.14);
+        scheduleTone(783.99, 0.34, 0.42, 'sine', 0.15);
+        break;
+      case 'emerald_pulse':
+        scheduleTone(587.33, 0.0, 0.18, 'triangle', 0.14);
+        scheduleTone(880.0, 0.14, 0.24, 'sine', 0.16);
+        scheduleTone(739.99, 0.38, 0.16, 'triangle', 0.12);
+        scheduleTone(1174.66, 0.52, 0.45, 'sine', 0.14);
+        break;
+      case 'neon_bell':
+        scheduleTone(1046.5, 0.0, 0.25, 'sine', 0.15);
+        scheduleTone(1567.98, 0.0, 0.22, 'sine', 0.06);
+        scheduleTone(1046.5, 0.32, 0.35, 'sine', 0.15);
+        scheduleTone(1567.98, 0.32, 0.3, 'sine', 0.06);
+        break;
+      case 'soft_harp':
+        [392.0, 493.88, 587.33, 783.99, 987.77].forEach((f, i) => {
+          scheduleTone(f, i * 0.09, 0.48, 'sine', 0.11);
+        });
+        break;
+      case 'digital_ring':
+        for (let i = 0; i < 3; i++) {
+          scheduleTone(980, i * 0.22, 0.11, 'square', 0.045);
+          scheduleTone(1240, i * 0.22 + 0.08, 0.11, 'square', 0.045);
+        }
+        break;
+      case 'retro_phone':
+        for (let i = 0; i < 6; i++) {
+          const offset = i * 0.095;
+          scheduleTone(i % 2 === 0 ? 440 : 480, offset, 0.085, 'triangle', 0.12);
+          scheduleTone(i % 2 === 0 ? 1100 : 1220, offset, 0.085, 'sine', 0.05);
+        }
+        break;
+    }
+  } catch {
+    // Ignore autoplay/audio availability errors
+  }
+}
+
+/** Play a subtle one-shot notification ping for incoming messages. */
+export function playMessageAlertChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') void ctx.resume();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+    window.setTimeout(() => void ctx.close().catch(() => {}), 400);
+  } catch {
+    // ignore
+  }
+}
+
+/** Dispatch an OS / Service Worker notification when available (works across tabs / locked PWA). */
+export async function showSystemNotification(options: {
+  title: string;
+  body: string;
+  tag: string;
+  targetPath: string;
+  requireInteraction?: boolean;
+  vibrate?: number[];
+  isCall?: boolean;
+  onClick?: () => void;
+}): Promise<void> {
+  if (!isGlobalNotificationsEnabled()) return;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+
+  const notifOptions: NotificationOptions & {
+    vibrate?: number[];
+    renotify?: boolean;
+    actions?: Array<{ action: string; title: string }>;
+  } = {
+    body: options.body.slice(0, 160),
+    tag: options.tag,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    requireInteraction: Boolean(options.requireInteraction),
+    renotify: Boolean(options.requireInteraction),
+    silent: false,
+    data: { url: options.targetPath },
+    ...(options.vibrate ? { vibrate: options.vibrate } : {}),
+  };
+
+  if (options.isCall) {
+    notifOptions.actions = [
+      { action: 'accept', title: 'Accept' },
+      { action: 'decline', title: 'Decline' },
+    ];
+  }
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(options.title, notifOptions);
+        return;
+      }
+    }
+  } catch {
+    // Fallback to Notification constructor below
+  }
+
+  try {
+    const n = new Notification(options.title, {
+      body: notifOptions.body,
+      tag: notifOptions.tag,
+      icon: notifOptions.icon,
+      requireInteraction: notifOptions.requireInteraction,
+    });
+    n.onclick = () => {
+      window.focus();
+      options.onClick?.();
+      n.close();
+    };
+  } catch {
+    // Ignore blocked constructor
+  }
+}
+
+/** Format a compact call-log system message payload stored inside messages collection. */
+export interface CallLogMeta {
+  kind: 'call_log';
+  callId: string;
+  callType: 'voice' | 'video';
+  status: 'ended' | 'rejected' | 'missed' | 'ringing' | 'accepted';
+  callerUid: string;
+  calleeUid: string;
+  startedAtMs: number;
+  endedAtMs?: number;
+  durationSeconds: number;
+}
+
+const CALL_PREFIX = '[[HAXCALL:';
+const LOC_PREFIX = '[[HAXLOC:';
+const SUFFIX = ']]';
+
+export function buildCallLogText(meta: CallLogMeta): string {
+  return `${CALL_PREFIX}${JSON.stringify(meta)}${SUFFIX}`;
+}
+
+export function parseCallLogText(text: string): CallLogMeta | null {
+  if (!text || !text.startsWith(CALL_PREFIX) || !text.endsWith(SUFFIX)) return null;
+  try {
+    const json = text.slice(CALL_PREFIX.length, -SUFFIX.length);
+    const parsed = JSON.parse(json) as CallLogMeta;
+    if (parsed && parsed.kind === 'call_log' && typeof parsed.callId === 'string') {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed
+  }
+  return null;
+}
+
+export interface LocationPayload {
+  kind: 'location';
+  lat: number;
+  lng: number;
+  acc?: number;
+  live: boolean;
+  until?: number;
+  ts: number;
+  label?: string;
+}
+
+export function buildLocationText(payload: Omit<LocationPayload, 'kind'>): string {
+  const full: LocationPayload = { kind: 'location', ...payload };
+  return `${LOC_PREFIX}${JSON.stringify(full)}${SUFFIX}`;
+}
+
+export function parseLocationText(text: string): LocationPayload | null {
+  if (!text || !text.startsWith(LOC_PREFIX) || !text.endsWith(SUFFIX)) return null;
+  try {
+    const json = text.slice(LOC_PREFIX.length, -SUFFIX.length);
+    const parsed = JSON.parse(json) as LocationPayload;
+    if (
+      parsed &&
+      parsed.kind === 'location' &&
+      typeof parsed.lat === 'number' &&
+      typeof parsed.lng === 'number'
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed
+  }
+  return null;
+}

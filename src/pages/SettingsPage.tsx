@@ -3,20 +3,26 @@ import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
   Bell,
+  BellOff,
   Copy,
   Download,
   FileText,
   HardDrive,
+  Image as ImageIcon,
   Laptop,
   Lock,
   LogOut,
   MessageSquareWarning,
   Monitor,
   Moon,
+  Music,
+  Palette,
   Phone,
+  Play,
   QrCode,
   ScanLine,
   Shield,
+  Square,
   Sun,
   Trash2,
   User,
@@ -66,6 +72,19 @@ import {
   type UserChatMeta,
   type VisibilityOption,
 } from '../lib/types';
+import {
+  CHAT_WALLPAPERS,
+  RINGTONE_PRESETS,
+  getChatWallpaper,
+  getSelectedRingtone,
+  isGlobalNotificationsEnabled,
+  playRingtonePattern,
+  setChatWallpaper,
+  setGlobalNotificationsEnabled,
+  setSelectedRingtone,
+  type ChatWallpaperSetting,
+  type RingtoneId,
+} from '../lib/preferences';
 import { validatePassword } from '../lib/validation';
 
 export function SettingsPage() {
@@ -149,6 +168,61 @@ export function SettingsPage() {
   const [browserNotifState, setBrowserNotifState] = useState<string>(
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
+  const [masterNotifsOn, setMasterNotifsOn] = useState<boolean>(() => isGlobalNotificationsEnabled());
+  const [ringtoneId, setRingtoneId] = useState<RingtoneId>(() => getSelectedRingtone());
+  const [previewingRingtone, setPreviewingRingtone] = useState<RingtoneId | null>(null);
+  const [wallpaper, setWallpaper] = useState<ChatWallpaperSetting>(() => getChatWallpaper());
+  const wallpaperInputRef = useRef<HTMLInputElement>(null);
+  const previewCtxRef = useRef<AudioContext | null>(null);
+
+  const previewRingtone = (id: RingtoneId) => {
+    if (previewingRingtone === id) {
+      setPreviewingRingtone(null);
+      return;
+    }
+    if (id === 'silent') return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!previewCtxRef.current || previewCtxRef.current.state === 'closed') {
+        previewCtxRef.current = new AudioCtx();
+      }
+      setPreviewingRingtone(id);
+      playRingtonePattern(previewCtxRef.current, id);
+      window.setTimeout(() => {
+        setPreviewingRingtone((cur) => (cur === id ? null : cur));
+      }, 1500);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleWallpaperUpload = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 1080;
+        const scale = img.width > maxW ? maxW / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        const next: ChatWallpaperSetting = { presetId: 'custom', customDataUrl: dataUrl };
+        setWallpaper(next);
+        setChatWallpaper(next);
+        flash('Custom chat wallpaper applied.');
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
 
   // QR
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -954,6 +1028,95 @@ export function SettingsPage() {
                 </div>
               </div>
 
+              {/* Chat Wallpaper Picker */}
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+                      <Palette className="h-5 w-5 text-[var(--accent)]" />
+                      Chat Wallpaper
+                    </h2>
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                      Customize the background behind your chat messages.
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      ref={wallpaperInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleWallpaperUpload(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => wallpaperInputRef.current?.click()}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold hover:border-[var(--accent)]"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      Upload Photo
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {CHAT_WALLPAPERS.map((wp) => {
+                    const active = wallpaper.presetId === wp.id;
+                    return (
+                      <button
+                        key={wp.id}
+                        type="button"
+                        onClick={() => {
+                          const next: ChatWallpaperSetting = { presetId: wp.id };
+                          setWallpaper(next);
+                          setChatWallpaper(next);
+                          flash(`Chat wallpaper set to ${wp.name}.`);
+                        }}
+                        className={`group flex flex-col overflow-hidden rounded-xl border text-left transition ${
+                          active
+                            ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/40'
+                            : 'border-[var(--border)] hover:border-[var(--accent)]/60'
+                        }`}
+                      >
+                        <div className="h-16 w-full" style={wp.previewStyle} />
+                        <span className="truncate bg-[var(--bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text)]">
+                          {wp.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {wallpaper.customDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: ChatWallpaperSetting = {
+                          presetId: 'custom',
+                          customDataUrl: wallpaper.customDataUrl,
+                        };
+                        setWallpaper(next);
+                        setChatWallpaper(next);
+                        flash('Custom photo wallpaper selected.');
+                      }}
+                      className={`group flex flex-col overflow-hidden rounded-xl border text-left transition ${
+                        wallpaper.presetId === 'custom'
+                          ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/40'
+                          : 'border-[var(--border)] hover:border-[var(--accent)]/60'
+                      }`}
+                    >
+                      <div
+                        className="h-16 w-full bg-cover bg-center"
+                        style={{ backgroundImage: `url("${wallpaper.customDataUrl}")` }}
+                      />
+                      <span className="truncate bg-[var(--bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text)]">
+                        Custom Photo
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
                 <h2 className="font-display text-lg font-bold">Message Status Indicators</h2>
                 <p className="mt-1 mb-4 text-xs text-[var(--text-muted)]">
@@ -977,17 +1140,101 @@ export function SettingsPage() {
               <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="font-display text-lg font-bold">Notification Preferences</h2>
+                    <h2 className="font-display text-lg font-bold">Notifications &amp; Ringtone</h2>
                     <p className="text-xs text-[var(--text-muted)]">
-                      Browser permission: <strong className="text-[var(--text)]">{browserNotifState}</strong>. Background push tokens require Firebase Web Push VAPID setup; live foreground alerts are active.
+                      Browser permission: <strong className="text-[var(--text)]">{browserNotifState}</strong>. In-app notifications appear right inside your Chats tab.
                     </p>
                   </div>
                   <Link
-                    to="/app/notifications"
+                    to="/app/chats?notifications=1"
                     className="text-xs font-semibold text-[var(--accent)] hover:underline"
                   >
-                    Open Notification Centre →
+                    View inside Chats →
                   </Link>
+                </div>
+
+                {/* Master Notifications ON/OFF switch */}
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4">
+                  <div className="flex items-center gap-3">
+                    {masterNotifsOn ? (
+                      <Bell className="h-5 w-5 text-[var(--accent)]" />
+                    ) : (
+                      <BellOff className="h-5 w-5 text-[var(--danger)]" />
+                    )}
+                    <div>
+                      <p className="text-sm font-bold text-[var(--text)]">
+                        {masterNotifsOn ? 'All Notifications ON' : 'All Notifications OFF'}
+                      </p>
+                      <p className="text-xs text-[var(--text-muted)]">
+                        Turn off anytime to pause heads-up banners, OS alerts, and call notifications.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !masterNotifsOn;
+                      setMasterNotifsOn(next);
+                      setGlobalNotificationsEnabled(next);
+                      flash(next ? 'Notifications turned ON.' : 'Notifications turned OFF.');
+                    }}
+                    className={`min-h-[38px] shrink-0 rounded-xl px-4 text-xs font-bold transition ${
+                      masterNotifsOn
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'border border-[var(--danger)]/40 bg-[var(--danger-bg)] text-[var(--danger)]'
+                    }`}
+                  >
+                    {masterNotifsOn ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                {/* Incoming Call Ringtone Picker */}
+                <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
+                  <div className="flex items-center gap-2">
+                    <Music className="h-4 w-4 text-[var(--accent)]" />
+                    <h3 className="text-sm font-bold text-[var(--text)]">Incoming Call Ringtone</h3>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {RINGTONE_PRESETS.map((tone) => {
+                      const selected = ringtoneId === tone.id;
+                      const playing = previewingRingtone === tone.id;
+                      return (
+                        <div
+                          key={tone.id}
+                          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 transition ${
+                            selected
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/10'
+                              : 'border-[var(--border-subtle)] bg-[var(--surface)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRingtoneId(tone.id);
+                              setSelectedRingtone(tone.id);
+                              flash(`Ringtone set to ${tone.name}.`);
+                            }}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <p className={`truncate text-xs font-bold ${selected ? 'text-[var(--accent)]' : 'text-[var(--text)]'}`}>
+                              {tone.name}
+                            </p>
+                            <p className="truncate text-[10px] text-[var(--text-muted)]">{tone.description}</p>
+                          </button>
+                          {tone.id !== 'silent' && (
+                            <button
+                              type="button"
+                              onClick={() => previewRingtone(tone.id)}
+                              aria-label={`Preview ${tone.name}`}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                            >
+                              {playing ? <Square className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5" />}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {browserNotifState === 'denied' && (

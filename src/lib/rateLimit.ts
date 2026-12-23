@@ -12,14 +12,17 @@ export interface RateLimitResult {
 }
 
 export class SlidingWindowLimiter {
+  public readonly maxRequests: number;
+  public readonly windowMs: number;
+  private readonly maxKeys: number;
   private readonly buckets = new Map<string, number[]>();
   private lastPruneAt = Date.now();
 
-  constructor(
-    public readonly maxRequests: number,
-    public readonly windowMs: number,
-    private readonly maxKeys = 10_000,
-  ) {}
+  constructor(maxRequests: number, windowMs: number, maxKeys = 10_000) {
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+    this.maxKeys = maxKeys;
+  }
 
   consume(key: string, now = Date.now()): RateLimitResult {
     if (now - this.lastPruneAt > Math.max(this.windowMs, 60_000) || this.buckets.size > this.maxKeys) {

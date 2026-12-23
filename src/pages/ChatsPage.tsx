@@ -20,7 +20,10 @@ import {
   Archive,
   ArrowLeft,
   Ban,
+  Bell,
+  BellOff,
   Check,
+  CheckCheck,
   Copy,
   Download,
   Edit3,
@@ -30,10 +33,13 @@ import {
   Forward,
   Image as ImageIcon,
   Lock,
+  MapPin,
   MessageSquarePlus,
   Mic,
   MoreVertical,
   Music,
+  Navigation,
+  Palette,
   Paperclip,
   Phone,
   Pin,
@@ -44,6 +50,7 @@ import {
   ShieldCheck,
   Smile,
   Trash2,
+  User,
   UserPlus,
   Video,
   Volume2,
@@ -54,14 +61,21 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { ChatAttachmentMenu, VoiceRecorderModal } from '../components/ChatAttachmentMenu';
+import { ChatCallTimelineCard } from '../components/ChatCallTimelineCard';
 import {
   DeletedMessageBubble,
   UserBlockedBanner,
   UserUnblockedBanner,
 } from '../components/ChatEventIndicators';
+import { EmojiGifPicker } from '../components/EmojiGifPicker';
+import { GifLogoIcon } from '../components/GifLogoIcon';
+import { LocationMessageCard } from '../components/LocationMessageCard';
 import { MessageStatusIcon, type MessageDeliveryStatus } from '../components/MessageStatusIcon';
+import { NotificationIcon } from '../components/NotificationIcon';
+import { UserProfileModal } from '../components/UserProfileModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useCall } from '../contexts/CallContext';
+import type { QuickGifCard } from '../lib/emojis';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatDurationSeconds,
@@ -73,14 +87,29 @@ import {
   verifyFileMagicBytes,
   type MediaCategory,
 } from '../lib/mediaValidation';
-import { dispatchNotification } from '../lib/notifications';
+import { dispatchNotification, formatUnreadBadge } from '../lib/notifications';
+import {
+  buildLocationText,
+  CHAT_WALLPAPERS,
+  getChatWallpaper,
+  getWallpaperCss,
+  isGlobalNotificationsEnabled,
+  parseCallLogText,
+  parseLocationText,
+  setChatWallpaper,
+  setGlobalNotificationsEnabled,
+  type CallLogMeta,
+  type ChatWallpaperSetting,
+} from '../lib/preferences';
 import { checkClientRateLimit } from '../lib/rateLimit';
 import { uploadConversationAttachment, type ActiveUploadHandle } from '../lib/storageUpload';
 import type {
   AttachmentMeta,
+  CallRecord,
   Conversation,
   Message,
   MessageType,
+  NotificationRecord,
   ParticipantState,
   ReplyRef,
   UserChatMeta,
@@ -112,11 +141,6 @@ interface StagedAttachment {
 }
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '✅'];
-const PICKER_EMOJIS = [
-  '😀', '😂', '🥹', '😊', '😍', '🤝', '👍', '👎',
-  '❤️', '🔥', '🎉', '✅', '🙏', '💡', '🚀', '⚡',
-  '😎', '🤔', '😅', '😢', '😮', '👏', '✨', '🔒',
-];
 
 export function ChatsPage() {
   const { user, profile } = useAuth();
@@ -159,11 +183,29 @@ export function ChatsPage() {
   const [replyTo, setReplyTo] = useState<ReplyRef | null>(null);
   const [editingMsg, setEditingMsg] = useState<Message | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [pickerInitialTab, setPickerInitialTab] = useState<'emoji' | 'gif'>('emoji');
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [stagedFiles, setStagedFiles] = useState<StagedAttachment[]>([]);
   const [lightboxMedia, setLightboxMedia] = useState<{ url: string; name: string } | null>(null);
   const uploadHandlesRef = useRef<Map<string, ActiveUploadHandle>>(new Map());
+
+  // Integrated Notifications inside Chats (no separate page)
+  const [showNotifPanel, setShowNotifPanel] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [masterNotifsOn, setMasterNotifsOn] = useState<boolean>(() => isGlobalNotificationsEnabled());
+
+  // Inline Call Logs, Profile View, Chat Wallpaper & Live Location
+  const [peerCalls, setPeerCalls] = useState<CallRecord[]>([]);
+  const [showPeerProfile, setShowPeerProfile] = useState(false);
+  const [wallpaper, setWallpaper] = useState<ChatWallpaperSetting>(() => getChatWallpaper());
+  const [showWallpaperModal, setShowWallpaperModal] = useState(false);
+  const wallpaperFileRef = useRef<HTMLInputElement>(null);
+  const [showLocationModal, setShowLocationModal] = useState(false);
+  const [locBusy, setLocBusy] = useState(false);
+  const [locError, setLocError] = useState<string | null>(null);
+  const liveLocWatchRef = useRef<number | null>(null);
+  const liveLocMetaRef = useRef<{ convId: string; msgId: string; until: number } | null>(null);
 
   // Menus & Modals
   const [showChatMenu, setShowChatMenu] = useState(false);
@@ -236,6 +278,44 @@ export function ChatsPage() {
     );
     return unsub;
   }, [uid]);
+
+  // Listen to in-app notifications directly inside Chats
+  useEffect(() => {
+    if (!uid || !user?.emailVerified) {
+      setNotifications([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'users', uid, 'notifications'),
+      orderBy('createdAt', 'desc'),
+      limit(35),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => setNotifications(snap.docs.map((d) => d.data() as NotificationRecord)),
+      () => {},
+    );
+    return unsub;
+  }, [uid, user?.emailVerified]);
+
+  // Sync live wallpaper and master notification state from Settings
+  useEffect(() => {
+    const onPrefs = () => {
+      setWallpaper(getChatWallpaper());
+      setMasterNotifsOn(isGlobalNotificationsEnabled());
+    };
+    window.addEventListener('haxchat:prefs-updated', onPrefs);
+    return () => window.removeEventListener('haxchat:prefs-updated', onPrefs);
+  }, []);
+
+  // Stop active GPS watcher on unmount
+  useEffect(() => {
+    return () => {
+      if (liveLocWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(liveLocWatchRef.current);
+      }
+    };
+  }, []);
 
   // Open conversation from ?start=username link (e.g. QR public profile)
   const startConversationWith = useCallback(
@@ -334,6 +414,11 @@ export function ChatsPage() {
   useEffect(() => {
     if (searchParams.get('new') === '1') {
       setShowNewChat(true);
+      setSearchParams({}, { replace: true });
+      return;
+    }
+    if (searchParams.get('notifications') === '1') {
+      setShowNotifPanel(true);
       setSearchParams({}, { replace: true });
       return;
     }
@@ -439,10 +524,38 @@ export function ChatsPage() {
       setIsBlocked(snap.exists());
     });
 
+    // Subscribe to calls between me and this peer so every call & cut time renders inline inside chat
+    let outCalls: CallRecord[] = [];
+    let inCalls: CallRecord[] = [];
+    const mergeCalls = () => {
+      const map = new Map<string, CallRecord>();
+      [...outCalls, ...inCalls].forEach((c) => map.set(c.callId, c));
+      setPeerCalls(Array.from(map.values()));
+    };
+    const unsubOutCalls = onSnapshot(
+      query(collection(db, 'calls'), where('callerUid', '==', uid), where('calleeUid', '==', peerUid), limit(30)),
+      (snap) => {
+        outCalls = snap.docs.map((d) => d.data() as CallRecord);
+        mergeCalls();
+      },
+      () => {},
+    );
+    const unsubInCalls = onSnapshot(
+      query(collection(db, 'calls'), where('callerUid', '==', peerUid), where('calleeUid', '==', uid), limit(30)),
+      (snap) => {
+        inCalls = snap.docs.map((d) => d.data() as CallRecord);
+        mergeCalls();
+      },
+      () => {},
+    );
+
     return () => {
       unsubPeer();
       unsubState();
       unsubBlock();
+      unsubOutCalls();
+      unsubInCalls();
+      setPeerCalls([]);
     };
   }, [activeConvId, activeChat?.peerUid, uid]);
 
@@ -1137,6 +1250,326 @@ export function ChatsPage() {
     return 'sent';
   };
 
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications],
+  );
+
+  const handleMarkNotifRead = async (n: NotificationRecord) => {
+    if (!uid || n.read) return;
+    try {
+      await updateDoc(doc(db, 'users', uid, 'notifications', n.notificationId), {
+        read: true,
+        readAt: serverTimestamp(),
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleMarkAllNotifsRead = async () => {
+    if (!uid) return;
+    const unread = notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      unread.forEach((n) => {
+        batch.update(doc(db, 'users', uid, 'notifications', n.notificationId), {
+          read: true,
+          readAt: serverTimestamp(),
+        });
+      });
+      await batch.commit();
+      notify('All notifications marked read.');
+    } catch {
+      // ignore
+    }
+  };
+
+  const stopLiveLocation = async (targetMsgId?: string) => {
+    if (liveLocWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(liveLocWatchRef.current);
+      liveLocWatchRef.current = null;
+    }
+    const meta = liveLocMetaRef.current;
+    const msgId = targetMsgId || meta?.msgId;
+    const convId = activeConvId || meta?.convId;
+    liveLocMetaRef.current = null;
+    if (!convId || !msgId) return;
+    const msg = messages.find((m) => m.messageId === msgId);
+    const parsed = msg ? parseLocationText(msg.text) : null;
+    if (!parsed) return;
+    try {
+      await updateDoc(doc(db, 'conversations', convId, 'messages', msgId), {
+        text: buildLocationText({
+          lat: parsed.lat,
+          lng: parsed.lng,
+          acc: parsed.acc,
+          live: false,
+          ts: Date.now(),
+          label: 'Live Location Ended',
+        }),
+        edited: true,
+        updatedAt: serverTimestamp(),
+      });
+      notify('Live location sharing stopped.');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleShareLocation = (mode: 'current' | 'live15' | 'live60') => {
+    if (!activeConvId || !activeChat || !uid || !profile) return;
+    if (composerLocked) {
+      setLocError('You cannot send a location in this chat right now.');
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLocError('Location sharing is not supported in this browser.');
+      return;
+    }
+    setLocBusy(true);
+    setLocError(null);
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude, accuracy } = pos.coords;
+        const isLive = mode !== 'current';
+        const durationMs = mode === 'live60' ? 60 * 60_000 : mode === 'live15' ? 15 * 60_000 : 0;
+        const until = isLive ? Date.now() + durationMs : undefined;
+        const msgId = generateSafeId('loc');
+        const text = buildLocationText({
+          lat: latitude,
+          lng: longitude,
+          acc: accuracy,
+          live: isLive,
+          until,
+          ts: Date.now(),
+          label: isLive ? 'Live Location' : 'Current Location',
+        });
+        const preview = isLive ? '📍 Sharing live location' : '📍 Shared location';
+
+        try {
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'conversations', activeConvId, 'messages', msgId), {
+            messageId: msgId,
+            conversationId: activeConvId,
+            senderId: uid,
+            messageType: 'text',
+            text,
+            replyTo: null,
+            attachment: null,
+            reactions: {},
+            forwarded: false,
+            edited: false,
+            deleted: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'conversations', activeConvId), {
+            lastMessageText: preview,
+            lastMessageSenderId: uid,
+            lastMessageType: 'text',
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', uid, 'chats', activeConvId), {
+            lastMessageText: preview,
+            lastMessageSenderId: uid,
+            lastMessageType: 'text',
+            unreadCount: 0,
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', activeChat.peerUid, 'chats', activeConvId), {
+            lastMessageText: preview,
+            lastMessageSenderId: uid,
+            lastMessageType: 'text',
+            unreadCount: increment(1),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+          setShowLocationModal(false);
+          notify(isLive ? 'Live location started!' : 'Location sent!');
+
+          if (isLive && until) {
+            if (liveLocWatchRef.current !== null) {
+              navigator.geolocation.clearWatch(liveLocWatchRef.current);
+            }
+            liveLocMetaRef.current = { convId: activeConvId, msgId, until };
+            let lastPushAt = Date.now();
+            liveLocWatchRef.current = navigator.geolocation.watchPosition(
+              (updatePos) => {
+                const now = Date.now();
+                if (now > until) {
+                  void stopLiveLocation(msgId);
+                  return;
+                }
+                if (now - lastPushAt < 10_000) return;
+                lastPushAt = now;
+                void updateDoc(doc(db, 'conversations', activeConvId, 'messages', msgId), {
+                  text: buildLocationText({
+                    lat: updatePos.coords.latitude,
+                    lng: updatePos.coords.longitude,
+                    acc: updatePos.coords.accuracy,
+                    live: true,
+                    until,
+                    ts: now,
+                  }),
+                  edited: true,
+                  updatedAt: serverTimestamp(),
+                }).catch(() => {});
+              },
+              () => {},
+              { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+            );
+          }
+        } catch (err) {
+          setLocError(err instanceof Error ? err.message : 'Unable to send location.');
+        } finally {
+          setLocBusy(false);
+        }
+      },
+      (geoErr) => {
+        setLocBusy(false);
+        setLocError(
+          geoErr.code === 1
+            ? 'Location permission denied. Allow location access in browser settings and retry.'
+            : 'Could not read your GPS position. Ensure location services are enabled.',
+        );
+      },
+      { enableHighAccuracy: true, timeout: 12000 },
+    );
+  };
+
+  const handleSendQuickGif = async (card: QuickGifCard) => {
+    if (!activeConvId || !activeChat || !uid || composerLocked) return;
+    const msgId = generateSafeId('msg');
+    const preview = `GIF: ${card.label}`;
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'conversations', activeConvId, 'messages', msgId), {
+        messageId: msgId,
+        conversationId: activeConvId,
+        senderId: uid,
+        messageType: 'text',
+        text: `${card.emoji} ${card.caption}`,
+        replyTo: null,
+        attachment: null,
+        reactions: {},
+        forwarded: false,
+        edited: false,
+        deleted: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'conversations', activeConvId), {
+        lastMessageText: preview,
+        lastMessageSenderId: uid,
+        lastMessageType: 'text',
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', uid, 'chats', activeConvId), {
+        lastMessageText: preview,
+        lastMessageSenderId: uid,
+        lastMessageType: 'text',
+        unreadCount: 0,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', activeChat.peerUid, 'chats', activeConvId), {
+        lastMessageText: preview,
+        lastMessageSenderId: uid,
+        lastMessageType: 'text',
+        unreadCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } catch {
+      notify('Could not send sticker right now.');
+    }
+  };
+
+  const handleWallpaperUpload = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 1080;
+        const scale = img.width > maxW ? maxW / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const next: ChatWallpaperSetting = {
+          presetId: 'custom',
+          customDataUrl: canvas.toDataURL('image/jpeg', 0.72),
+        };
+        setWallpaper(next);
+        setChatWallpaper(next);
+        notify('Chat wallpaper updated!');
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Merge visible messages + live peer call records chronologically (deduped by callId)
+  type TimelineItem =
+    | { kind: 'message'; id: string; sortMs: number; message: Message }
+    | { kind: 'call'; id: string; sortMs: number; callLog: CallLogMeta };
+
+  const timelineItems = useMemo<TimelineItem[]>(() => {
+    const loggedCallIds = new Set<string>();
+    const items: TimelineItem[] = [];
+
+    visibleMessages.forEach((m) => {
+      const parsedCall = m.messageType === 'system' ? parseCallLogText(m.text) : null;
+      if (parsedCall) {
+        loggedCallIds.add(parsedCall.callId);
+        items.push({
+          kind: 'call',
+          id: `call_msg_${m.messageId}`,
+          sortMs: parsedCall.startedAtMs || m.createdAt?.toMillis() || Date.now(),
+          callLog: parsedCall,
+        });
+      } else {
+        items.push({
+          kind: 'message',
+          id: m.messageId,
+          sortMs: m.createdAt?.toMillis() || Date.now(),
+          message: m,
+        });
+      }
+    });
+
+    peerCalls.forEach((c) => {
+      if (loggedCallIds.has(c.callId)) return;
+      const startedAtMs = c.createdAt?.toMillis?.() ?? 0;
+      if (clearedAtMs > 0 && startedAtMs > 0 && startedAtMs <= clearedAtMs) return;
+      items.push({
+        kind: 'call',
+        id: `call_doc_${c.callId}`,
+        sortMs: startedAtMs || Date.now(),
+        callLog: {
+          kind: 'call_log',
+          callId: c.callId,
+          callType: c.callType,
+          status: c.status,
+          callerUid: c.callerUid,
+          calleeUid: c.calleeUid,
+          startedAtMs,
+          endedAtMs: c.endedAt?.toMillis?.(),
+          durationSeconds: c.durationSeconds || 0,
+        },
+      });
+    });
+
+    return items.sort((a, b) => a.sortMs - b.sortMs);
+  }, [visibleMessages, peerCalls, clearedAtMs]);
+
+  const wallpaperStyle = useMemo(() => getWallpaperCss(wallpaper), [wallpaper]);
+
   return (
     <div className="flex h-full w-full overflow-hidden">
       {/* Left Conversation List Panel */}
@@ -1146,20 +1579,108 @@ export function ChatsPage() {
           activeConvId ? 'hidden md:flex' : 'flex'
         } h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface)] md:w-80 lg:w-96`}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3.5">
           <h1 className="font-display text-xl font-bold tracking-tight">Chats</h1>
-          <button
-            type="button"
-            onClick={() => {
-              setShowNewChat(true);
-              setNewChatError(null);
-            }}
-            aria-label="Start new chat"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
-          >
-            <MessageSquarePlus className="h-5 w-5" aria-hidden="true" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowNotifPanel((v) => !v)}
+              aria-label={`Notifications${unreadNotifCount > 0 ? ` (${unreadNotifCount} unread)` : ''}`}
+              title="Notifications"
+              className={`relative inline-flex h-10 w-10 items-center justify-center rounded-xl border transition ${
+                showNotifPanel
+                  ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                  : 'border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text)]'
+              }`}
+            >
+              {masterNotifsOn ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4 text-[var(--danger)]" />}
+              {formatUnreadBadge(unreadNotifCount) && (
+                <span className="font-mono-tabular absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-[var(--accent-fg)]">
+                  {formatUnreadBadge(unreadNotifCount)}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowNewChat(true);
+                setNewChatError(null);
+              }}
+              aria-label="Start new chat"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+            >
+              <MessageSquarePlus className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
+
+        {/* Integrated Notifications Drawer inside Chats */}
+        {showNotifPanel && (
+          <div className="max-h-72 shrink-0 overflow-y-auto border-b border-[var(--border)] bg-[var(--bg)] p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-[var(--text)]">Notifications</p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !masterNotifsOn;
+                    setMasterNotifsOn(next);
+                    setGlobalNotificationsEnabled(next);
+                    notify(next ? 'Notifications ON' : 'Notifications OFF');
+                  }}
+                  className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
+                    masterNotifsOn
+                      ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                  }`}
+                >
+                  {masterNotifsOn ? 'Alerts ON' : 'Alerts OFF'}
+                </button>
+                {unreadNotifCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleMarkAllNotifsRead()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-[10px] font-semibold text-[var(--text-muted)] hover:text-[var(--text)]"
+                  >
+                    <CheckCheck className="h-3 w-3" /> Read all
+                  </button>
+                )}
+              </div>
+            </div>
+            {notifications.length === 0 ? (
+              <p className="py-4 text-center text-xs text-[var(--text-muted)]">No notifications yet.</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {notifications.map((n) => (
+                  <li key={n.notificationId}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleMarkNotifRead(n);
+                        setShowNotifPanel(false);
+                        if (n.link) navigate(n.link);
+                      }}
+                      className={`flex w-full items-start gap-2.5 rounded-xl border p-2.5 text-left transition ${
+                        n.read
+                          ? 'border-[var(--border-subtle)] bg-[var(--surface)]'
+                          : 'border-[var(--accent)]/35 bg-[var(--accent)]/6'
+                      }`}
+                    >
+                      <NotificationIcon type={n.type} eventType={n.eventType} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-semibold text-[var(--text)]">{n.title}</span>
+                        <span className="block truncate text-[11px] text-[var(--text-muted)]">{n.body}</span>
+                      </span>
+                      <span className="font-mono-tabular shrink-0 text-[10px] text-[var(--text-muted)]">
+                        {formatRelativeTime(n.createdAt?.toMillis())}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         <div className="space-y-2.5 border-b border-[var(--border-subtle)] p-3">
           <div className="relative">
@@ -1356,24 +1877,31 @@ export function ChatsPage() {
                 >
                   <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                 </button>
-                <Avatar
-                  name={peerProfile?.displayName || activeChat.peerDisplayName}
-                  photoURL={peerProfile?.photoURL || activeChat.peerPhotoURL}
-                  size="sm"
-                  online={Boolean(peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody')}
-                />
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-[var(--text)]">
-                    {peerProfile?.displayName || activeChat.peerDisplayName}
-                  </p>
-                  <p className="truncate text-xs text-[var(--text-muted)]">
-                    {peerState?.isTyping
-                      ? 'Typing…'
-                      : peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody'
-                        ? 'Online'
-                        : `@${activeChat.peerUsername}`}
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPeerProfile(true)}
+                  className="flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 text-left transition hover:bg-[var(--surface-2)]"
+                  aria-label={`View ${peerProfile?.displayName || activeChat.peerDisplayName}'s profile`}
+                >
+                  <Avatar
+                    name={peerProfile?.displayName || activeChat.peerDisplayName}
+                    photoURL={peerProfile?.photoURL || activeChat.peerPhotoURL}
+                    size="sm"
+                    online={Boolean(peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody')}
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-[var(--text)]">
+                      {peerProfile?.displayName || activeChat.peerDisplayName}
+                    </p>
+                    <p className="truncate text-xs text-[var(--text-muted)]">
+                      {peerState?.isTyping
+                        ? 'Typing…'
+                        : peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody'
+                          ? 'Online'
+                          : `@${activeChat.peerUsername}`}
+                    </p>
+                  </div>
+                </button>
               </div>
 
               <div className="flex items-center gap-1">
@@ -1408,7 +1936,13 @@ export function ChatsPage() {
                     <MoreVertical className="h-4 w-4" aria-hidden="true" />
                   </button>
                   {showChatMenu && (
-                    <div className="absolute right-0 top-12 z-30 w-48 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-lg">
+                    <div className="absolute right-0 top-12 z-30 w-52 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-lg">
+                      <button type="button" onClick={() => { setShowChatMenu(false); setShowPeerProfile(true); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
+                        <User className="h-3.5 w-3.5" /> View profile
+                      </button>
+                      <button type="button" onClick={() => { setShowChatMenu(false); setShowWallpaperModal(true); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
+                        <Palette className="h-3.5 w-3.5" /> Chat wallpaper
+                      </button>
                       <button type="button" onClick={() => void toggleChatFlag('pinned')} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
                         <Pin className="h-3.5 w-3.5" /> {activeChat.pinned ? 'Unpin chat' : 'Pin chat'}
                       </button>
@@ -1434,8 +1968,12 @@ export function ChatsPage() {
               </div>
             </header>
 
-            {/* Messages Stream */}
-            <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6" onClick={() => { setShowChatMenu(false); setActiveMsgMenu(null); }}>
+            {/* Messages Stream (with user's chosen Chat Wallpaper) */}
+            <div
+              className="flex-1 overflow-y-auto px-4 py-4 sm:px-6"
+              style={wallpaperStyle}
+              onClick={() => { setShowChatMenu(false); setActiveMsgMenu(null); }}
+            >
               <div className="mx-auto mb-5 max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3.5 py-2 text-center text-[11px] text-[var(--text-muted)]">
                 Private 1:1 conversation between you and @{activeChat.peerUsername}.
               </div>
@@ -1499,7 +2037,7 @@ export function ChatsPage() {
 
               {loadingMessages ? (
                 <p className="py-12 text-center text-sm text-[var(--text-muted)]">Loading messages…</p>
-              ) : visibleMessages.length === 0 ? (
+              ) : timelineItems.length === 0 ? (
                 <p className="py-12 text-center text-sm text-[var(--text-muted)]">
                   {clearedAtMs > 0
                     ? 'Chat cleared. You can continue messaging without re-accepting any request.'
@@ -1509,11 +2047,23 @@ export function ChatsPage() {
                 </p>
               ) : (
                 <div className="space-y-3">
-                  {visibleMessages.map((m) => {
+                  {timelineItems.map((item) => {
+                    if (item.kind === 'call') {
+                      return (
+                        <ChatCallTimelineCard
+                          key={item.id}
+                          log={item.callLog}
+                          currentUid={uid}
+                          onCallBack={(type) => handleCallNavigation(type)}
+                        />
+                      );
+                    }
+                    const m = item.message;
                     const isMine = m.senderId === uid;
                     const createdMs = m.createdAt?.toMillis() ?? 0;
                     const status = isMine ? getMessageStatus(m) : 'sent';
                     const reactions = Object.entries(m.reactions || {});
+                    const locPayload = !m.deleted ? parseLocationText(m.text) : null;
                     return (
                       <div key={m.messageId} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                         {m.deleted ? (
@@ -1604,9 +2154,17 @@ export function ChatsPage() {
                                 )}
                               </div>
                             )}
-                            {m.text && <p className="whitespace-pre-wrap break-words">{m.text}</p>}
+                            {locPayload ? (
+                              <LocationMessageCard
+                                location={locPayload}
+                                isMine={isMine}
+                                onStopLive={() => void stopLiveLocation(m.messageId)}
+                              />
+                            ) : (
+                              m.text && <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                            )}
                             <div className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${isMine ? 'text-white/65' : 'text-[var(--text-muted)]'}`}>
-                              {m.edited && <span>edited</span>}
+                              {m.edited && !locPayload && <span>edited</span>}
                               <span className="font-mono-tabular">{createdMs ? formatMessageTime(createdMs) : 'now'}</span>
                               {isMine && <MessageStatusIcon status={status} size={14} />}
                             </div>
@@ -1805,24 +2363,22 @@ export function ChatsPage() {
                   else if (cat === 'document') docInputRef.current?.click();
                 }}
                 onStartVoice={() => setVoiceModalOpen(true)}
+                onShareLocation={() => {
+                  setLocError(null);
+                  setShowLocationModal(true);
+                }}
               />
 
-              {showEmojiPicker && (
-                <div className="mb-2 flex flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2">
-                  {PICKER_EMOJIS.map((em) => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => handleDraftChange(draft + em)}
-                      className="flex h-9 w-9 items-center justify-center rounded-lg text-lg hover:bg-[var(--surface-2)]"
-                    >
-                      {em}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <EmojiGifPicker
+                open={showEmojiPicker}
+                initialTab={pickerInitialTab}
+                onClose={() => setShowEmojiPicker(false)}
+                onSelectEmoji={(em) => handleDraftChange(draft + em)}
+                onUploadGif={() => gifInputRef.current?.click()}
+                onSendQuickGif={(card) => void handleSendQuickGif(card)}
+              />
 
-              <form onSubmit={handleSend} className="flex items-end gap-1.5 sm:gap-2">
+              <form onSubmit={handleSend} className="flex items-end gap-1 sm:gap-2">
                 <input ref={photoInputRef} type="file" accept={MEDIA_RULES.photo.accept} multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'photo'); e.target.value = ''; }} />
                 <input ref={videoInputRef} type="file" accept={MEDIA_RULES.video.accept} multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'video'); e.target.value = ''; }} />
                 <input ref={gifInputRef} type="file" accept={MEDIA_RULES.gif.accept} className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'gif'); e.target.value = ''; }} />
@@ -1831,11 +2387,40 @@ export function ChatsPage() {
 
                 <button
                   type="button"
-                  onClick={() => { setShowEmojiPicker((v) => !v); setShowAttachMenu(false); }}
+                  onClick={() => {
+                    if (showEmojiPicker && pickerInitialTab === 'emoji') {
+                      setShowEmojiPicker(false);
+                    } else {
+                      setPickerInitialTab('emoji');
+                      setShowEmojiPicker(true);
+                      setShowAttachMenu(false);
+                    }
+                  }}
                   aria-label="Toggle emoji picker"
-                  className="flex h-11 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                  className={`flex h-11 w-9 shrink-0 items-center justify-center rounded-xl transition sm:w-10 ${
+                    showEmojiPicker && pickerInitialTab === 'emoji'
+                      ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-2)]'
+                  }`}
                 >
                   <Smile className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (showEmojiPicker && pickerInitialTab === 'gif') {
+                      setShowEmojiPicker(false);
+                    } else {
+                      setPickerInitialTab('gif');
+                      setShowEmojiPicker(true);
+                      setShowAttachMenu(false);
+                    }
+                  }}
+                  disabled={composerLocked}
+                  aria-label="Open GIF picker"
+                  className="flex h-11 w-9 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--surface-2)] disabled:opacity-40 sm:w-10"
+                >
+                  <GifLogoIcon size={24} active={showEmojiPicker && pickerInitialTab === 'gif'} />
                 </button>
                 <button
                   type="button"
@@ -1843,7 +2428,7 @@ export function ChatsPage() {
                   disabled={composerLocked}
                   aria-label="Open attachment menu"
                   aria-expanded={showAttachMenu}
-                  className={`flex h-11 w-10 shrink-0 items-center justify-center rounded-xl transition disabled:opacity-40 ${
+                  className={`flex h-11 w-9 shrink-0 items-center justify-center rounded-xl transition disabled:opacity-40 sm:w-10 ${
                     showAttachMenu ? 'bg-[var(--accent)]/15 text-[var(--accent)]' : 'text-[var(--text-muted)] hover:bg-[var(--surface-2)]'
                   }`}
                 >
@@ -2063,6 +2648,170 @@ export function ChatsPage() {
                 {clearingChat ? 'Clearing…' : 'Clear chat'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Peer Profile Modal */}
+      {showPeerProfile && activeChat && (
+        <UserProfileModal
+          uid={activeChat.peerUid}
+          fallbackName={peerProfile?.displayName || activeChat.peerDisplayName}
+          fallbackUsername={activeChat.peerUsername}
+          fallbackPhotoURL={peerProfile?.photoURL || activeChat.peerPhotoURL}
+          onClose={() => setShowPeerProfile(false)}
+          onVoiceCall={() => handleCallNavigation('voice')}
+          onVideoCall={() => handleCallNavigation('video')}
+        />
+      )}
+
+      {/* Share Location / Live Location Modal */}
+      {showLocationModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setShowLocationModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Share location"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm space-y-4 rounded-t-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl sm:rounded-3xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 font-display text-lg font-bold">
+                <MapPin className="h-5 w-5 text-[var(--accent)]" />
+                Share Location
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowLocationModal(false)}
+                aria-label="Close"
+                className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {locError && (
+              <p role="alert" className="rounded-xl bg-[var(--danger-bg)] p-3 text-xs text-[var(--danger)]">
+                {locError}
+              </p>
+            )}
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={locBusy}
+                onClick={() => handleShareLocation('current')}
+                className="flex min-h-[52px] w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-4 py-2.5 text-left transition hover:border-[var(--accent)] disabled:opacity-50"
+              >
+                <MapPin className="h-5 w-5 text-[#00C8D7]" />
+                <div>
+                  <p className="text-xs font-bold text-[var(--text)]">Send Current Location</p>
+                  <p className="text-[11px] text-[var(--text-muted)]">One-time pin of where you are right now</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={locBusy}
+                onClick={() => handleShareLocation('live15')}
+                className="flex min-h-[52px] w-full items-center gap-3 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent)]/8 px-4 py-2.5 text-left transition hover:bg-[var(--accent)]/15 disabled:opacity-50"
+              >
+                <Navigation className="h-5 w-5 text-[var(--accent)]" />
+                <div>
+                  <p className="text-xs font-bold text-[var(--text)]">Share Live Location (15 min)</p>
+                  <p className="text-[11px] text-[var(--text-muted)]">Updates live as you move · Stop anytime</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={locBusy}
+                onClick={() => handleShareLocation('live60')}
+                className="flex min-h-[52px] w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-4 py-2.5 text-left transition hover:border-[var(--accent)] disabled:opacity-50"
+              >
+                <Navigation className="h-5 w-5 text-emerald-400" />
+                <div>
+                  <p className="text-xs font-bold text-[var(--text)]">Share Live Location (1 hour)</p>
+                  <p className="text-[11px] text-[var(--text-muted)]">Continuous live tracking for 60 minutes</p>
+                </div>
+              </button>
+            </div>
+            {locBusy && (
+              <p className="text-center text-xs text-[var(--text-muted)]">Getting your GPS location…</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Quick Chat Wallpaper Picker Modal */}
+      {showWallpaperModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setShowWallpaperModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Choose chat wallpaper"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-t-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl sm:rounded-3xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 font-display text-lg font-bold">
+                <Palette className="h-5 w-5 text-[var(--accent)]" />
+                Chat Wallpaper
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowWallpaperModal(false)}
+                aria-label="Close"
+                className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {CHAT_WALLPAPERS.map((wp) => {
+                const active = wallpaper.presetId === wp.id;
+                return (
+                  <button
+                    key={wp.id}
+                    type="button"
+                    onClick={() => {
+                      const next: ChatWallpaperSetting = { presetId: wp.id };
+                      setWallpaper(next);
+                      setChatWallpaper(next);
+                      notify(`Wallpaper: ${wp.name}`);
+                    }}
+                    className={`overflow-hidden rounded-xl border text-left transition ${
+                      active ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/40' : 'border-[var(--border)]'
+                    }`}
+                  >
+                    <div className="h-14 w-full" style={wp.previewStyle} />
+                    <span className="block truncate bg-[var(--bg)] px-2 py-1 text-[10px] font-semibold">
+                      {wp.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              ref={wallpaperFileRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                handleWallpaperUpload(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => wallpaperFileRef.current?.click()}
+              className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs font-semibold hover:border-[var(--accent)]"
+            >
+              <ImageIcon className="h-4 w-4" />
+              Upload Custom Wallpaper Photo
+            </button>
           </div>
         </div>
       )}

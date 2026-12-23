@@ -33,7 +33,6 @@ import { AboutPage, PrivacyPage, TermsPage } from './pages/LegalPages';
 import { LinkDeviceWebPage } from './pages/LinkDeviceWebPage';
 import { LinkedDevicesPage } from './pages/LinkedDevicesPage';
 import { NotFoundPage } from './pages/NotFoundPage';
-import { NotificationsPage } from './pages/NotificationsPage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { PublicProfilePage } from './pages/PublicProfilePage';
@@ -96,7 +95,7 @@ export default function App() {
                   <Route path="/app/share/link" element={<ShareLinkPage />} />
                   <Route path="/app/share/qr" element={<ShareQrPage />} />
                   <Route path="/app/search" element={<SearchPage />} />
-                  <Route path="/app/notifications" element={<NotificationsPage />} />
+                  <Route path="/app/notifications" element={<Navigate to="/app/chats?notifications=1" replace />} />
                   <Route path="/app/contacts" element={<ContactsPage />} />
                   <Route path="/app/contacts/find" element={<FindContactsPage />} />
                   <Route path="/app/blocked" element={<BlockedUsersPage />} />

@@ -2,11 +2,11 @@ import {
   FileText,
   Film,
   Image as ImageIcon,
+  MapPin,
   Mic,
   Music,
   Play,
   Send,
-  Sparkles,
   Square,
   Trash2,
   X,
@@ -14,78 +14,92 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { formatDurationSeconds, type MediaCategory } from '../lib/mediaValidation';
 import { getBrowserPermissionRecoveryGuide } from '../lib/permissions';
+import { GifLogoIcon } from './GifLogoIcon';
 
 export function ChatAttachmentMenu({
   open,
   onClose,
   onSelectCategory,
   onStartVoice,
+  onShareLocation,
 }: {
   open: boolean;
   onClose: () => void;
   onSelectCategory: (cat: Exclude<MediaCategory, 'voice'>) => void;
   onStartVoice: () => void;
+  onShareLocation?: () => void;
 }) {
   if (!open) return null;
 
   const items: Array<{
     label: string;
     hint: string;
-    icon: typeof ImageIcon;
     tone: string;
+    renderIcon: () => React.ReactNode;
     onClick: () => void;
   }> = [
     {
       label: 'Photos',
       hint: 'JPG, PNG, WEBP',
-      icon: ImageIcon,
       tone: 'text-[#39E879] bg-[#39E879]/12',
+      renderIcon: () => <ImageIcon className="h-4 w-4" aria-hidden="true" />,
       onClick: () => onSelectCategory('photo'),
     },
     {
       label: 'Videos',
       hint: 'MP4, WebM',
-      icon: Film,
       tone: 'text-[#00C8D7] bg-[#00C8D7]/12',
+      renderIcon: () => <Film className="h-4 w-4" aria-hidden="true" />,
       onClick: () => onSelectCategory('video'),
     },
     {
       label: 'GIFs',
       hint: 'Animated GIF',
-      icon: Sparkles,
-      tone: 'text-amber-400 bg-amber-500/12',
+      tone: 'text-[#00E5F5] bg-[#00C8D7]/12',
+      renderIcon: () => <GifLogoIcon size={22} />,
       onClick: () => onSelectCategory('gif'),
     },
     {
       label: 'Audio',
       hint: 'MP3, M4A, WAV, OGG',
-      icon: Music,
       tone: 'text-purple-400 bg-purple-500/12',
+      renderIcon: () => <Music className="h-4 w-4" aria-hidden="true" />,
       onClick: () => onSelectCategory('audio'),
     },
     {
       label: 'Documents',
       hint: 'PDF, DOCX, XLSX, ZIP',
-      icon: FileText,
       tone: 'text-sky-400 bg-sky-500/12',
+      renderIcon: () => <FileText className="h-4 w-4" aria-hidden="true" />,
       onClick: () => onSelectCategory('document'),
     },
     {
       label: 'Voice Message',
       hint: 'Record mic audio',
-      icon: Mic,
       tone: 'text-[#FF5E47] bg-[#FF5E47]/12',
+      renderIcon: () => <Mic className="h-4 w-4" aria-hidden="true" />,
       onClick: onStartVoice,
     },
+    ...(onShareLocation
+      ? [
+          {
+            label: 'Live Location',
+            hint: 'Current or live GPS',
+            tone: 'text-emerald-400 bg-emerald-500/12',
+            renderIcon: () => <MapPin className="h-4 w-4" aria-hidden="true" />,
+            onClick: onShareLocation,
+          },
+        ]
+      : []),
   ];
 
   return (
     <div
       role="menu"
       aria-label="Attachment options"
-      className="mb-2 grid grid-cols-2 gap-2 rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-2.5 shadow-lg sm:grid-cols-3"
+      className="mb-2 grid grid-cols-2 gap-2 rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-2.5 shadow-lg sm:grid-cols-3 lg:grid-cols-4"
     >
-      {items.map(({ label, hint, icon: Icon, tone, onClick }) => (
+      {items.map(({ label, hint, tone, renderIcon, onClick }) => (
         <button
           key={label}
           type="button"
@@ -97,7 +111,7 @@ export function ChatAttachmentMenu({
           className="flex min-h-[54px] items-center gap-2.5 rounded-xl border border-transparent bg-[var(--surface)] px-3 py-2 text-left transition hover:border-[var(--accent)]/50 hover:bg-[var(--surface-2)]"
         >
           <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${tone}`}>
-            <Icon className="h-4 w-4" aria-hidden="true" />
+            {renderIcon()}
           </span>
           <span className="min-w-0">
             <span className="block truncate text-xs font-semibold text-[var(--text)]">{label}</span>
