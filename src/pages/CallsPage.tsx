@@ -1,99 +1,44 @@
 import {
-  addDoc,
   arrayUnion,
   collection,
   doc,
-  getDoc,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import {
   Info,
-  Mic,
-  MicOff,
   Phone,
-  PhoneOff,
   Trash2,
   Video,
-  VideoOff,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Avatar } from '../components/Avatar';
 import { useAuth } from '../contexts/AuthContext';
+import { useCall } from '../contexts/CallContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { checkClientRateLimit } from '../lib/rateLimit';
-import type { CallRecord, CallType, Conversation, UsernameReservation } from '../lib/types';
-import { formatCallDuration, formatRelativeTime, generateSafeId, getConversationId, normalizeUsername } from '../lib/validation';
-
-const STUN_SERVERS: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
+import type { CallRecord, CallType } from '../lib/types';
+import { formatCallDuration, formatRelativeTime } from '../lib/validation';
 
 export function CallsPage() {
-  const { user, profile } = useAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const { startCallByHandle, startCallByPeer, callError, clearCallError } = useCall();
 
   const [history, setHistory] = useState<CallRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [peerHandle, setPeerHandle] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [deletingCallId, setDeletingCallId] = useState<string | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
 
-  // Active call state
-  const [activeCall, setActiveCall] = useState<CallRecord | null>(null);
-  const [connState, setConnState] = useState<string>('idle');
-  const [muted, setMuted] = useState(false);
-  const [videoOff, setVideoOff] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
-
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const localVideoRef = useRef<HTMLVideoElement>(null);
-  const remoteVideoRef = useRef<HTMLVideoElement>(null);
-  const unsubCallRef = useRef<(() => void) | null>(null);
-  const unsubCandsRef = useRef<(() => void) | null>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
   const uid = user?.uid || '';
 
-  const cleanupMedia = useCallback(() => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    timerRef.current = null;
-    if (unsubCallRef.current) unsubCallRef.current();
-    unsubCallRef.current = null;
-    if (unsubCandsRef.current) unsubCandsRef.current();
-    unsubCandsRef.current = null;
-    if (pcRef.current) {
-      pcRef.current.close();
-      pcRef.current = null;
-    }
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
-    setActiveCall(null);
-    setElapsedSec(0);
-    setMuted(false);
-    setVideoOff(false);
-    setConnState('idle');
-  }, []);
-
-  useEffect(() => () => cleanupMedia(), [cleanupMedia]);
-
-  // Listen to call history (both outgoing and incoming)
+  // Listen to call history (both outgoing and incoming) — sorted client-side so no composite index is required
   useEffect(() => {
     if (!uid) return;
     let outgoing: CallRecord[] = [];
@@ -110,7 +55,7 @@ export function CallsPage() {
     };
 
     const unsubOut = onSnapshot(
-      query(collection(db, 'calls'), where('callerUid', '==', uid), orderBy('createdAt', 'desc'), limit(25)),
+      query(collection(db, 'calls'), where('callerUid', '==', uid), limit(40)),
       (snap) => {
         outgoing = snap.docs.map((d) => d.data() as CallRecord);
         merge();
@@ -122,7 +67,7 @@ export function CallsPage() {
     );
 
     const unsubIn = onSnapshot(
-      query(collection(db, 'calls'), where('calleeUid', '==', uid), orderBy('createdAt', 'desc'), limit(25)),
+      query(collection(db, 'calls'), where('calleeUid', '==', uid), limit(40)),
       (snap) => {
         incoming = snap.docs.map((d) => d.data() as CallRecord);
         merge();
@@ -134,302 +79,18 @@ export function CallsPage() {
       unsubOut();
       unsubIn();
     };
-  }, [uid, activeCall?.callId]);
-
-  const startCall = useCallback(
-    async (rawHandle: string, callType: CallType) => {
-      setError(null);
-      if (!uid || !profile) return;
-      const rl = checkClientRateLimit('call_start', uid);
-      if (!rl.allowed) return setError(rl.message || 'Too many call attempts. Please wait.');
-      const clean = normalizeUsername(rawHandle);
-      if (!clean) return setError('Enter a username to call.');
-      if (clean === profile.usernameLowercase) return setError('You cannot call yourself.');
-
-      const targetSnap = await getDoc(doc(db, 'usernames', clean));
-      if (!targetSnap.exists()) {
-        return setError(`User @${clean} not found.`);
-      }
-      const target = targetSnap.data() as UsernameReservation;
-
-      // Block & message request gate before acquiring mic/camera
-      try {
-        const myBlockSnap = await getDoc(doc(db, 'users', uid, 'blocks', target.uid));
-        if (myBlockSnap.exists()) {
-          return setError(`You have blocked @${target.username}. Unblock them to place a call.`);
-        }
-        const convSnap = await getDoc(doc(db, 'conversations', getConversationId(uid, target.uid)));
-        if (!convSnap.exists()) {
-          return setError(`Send a message request to @${target.username} and wait for acceptance before calling.`);
-        }
-        const convData = convSnap.data() as Conversation;
-        if (convData.requestStatus && convData.requestStatus !== 'accepted') {
-          return setError(`Calling unlocks once @${target.username} accepts your message request.`);
-        }
-      } catch {
-        return setError('Unable to verify call permission right now.');
-      }
-
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: callType === 'video',
-        });
-      } catch {
-        return setError('Microphone or camera permission was denied.');
-      }
-
-      localStreamRef.current = stream;
-      if (localVideoRef.current) localVideoRef.current.srcObject = stream;
-
-      const pc = new RTCPeerConnection(STUN_SERVERS);
-      pcRef.current = pc;
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-
-      pc.ontrack = (event) => {
-        if (remoteVideoRef.current && event.streams[0]) {
-          remoteVideoRef.current.srcObject = event.streams[0];
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        setConnState(pc.connectionState);
-        if (pc.connectionState === 'connected' && !timerRef.current) {
-          timerRef.current = setInterval(() => setElapsedSec((s) => s + 1), 1000);
-        }
-      };
-
-      const callId = generateSafeId('call');
-      const callDocRef = doc(db, 'calls', callId);
-      const candidatesCol = collection(db, 'calls', callId, 'candidates');
-
-      pc.onicecandidate = (e) => {
-        if (e.candidate) {
-          void addDoc(candidatesCol, {
-            senderUid: uid,
-            candidate: e.candidate.candidate,
-            sdpMid: e.candidate.sdpMid ?? '',
-            sdpMLineIndex: e.candidate.sdpMLineIndex ?? 0,
-            createdAt: serverTimestamp(),
-          });
-        }
-      };
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      const newCall: Partial<CallRecord> = {
-        callId,
-        callerUid: uid,
-        callerUsername: profile.username,
-        callerDisplayName: profile.displayName,
-        calleeUid: target.uid,
-        calleeUsername: target.username,
-        calleeDisplayName: target.displayName,
-        callType,
-        status: 'ringing',
-        offer: { type: offer.type, sdp: offer.sdp || '' },
-        durationSeconds: 0,
-      };
-
-      try {
-        await setDoc(callDocRef, {
-          ...newCall,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        cleanupMedia();
-        return setError('Call could not be placed. Make sure your request is accepted and neither user is blocked.');
-      }
-
-      setActiveCall(newCall as CallRecord);
-      setConnState('calling');
-
-      unsubCallRef.current = onSnapshot(callDocRef, async (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as CallRecord;
-        setActiveCall(data);
-        if (data.answer && pc.signalingState !== 'stable') {
-          await pc.setRemoteDescription(new RTCSessionDescription(data.answer as RTCSessionDescriptionInit));
-        }
-        if (data.status === 'rejected' || data.status === 'ended' || data.status === 'missed') {
-          cleanupMedia();
-        }
-      });
-
-      unsubCandsRef.current = onSnapshot(query(candidatesCol, limit(60)), (snap) => {
-        snap.docChanges().forEach((change) => {
-          if (change.type === 'added') {
-            const c = change.doc.data() as { senderUid: string; candidate: string; sdpMid?: string; sdpMLineIndex?: number };
-            if (c.senderUid !== uid && c.candidate) {
-              void pc.addIceCandidate(
-                new RTCIceCandidate({
-                  candidate: c.candidate,
-                  sdpMid: c.sdpMid || undefined,
-                  sdpMLineIndex: c.sdpMLineIndex ?? undefined,
-                }),
-              );
-            }
-          }
-        });
-      });
-    },
-    [uid, profile, cleanupMedia],
-  );
-
-  // Trigger from ?peer=&type= query link
-  useEffect(() => {
-    const peer = searchParams.get('peer');
-    if (!peer || !uid || !profile) return;
-    const typeParam = searchParams.get('type') === 'video' ? 'video' : 'voice';
-    setPeerHandle(peer);
-    setSearchParams({}, { replace: true });
-    void startCall(peer, typeParam);
-  }, [searchParams, uid, profile, setSearchParams, startCall]);
-
-  const acceptIncoming = useCallback(async (call: CallRecord) => {
-    setError(null);
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: call.callType === 'video',
-      });
-    } catch {
-      setError('Microphone or camera permission denied.');
-      return;
-    }
-
-    localStreamRef.current = stream;
-    if (localVideoRef.current) localVideoRef.current.srcObject = stream;
-
-    const pc = new RTCPeerConnection(STUN_SERVERS);
-    pcRef.current = pc;
-    stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-    pc.ontrack = (event) => {
-      if (remoteVideoRef.current && event.streams[0]) {
-        remoteVideoRef.current.srcObject = event.streams[0];
-      }
-    };
-    pc.onconnectionstatechange = () => {
-      setConnState(pc.connectionState);
-      if (pc.connectionState === 'connected' && !timerRef.current) {
-        timerRef.current = setInterval(() => setElapsedSec((s) => s + 1), 1000);
-      }
-    };
-
-    const callDocRef = doc(db, 'calls', call.callId);
-    const candidatesCol = collection(db, 'calls', call.callId, 'candidates');
-    pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        void addDoc(candidatesCol, {
-          senderUid: uid,
-          candidate: e.candidate.candidate,
-          sdpMid: e.candidate.sdpMid ?? '',
-          sdpMLineIndex: e.candidate.sdpMLineIndex ?? 0,
-          createdAt: serverTimestamp(),
-        });
-      }
-    };
-
-    if (call.offer) {
-      await pc.setRemoteDescription(new RTCSessionDescription(call.offer as RTCSessionDescriptionInit));
-    }
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-
-    await updateDoc(callDocRef, {
-      status: 'accepted',
-      answer: { type: answer.type, sdp: answer.sdp || '' },
-      updatedAt: serverTimestamp(),
-    });
-
-    setActiveCall({ ...call, status: 'accepted' });
-    setConnState('connecting');
-
-    unsubCallRef.current = onSnapshot(callDocRef, (snap) => {
-      if (!snap.exists()) return;
-      const d = snap.data() as CallRecord;
-      if (d.status === 'ended' || d.status === 'rejected') cleanupMedia();
-    });
-
-    unsubCandsRef.current = onSnapshot(query(candidatesCol, limit(60)), (snap) => {
-      snap.docChanges().forEach((change) => {
-        if (change.type === 'added') {
-          const c = change.doc.data() as { senderUid: string; candidate: string; sdpMid?: string; sdpMLineIndex?: number };
-          if (c.senderUid !== uid && c.candidate) {
-            void pc.addIceCandidate(
-              new RTCIceCandidate({
-                candidate: c.candidate,
-                sdpMid: c.sdpMid || undefined,
-                sdpMLineIndex: c.sdpMLineIndex ?? undefined,
-              }),
-            );
-          }
-        }
-      });
-    });
-  }, [uid, cleanupMedia]);
-
-  // Auto-answer when the user taps Accept on the global incoming call popup
-  useEffect(() => {
-    const answerCallId = searchParams.get('answer');
-    if (!answerCallId || !uid) return;
-    setSearchParams({}, { replace: true });
-    getDoc(doc(db, 'calls', answerCallId))
-      .then((snap) => {
-        if (!snap.exists()) return;
-        const call = snap.data() as CallRecord;
-        if (call.calleeUid === uid && call.status === 'ringing') {
-          void acceptIncoming(call);
-        }
-      })
-      .catch(() => {
-        setError('Unable to answer that call. It may have ended.');
-      });
-  }, [searchParams, uid, setSearchParams, acceptIncoming]);
-
-  const endActiveCall = async () => {
-    if (!activeCall) return;
-    const callId = activeCall.callId;
-    const dur = elapsedSec;
-    cleanupMedia();
-    try {
-      await updateDoc(doc(db, 'calls', callId), {
-        status: 'ended',
-        durationSeconds: dur,
-        endedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // call may already be terminated by peer
-    }
-  };
-
-  const toggleMute = () => {
-    localStreamRef.current?.getAudioTracks().forEach((t) => {
-      t.enabled = muted;
-    });
-    setMuted((v) => !v);
-  };
-
-  const toggleVideo = () => {
-    localStreamRef.current?.getVideoTracks().forEach((t) => {
-      t.enabled = videoOff;
-    });
-    setVideoOff((v) => !v);
-  };
+  }, [uid]);
 
   const handleFormCall = (e: FormEvent, type: CallType) => {
     e.preventDefault();
-    void startCall(peerHandle, type);
+    setLocalError(null);
+    clearCallError();
+    void startCallByHandle(peerHandle, type);
   };
 
   const handleDeleteCall = async (call: CallRecord) => {
     if (!uid || call.status === 'ringing' || call.status === 'accepted') return;
-    setError(null);
+    setLocalError(null);
     setDeletingCallId(call.callId);
     try {
       await updateDoc(doc(db, 'calls', call.callId), {
@@ -437,7 +98,7 @@ export function CallsPage() {
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to delete call record.');
+      setLocalError(err instanceof Error ? err.message : 'Unable to delete call record.');
     } finally {
       setDeletingCallId(null);
     }
@@ -451,7 +112,7 @@ export function CallsPage() {
       return;
     }
     setClearingAll(true);
-    setError(null);
+    setLocalError(null);
     try {
       const batch = writeBatch(db);
       deletable.forEach((c) => {
@@ -463,18 +124,20 @@ export function CallsPage() {
       await batch.commit();
       setShowClearConfirm(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to clear call history.');
+      setLocalError(err instanceof Error ? err.message : 'Unable to clear call history.');
     } finally {
       setClearingAll(false);
     }
   };
+
+  const displayError = localError || callError;
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg)]">
       <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
         <div>
           <h1 className="font-display text-xl font-bold tracking-tight">Calls</h1>
-          <p className="text-xs text-[var(--text-muted)]">WebRTC voice & video calling</p>
+          <p className="text-xs text-[var(--text-muted)]">WebRTC voice &amp; video calling</p>
         </div>
       </header>
 
@@ -482,7 +145,7 @@ export function CallsPage() {
         <div className="flex items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-3.5 text-xs leading-relaxed text-[var(--text-muted)]">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-2)]" aria-hidden="true" />
           <p>
-            Free-tier WebRTC uses public STUN servers (<span className="font-mono-tabular">stun.l.google.com</span>). Calling works across many home/mobile networks, but strict symmetric NATs or corporate firewalls require a TURN relay server (not provisioned on the zero-budget tier).
+            Free-tier WebRTC uses public Google STUN servers (<span className="font-mono-tabular">stun.l.google.com</span>). Tip: tap the Voice or Video icon inside any chat to call directly without typing a username.
           </p>
         </div>
 
@@ -518,7 +181,11 @@ export function CallsPage() {
               </button>
             </div>
           </div>
-          {error && <p role="alert" className="mt-2.5 text-xs text-[var(--danger)]">{error}</p>}
+          {displayError && (
+            <p role="alert" className="mt-2.5 text-xs text-[var(--danger)]">
+              {displayError}
+            </p>
+          )}
         </form>
 
         {/* Call History */}
@@ -550,6 +217,7 @@ export function CallsPage() {
             <ul className="divide-y divide-[var(--border-subtle)] rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
               {history.map((c) => {
                 const isOutgoing = c.callerUid === uid;
+                const peerUid = isOutgoing ? c.calleeUid : c.callerUid;
                 const peerName = isOutgoing
                   ? c.calleeDisplayName || c.calleeUsername
                   : c.callerDisplayName || c.callerUsername;
@@ -573,7 +241,12 @@ export function CallsPage() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => void startCall(peerUser, c.callType)}
+                        onClick={() =>
+                          void startCallByPeer(
+                            { uid: peerUid, username: peerUser, displayName: peerName },
+                            c.callType,
+                          )
+                        }
                         aria-label={`Call @${peerUser}`}
                         className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--accent)] hover:bg-[var(--surface-2)]"
                       >
@@ -626,65 +299,6 @@ export function CallsPage() {
           </div>
         )}
       </div>
-
-      {/* Active Call Overlay */}
-      {activeCall && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-[#080D0B] text-white">
-          <div className="flex items-center justify-between px-5 py-4">
-            <div>
-              <p className="font-display text-lg font-bold">
-                {activeCall.callerUid === uid
-                  ? activeCall.calleeDisplayName || activeCall.calleeUsername
-                  : activeCall.callerDisplayName || activeCall.callerUsername}
-              </p>
-              <p className="font-mono-tabular text-xs text-white/70">
-                {connState === 'connected' ? formatCallDuration(elapsedSec) : connState}
-              </p>
-            </div>
-            <span className="text-xs text-white/60 capitalize">{activeCall.callType} call · STUN</span>
-          </div>
-
-          <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
-            <video ref={remoteVideoRef} autoPlay playsInline className="h-full w-full rounded-2xl bg-[#111A14] object-cover" />
-            <video
-              ref={localVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`absolute bottom-8 right-8 h-36 w-28 rounded-xl border border-white/20 bg-black object-cover ${activeCall.callType === 'voice' ? 'hidden' : ''}`}
-            />
-          </div>
-
-          <div className="flex items-center justify-center gap-4 pb-10 pt-4">
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
-              className={`flex h-14 w-14 items-center justify-center rounded-full ${muted ? 'bg-white text-[#080D0B]' : 'bg-white/15 text-white'}`}
-            >
-              {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-            </button>
-            {activeCall.callType === 'video' && (
-              <button
-                type="button"
-                onClick={toggleVideo}
-                aria-label={videoOff ? 'Turn camera on' : 'Turn camera off'}
-                className={`flex h-14 w-14 items-center justify-center rounded-full ${videoOff ? 'bg-white text-[#080D0B]' : 'bg-white/15 text-white'}`}
-              >
-                {videoOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void endActiveCall()}
-              aria-label="End call"
-              className="flex h-14 w-14 items-center justify-center rounded-full bg-[#C93B3B] text-white"
-            >
-              <PhoneOff className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

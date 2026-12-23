@@ -265,8 +265,11 @@ export function formatStorageError(error: unknown): string {
     return 'Upload timed out. Check your internet connection and retry.';
   }
   const message = error instanceof Error ? error.message : String(error);
+  if (/450 KB|auto-compressed/i.test(message)) {
+    return message;
+  }
   if (/cors|network|failed to fetch|storage/i.test(message)) {
-    return 'Unable to reach Firebase Storage (haxchat-855fb.firebasestorage.app). Confirm Storage is enabled in Firebase Console and try again.';
+    return 'Files over 450 KB need Firebase Storage enabled on haxchat-855fb. Photos are auto-compressed and work automatically.';
   }
   return message || 'File upload failed. Please retry.';
 }

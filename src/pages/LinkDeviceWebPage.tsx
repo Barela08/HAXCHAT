@@ -99,6 +99,14 @@ export function LinkDeviceWebPage() {
         }
         const data = await res.json();
         if (data.status === 'approved') {
+          try {
+            localStorage.setItem('haxchat_web_linked', '1');
+            if (data.approvedDeviceId) {
+              localStorage.setItem('haxchat_linked_device_id', String(data.approvedDeviceId));
+            }
+          } catch {
+            // ignore storage errors
+          }
           setSession((cur) =>
             cur
               ? {

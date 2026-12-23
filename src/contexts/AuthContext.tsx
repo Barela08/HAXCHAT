@@ -19,6 +19,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  onSnapshot,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -43,6 +44,14 @@ import { normalizeUsername, validateDisplayName, validateUsername } from '../lib
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'barelanilesh483@gmail.com';
 export const ADMIN_BOOTSTRAP_EMAILS = ['barelanilesh483@gmail.com', 'hackifypro@gmail.com'];
+
+const SESSION_ID_KEY = 'haxchat_active_session_id';
+const WEB_LINKED_KEY = 'haxchat_web_linked';
+const LINKED_DEVICE_ID_KEY = 'haxchat_linked_device_id';
+
+function generateSessionId(): string {
+  return `sess_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 interface RegisterParams {
   displayName: string;
@@ -109,6 +118,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminChecking, setAdminChecking] = useState(true);
   const activeUidRef = useRef<string | null>(null);
+  const claimingSessionRef = useRef(false);
+
+  const claimPrimarySession = useCallback(async (uid: string) => {
+    let isWebLinked = false;
+    try {
+      isWebLinked = localStorage.getItem(WEB_LINKED_KEY) === '1';
+    } catch {
+      isWebLinked = false;
+    }
+    // Linked web browsers (/webhaxchat) support multi-device login and never kick out primary sessions
+    if (isWebLinked) return;
+
+    const newSessionId = generateSessionId();
+    claimingSessionRef.current = true;
+    try {
+      try {
+        localStorage.setItem(SESSION_ID_KEY, newSessionId);
+      } catch {
+        // ignore storage errors
+      }
+      await updateDoc(doc(db, 'users', uid, 'private', 'info'), {
+        activeSessionId: newSessionId,
+        activeSessionUpdatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Ignore if private/info doesn't exist yet (e.g. incomplete setup)
+    } finally {
+      claimingSessionRef.current = false;
+    }
+  }, []);
 
   const checkAdminRole = useCallback(async (firebaseUser: User | null) => {
     if (!firebaseUser) {
@@ -244,6 +284,87 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [authReady, user, profile?.uid]);
 
+  // Single-device enforcement for ID/password & Google logins; multi-device preserved for /webhaxchat sessions
+  useEffect(() => {
+    if (!authReady || !user || !profile) return;
+    const uid = user.uid;
+
+    let isWebLinked = false;
+    let linkedDeviceId = '';
+    try {
+      isWebLinked = localStorage.getItem(WEB_LINKED_KEY) === '1';
+      linkedDeviceId = localStorage.getItem(LINKED_DEVICE_ID_KEY) || '';
+    } catch {
+      isWebLinked = false;
+    }
+
+    if (isWebLinked) {
+      if (!linkedDeviceId) return;
+      const devRef = doc(db, 'users', uid, 'linkedDevices', linkedDeviceId);
+      const unsub = onSnapshot(
+        devRef,
+        (snap) => {
+          const data = snap.data() as { status?: string } | undefined;
+          if (!snap.exists() || data?.status === 'revoked') {
+            try {
+              localStorage.removeItem(WEB_LINKED_KEY);
+              localStorage.removeItem(LINKED_DEVICE_ID_KEY);
+              sessionStorage.setItem('haxchat_logout_reason', 'revoked');
+            } catch {
+              // ignore storage errors
+            }
+            void signOut(auth);
+          }
+        },
+        () => {
+          // Ignore transient listener errors
+        },
+      );
+      return unsub;
+    }
+
+    const privRef = doc(db, 'users', uid, 'private', 'info');
+    const unsub = onSnapshot(
+      privRef,
+      (snap) => {
+        if (!snap.exists() || snap.metadata.hasPendingWrites || claimingSessionRef.current) return;
+        const data = snap.data() as UserPrivateInfo;
+        const remoteSid = data.activeSessionId;
+        if (!remoteSid) return;
+
+        let localSid = '';
+        try {
+          localSid = localStorage.getItem(SESSION_ID_KEY) || '';
+        } catch {
+          return;
+        }
+
+        if (!localSid) {
+          try {
+            localStorage.setItem(SESSION_ID_KEY, remoteSid);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+
+        if (remoteSid !== localSid) {
+          try {
+            localStorage.removeItem(SESSION_ID_KEY);
+            sessionStorage.setItem('haxchat_logout_reason', 'other_device');
+          } catch {
+            // ignore
+          }
+          void signOut(auth);
+        }
+      },
+      () => {
+        // Ignore transient errors
+      },
+    );
+    return unsub;
+  }, [authReady, user, profile?.uid]);
+
   const checkUsernameAvailable = useCallback(async (username: string): Promise<boolean> => {
     const lower = normalizeUsername(username);
     if (validateUsername(lower)) return false;
@@ -307,11 +428,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           updatedAt: serverTimestamp(),
         });
 
+        const initialSessionId = generateSessionId();
+        try {
+          localStorage.setItem(SESSION_ID_KEY, initialSessionId);
+        } catch {
+          // ignore
+        }
+
         tx.set(privRef, {
           uid,
           email,
           notificationSettings: DEFAULT_NOTIFICATION_SETTINGS,
           e2eeStatus: 'pending',
+          activeSessionId: initialSessionId,
+          activeSessionUpdatedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       });
@@ -366,11 +496,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const loginWithEmail = useCallback(async (email: string, password: string) => {
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      await claimPrimarySession(cred.user.uid);
     } catch (err) {
       throw new Error(mapAuthError(err));
     }
-  }, []);
+  }, [claimPrimarySession]);
 
   const loginWithGoogle = useCallback(async (): Promise<{ needsSetup: boolean }> => {
     let cred;
@@ -384,9 +515,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setNeedsProfileSetup(true);
       return { needsSetup: true };
     }
+    await claimPrimarySession(cred.user.uid);
     await loadProfileForUser(cred.user);
     return { needsSetup: false };
-  }, [loadProfileForUser]);
+  }, [loadProfileForUser, claimPrimarySession]);
 
   const completeGoogleProfile = useCallback(
     async (
@@ -464,6 +596,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {
         // ignore
       }
+    }
+    try {
+      localStorage.removeItem(SESSION_ID_KEY);
+      localStorage.removeItem(WEB_LINKED_KEY);
+      localStorage.removeItem(LINKED_DEVICE_ID_KEY);
+    } catch {
+      // ignore storage errors
     }
     await signOut(auth);
     setProfile(null);

@@ -1,4 +1,4 @@
-import { collection, doc, onSnapshot, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Ban,
   Bell,
@@ -18,13 +18,12 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { CallProvider } from '../contexts/CallContext';
 import { db } from '../lib/firebase';
 import { formatUnreadBadge } from '../lib/notifications';
 import type { CallRecord, UserChatMeta } from '../lib/types';
-import { getConversationId } from '../lib/validation';
 import { Avatar } from './Avatar';
 import { HaxchatLogo } from './HaxchatLogo';
-import { IncomingCallOverlay } from './IncomingCallOverlay';
 import { ThemeToggle } from './ThemeToggle';
 
 const NAV_ITEMS = [
@@ -41,11 +40,9 @@ export function AppShell() {
   const navigate = useNavigate();
 
   const [unreadNotifs, setUnreadNotifs] = useState(0);
-  const [incomingCall, setIncomingCall] = useState<CallRecord | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const seenNotifEventsRef = useRef<Set<string>>(new Set());
-  const handledCallIdsRef = useRef<Set<string>>(new Set());
   const initialChatsLoadedRef = useRef(false);
   const initialCallsLoadedRef = useRef(false);
 
@@ -145,12 +142,6 @@ export function AppShell() {
     const unsubCalls = onSnapshot(
       query(collection(db, 'calls'), where('calleeUid', '==', uid), where('status', '==', 'ringing')),
       (snap) => {
-        const ringingDocs = snap.docs
-          .map((d) => d.data() as CallRecord)
-          .filter((c) => !handledCallIdsRef.current.has(c.callId))
-          .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
-        setIncomingCall(ringingDocs[0] ?? null);
-
         if (!initialCallsLoadedRef.current) {
           initialCallsLoadedRef.current = true;
           return;
@@ -264,7 +255,8 @@ export function AppShell() {
   const isInsideChatRoom = /^\/app\/chats\/[^/]+/.test(location.pathname);
 
   return (
-    <div className="flex h-[100dvh] w-full overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+    <CallProvider>
+      <div className="flex h-[100dvh] w-full overflow-hidden bg-[var(--bg)] text-[var(--text)]">
       {/* Desktop sidebar rail — EXACTLY 5 primary items */}
       <aside className="hidden w-20 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--surface)] py-5 md:flex lg:w-56 lg:items-stretch lg:px-3">
         <div className="flex flex-col gap-6">
@@ -440,39 +432,8 @@ export function AppShell() {
           ))}
         </nav>
       )}
-      {/* Global Real-Call Incoming Call Popup */}
-      {incomingCall && (
-        <IncomingCallOverlay
-          call={incomingCall}
-          soundEnabled={privateInfo?.notificationSettings?.sound !== false}
-          vibrationEnabled={privateInfo?.notificationSettings?.vibration !== false}
-          onAccept={(call) => {
-            handledCallIdsRef.current.add(call.callId);
-            setIncomingCall(null);
-            navigate(`/app/calls?answer=${encodeURIComponent(call.callId)}`);
-          }}
-          onDecline={(call) => {
-            handledCallIdsRef.current.add(call.callId);
-            setIncomingCall(null);
-            void updateDoc(doc(db, 'calls', call.callId), {
-              status: 'rejected',
-              endedAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }).catch(() => {});
-          }}
-          onMessage={(call) => {
-            handledCallIdsRef.current.add(call.callId);
-            setIncomingCall(null);
-            void updateDoc(doc(db, 'calls', call.callId), {
-              status: 'rejected',
-              endedAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }).catch(() => {});
-            navigate(`/app/chats/${getConversationId(uid, call.callerUid)}`);
-          }}
-        />
-      )}
-    </div>
+      </div>
+    </CallProvider>
   );
 }
 

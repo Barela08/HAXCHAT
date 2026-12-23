@@ -61,6 +61,7 @@ import {
 } from '../components/ChatEventIndicators';
 import { MessageStatusIcon, type MessageDeliveryStatus } from '../components/MessageStatusIcon';
 import { useAuth } from '../contexts/AuthContext';
+import { useCall } from '../contexts/CallContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatDurationSeconds,
@@ -119,6 +120,7 @@ const PICKER_EMOJIS = [
 
 export function ChatsPage() {
   const { user, profile } = useAuth();
+  const { startCallByPeer } = useCall();
   const { conversationId: activeConvId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -615,7 +617,15 @@ export function ChatsPage() {
       notify('Calling unlocks once the message request is accepted.');
       return;
     }
-    navigate(`/app/calls?peer=${encodeURIComponent(activeChat.peerUsername)}&type=${type}`);
+    void startCallByPeer(
+      {
+        uid: activeChat.peerUid,
+        username: activeChat.peerUsername,
+        displayName: peerProfile?.displayName || activeChat.peerDisplayName,
+        photoURL: peerProfile?.photoURL || activeChat.peerPhotoURL,
+      },
+      type,
+    );
   };
 
   const handleSend = async (e: FormEvent) => {
@@ -772,15 +782,16 @@ export function ChatsPage() {
         });
         uploadHandlesRef.current.set(item.id, handle);
         try {
-          const { downloadUrl, storagePath } = await handle.promise;
+          const { downloadUrl, dataUrl, storagePath } = await handle.promise;
           const mappedType: MessageType = item.category === 'photo' ? 'image' : item.category;
           const meta: AttachmentMeta = {
             name: sanitizeFileName(item.name),
-            mimeType: item.mimeType,
+            mimeType: item.category === 'photo' ? 'image/jpeg' : item.mimeType,
             size: item.size,
             category: item.category,
-            downloadUrl,
-            storagePath,
+            ...(downloadUrl ? { downloadUrl } : {}),
+            ...(dataUrl ? { dataUrl } : {}),
+            ...(storagePath ? { storagePath } : {}),
             ...(item.durationSeconds ? { durationSeconds: item.durationSeconds } : {}),
           };
           const caption = i === 0 ? text : '';
@@ -1546,17 +1557,17 @@ export function ChatsPage() {
                                 />
                               </button>
                             )}
-                            {m.attachment && m.messageType === 'video' && m.attachment.downloadUrl && (
+                            {m.attachment && m.messageType === 'video' && (m.attachment.downloadUrl || m.attachment.dataUrl) && (
                               <div className="mb-2 overflow-hidden rounded-xl bg-black">
                                 <video
-                                  src={m.attachment.downloadUrl}
+                                  src={m.attachment.downloadUrl || m.attachment.dataUrl}
                                   controls
                                   preload="metadata"
                                   className="max-h-64 w-full max-w-xs"
                                 />
                               </div>
                             )}
-                            {m.attachment && (m.messageType === 'audio' || m.messageType === 'voice') && m.attachment.downloadUrl && (
+                            {m.attachment && (m.messageType === 'audio' || m.messageType === 'voice') && (m.attachment.downloadUrl || m.attachment.dataUrl) && (
                               <div className={`mb-1.5 rounded-xl p-2 ${isMine ? 'bg-black/25' : 'bg-[var(--surface-2)]'}`}>
                                 <div className="mb-1 flex items-center justify-between gap-2 text-[11px] opacity-85">
                                   <span className="inline-flex items-center gap-1 font-medium">
@@ -1567,7 +1578,7 @@ export function ChatsPage() {
                                     <span className="font-mono-tabular">{formatDurationSeconds(m.attachment.durationSeconds)}</span>
                                   ) : null}
                                 </div>
-                                <audio src={m.attachment.downloadUrl} controls preload="metadata" className="h-9 w-56 max-w-full" />
+                                <audio src={m.attachment.downloadUrl || m.attachment.dataUrl} controls preload="metadata" className="h-9 w-56 max-w-full" />
                               </div>
                             )}
                             {m.attachment && m.messageType === 'document' && (
@@ -1579,9 +1590,9 @@ export function ChatsPage() {
                                     <p className="opacity-75">{formatBytes(m.attachment.size)}</p>
                                   </div>
                                 </div>
-                                {m.attachment.downloadUrl && (
+                                {(m.attachment.downloadUrl || m.attachment.dataUrl) && (
                                   <a
-                                    href={m.attachment.downloadUrl}
+                                    href={m.attachment.downloadUrl || m.attachment.dataUrl}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     download={m.attachment.name}

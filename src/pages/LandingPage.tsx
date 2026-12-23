@@ -7,13 +7,18 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Navigate, Link } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { PublicLayout } from '../components/PublicLayout';
 import { useAuth } from '../contexts/AuthContext';
 
 export function LandingPage() {
-  const { user } = useAuth();
+  const { user, authReady, needsProfileSetup } = useAuth();
+
+  // If already logged in, open the app straight away
+  if (authReady && user && !needsProfileSetup) {
+    return <Navigate to={user.emailVerified ? '/app/chats' : '/verify-otp'} replace />;
+  }
 
   return (
     <PublicLayout>
@@ -31,22 +36,22 @@ export function LandingPage() {
               Connect Freely. Communicate Securely.
             </h1>
             <p className="mt-5 max-w-xl text-base leading-relaxed text-[var(--text-muted)] sm:text-lg">
-              Fast, private messaging for 1:1 chats, 24-hour updates, communities, and voice or video calling — powered by HackifyPro.
+              Fast, private messaging for 1:1 chats, 24-hour updates, groups, channels, and voice or video calling — powered by HackifyPro.
             </p>
 
             <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
               <Link
-                to={user ? '/app/chats' : '/register'}
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-6 py-3 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] whitespace-nowrap"
+                to="/login"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-7 py-3 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] whitespace-nowrap"
               >
-                {user ? 'Open Chats' : 'Create Account'}
+                Login
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </Link>
               <Link
-                to="/login"
-                className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-6 py-3 text-sm font-semibold text-[var(--text)] transition hover:bg-[var(--surface-2)] whitespace-nowrap"
+                to="/register"
+                className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-7 py-3 text-sm font-semibold text-[var(--text)] transition hover:bg-[var(--surface-2)] whitespace-nowrap"
               >
-                Login
+                Register
               </Link>
             </div>
 

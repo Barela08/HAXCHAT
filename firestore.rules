@@ -100,7 +100,7 @@ service cloud.firestore {
 
     function isValidUserPrivate(data, uid) {
       return data.keys().hasAll(['uid', 'email', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'phoneCountryCode', 'phoneNumber', 'phoneHash', 'phoneVisibility', 'notificationSettings', 'e2eeStatus', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phoneCountryCode', 'phoneNumber', 'phoneHash', 'phoneVisibility', 'notificationSettings', 'e2eeStatus', 'activeSessionId', 'activeSessionUpdatedAt', 'updatedAt'])
         && data.uid == uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && isOptionalString(data, 'phoneCountryCode', 8)
@@ -109,6 +109,8 @@ service cloud.firestore {
         && (!('phoneVisibility' in data) || data.phoneVisibility in ['nobody', 'contacts'])
         && isOptionalMap(data, 'notificationSettings')
         && (!( 'e2eeStatus' in data) || data.e2eeStatus == 'pending')
+        && isOptionalString(data, 'activeSessionId', 128)
+        && (!('activeSessionUpdatedAt' in data) || data.activeSessionUpdatedAt == null || data.activeSessionUpdatedAt is timestamp)
         && data.updatedAt is timestamp;
     }
 
@@ -380,16 +382,29 @@ service cloud.firestore {
 
     function isValidCommunity(data, communityId) {
       return data.keys().hasAll(['communityId', 'name', 'ownerUid', 'isPublic', 'inviteCode', 'memberCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['communityId', 'name', 'description', 'iconColor', 'ownerUid', 'isPublic', 'inviteCode', 'memberCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['communityId', 'name', 'description', 'kind', 'iconColor', 'ownerUid', 'isPublic', 'inviteCode', 'memberCount', 'createdAt', 'updatedAt'])
         && data.communityId == communityId
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
         && isOptionalString(data, 'description', 300)
+        && (!('kind' in data) || data.kind in ['community', 'group', 'channel'])
         && isOptionalString(data, 'iconColor', 16)
         && isValidId(data.ownerUid)
         && data.isPublic is bool
         && data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 16
         && data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 100000
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityRef(data, communityId) {
+      return data.keys().hasAll(['communityId', 'name', 'kind', 'role', 'isPublic', 'updatedAt'])
+        && data.keys().hasOnly(['communityId', 'name', 'kind', 'iconColor', 'role', 'isPublic', 'updatedAt'])
+        && data.communityId == communityId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
+        && data.kind in ['community', 'group', 'channel']
+        && isOptionalString(data, 'iconColor', 16)
+        && data.role in ['owner', 'admin', 'moderator', 'member']
+        && data.isPublic is bool
         && data.updatedAt is timestamp;
     }
 
@@ -435,12 +450,14 @@ service cloud.firestore {
 
     function isValidChannelMessage(data, messageId) {
       return data.keys().hasAll(['messageId', 'senderUid', 'senderUsername', 'senderDisplayName', 'text', 'createdAt'])
-        && data.keys().hasOnly(['messageId', 'senderUid', 'senderUsername', 'senderDisplayName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['messageId', 'senderUid', 'senderUsername', 'senderDisplayName', 'text', 'attachment', 'createdAt'])
         && data.messageId == messageId
         && isValidId(data.senderUid)
         && isValidUsername(data.senderUsername)
         && data.senderDisplayName is string && data.senderDisplayName.size() >= 1 && data.senderDisplayName.size() <= 60
-        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && data.text is string && data.text.size() <= 2000
+        && isOptionalMap(data, 'attachment')
+        && (data.text.size() >= 1 || ('attachment' in data && data.attachment is map))
         && data.createdAt is timestamp;
     }
 
@@ -565,7 +582,7 @@ service cloud.firestore {
           && isValidUserPrivate(incoming(), uid)
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phoneCountryCode', 'phoneNumber', 'phoneHash', 'phoneVisibility', 'notificationSettings', 'e2eeStatus', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phoneCountryCode', 'phoneNumber', 'phoneHash', 'phoneVisibility', 'notificationSettings', 'e2eeStatus', 'activeSessionId', 'activeSessionUpdatedAt', 'updatedAt']);
         allow delete: if isOwner(uid) && isValidId(uid);
       }
 
@@ -588,6 +605,20 @@ service cloud.firestore {
             (isConversationParticipant(conversationId) && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'unreadCount', 'peerDisplayName', 'peerPhotoURL', 'updatedAt']))
           );
         allow delete: if isOwner(uid) && isValidConversationId(conversationId);
+      }
+
+      // Per-user index of joined groups, channels, and communities (supports private spaces)
+      match /communityRefs/{communityId} {
+        allow get, list: if isOwner(uid) && isValidId(uid);
+        allow create, update: if isVerified() && isValidId(uid) && isValidId(communityId)
+          && isValidCommunityRef(incoming(), communityId)
+          && incoming().updatedAt == request.time
+          && (
+            (isOwner(uid) && (isCommunityMember(communityId) || getAfter(/databases/$(database)/documents/communities/$(communityId)).data.ownerUid == request.auth.uid || existsAfter(/databases/$(database)/documents/communities/$(communityId)/members/$(uid))))
+            || isCommunityAdmin(communityId)
+          );
+        allow delete: if isVerified() && isValidId(uid) && isValidId(communityId)
+          && (isOwner(uid) || isCommunityAdmin(communityId));
       }
 
       // Blocked users list

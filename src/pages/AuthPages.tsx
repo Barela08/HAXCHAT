@@ -79,6 +79,21 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    try {
+      const reason = sessionStorage.getItem('haxchat_logout_reason');
+      if (reason === 'other_device') {
+        sessionStorage.removeItem('haxchat_logout_reason');
+        setError('You were signed out because your account was logged in on another device.');
+      } else if (reason === 'revoked') {
+        sessionStorage.removeItem('haxchat_logout_reason');
+        setError('This linked web session was disconnected from your Linked Devices settings.');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
     if (user && !needsProfileSetup) {
       navigate(user.emailVerified ? '/app/chats' : '/verify-otp', { replace: true });
     }

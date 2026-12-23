@@ -28,6 +28,7 @@ import { ChatEventLegend } from '../components/ChatEventIndicators';
 import { MessageStatusLegend } from '../components/MessageStatusIcon';
 import { QrScannerModal } from '../components/QrScannerModal';
 import { useAuth } from '../contexts/AuthContext';
+import { AboutLogo } from '../components/AboutLogo';
 import { useTheme } from '../contexts/ThemeContext';
 import {
   fetchConsentHistory,
@@ -1231,8 +1232,11 @@ export function SettingsPage() {
 
           {section === 'about' && (
             <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 text-sm text-[var(--text-muted)]">
+              <div className="pb-2">
+                <AboutLogo size="sm" />
+              </div>
               <h2 className="font-display text-lg font-bold text-[var(--text)]">About HAXCHAT</h2>
-              <p>HAXCHAT Web App · Version 1.0.0</p>
+              <p>HAXCHAT Web App · Version 1.1.0</p>
               <p>Developed by <strong className="text-[var(--text)]">HackifyPro</strong></p>
               <p>Official domain: https://haxchat.nileshbarela.site</p>
               <p>Email: <a href="mailto:hackifypro@gmail.com" className="text-[var(--accent)] hover:underline">hackifypro@gmail.com</a> · <a href="mailto:barelanilesh483@gmail.com" className="text-[var(--accent)] hover:underline">barelanilesh483@gmail.com</a></p>

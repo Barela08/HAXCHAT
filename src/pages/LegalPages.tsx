@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { AboutLogo } from '../components/AboutLogo';
 import { PublicLayout } from '../components/PublicLayout';
 import {
   ACTUAL_PROCESSORS,
@@ -15,12 +16,15 @@ export function AboutPage() {
   return (
     <PublicLayout>
       <article className="mx-auto max-w-3xl px-4 py-16 sm:px-6 lg:px-8">
+        <div className="mb-8 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+          <AboutLogo size="lg" />
+        </div>
         <p className="text-xs font-medium text-[var(--text-muted)]">About · A product of HackifyPro</p>
         <h1 className="mt-3 font-display text-3xl font-bold tracking-tight sm:text-4xl">
           About HAXCHAT
         </h1>
         <p className="mt-5 text-base leading-relaxed text-[var(--text-muted)]">
-          HAXCHAT is an independent, responsive web messaging platform developed by <strong className="text-[var(--text)]">HackifyPro</strong>. Our goal is straightforward: deliver direct messaging, status updates, communities, and browser calling in a clean interface with zero bloat and transparent security boundaries.
+          HAXCHAT is an independent, responsive web messaging platform developed by <strong className="text-[var(--text)]">HackifyPro</strong>. Our goal is straightforward: deliver direct messaging, groups, broadcast channels, status updates, and browser calling in a clean interface with zero bloat and transparent security boundaries.
         </p>
 
         <section className="mt-10 border-t border-[var(--border-subtle)] pt-8">

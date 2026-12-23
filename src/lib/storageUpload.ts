@@ -1,13 +1,56 @@
 import { ref, uploadBytesResumable, type UploadTask } from 'firebase/storage';
 import { storage } from './firebase';
+import { compressImageToDataUrl } from './media';
 import { sanitizeFileName } from './mediaValidation';
 
+/**
+ * Raw byte threshold for sending non-image files (voice, audio, GIF, small docs)
+ * inline inside Firestore documents on the zero-budget Spark free tier.
+ * Base64 adds ~33% overhead, so 450 KB raw stays comfortably below Firestore's 1 MiB limit.
+ */
+export const MAX_INLINE_FILE_BYTES = 450 * 1024;
+
+export interface UploadAttachmentResult {
+  downloadUrl?: string;
+  dataUrl?: string;
+  storagePath?: string;
+}
+
 export interface ActiveUploadHandle {
-  task: UploadTask;
-  promise: Promise<{ downloadUrl: string; storagePath: string }>;
+  task: UploadTask | null;
+  promise: Promise<UploadAttachmentResult>;
   cancel: () => void;
 }
 
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Could not read the selected file.'));
+    };
+    reader.onerror = () => reject(new Error('Failed to read the selected file.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function isCompressiblePhoto(contentType: string, fileName: string): boolean {
+  const mime = contentType.toLowerCase();
+  if (mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png' || mime === 'image/webp') {
+    return true;
+  }
+  return /\.(jpe?g|png|webp)$/i.test(fileName);
+}
+
+/**
+ * Uploads a chat or group/channel attachment.
+ * - Photos are auto-compressed client-side and stored inline in Firestore so they
+ *   always work reliably on the ₹0 free tier without requiring paid Firebase Storage.
+ * - Small non-photo files (<= 450 KB: voice notes, audio clips, small GIFs, PDFs/docs)
+ *   are also encoded inline in Firestore.
+ * - Larger non-photo files (> 450 KB) attempt Firebase Storage and return an actionable
+ *   error if Storage is not enabled on the project.
+ */
 export function uploadConversationAttachment(options: {
   conversationId: string;
   messageId: string;
@@ -16,7 +59,46 @@ export function uploadConversationAttachment(options: {
   contentType: string;
   onProgress: (percent: number) => void;
 }): ActiveUploadHandle {
+  let cancelled = false;
   const safeName = sanitizeFileName(options.fileName);
+
+  // 1. Photos: always compress to compact JPEG dataUrl (works 100% on ₹0 Spark tier)
+  if (isCompressiblePhoto(options.contentType, options.fileName)) {
+    const promise = (async (): Promise<UploadAttachmentResult> => {
+      options.onProgress(20);
+      const dataUrl = await compressImageToDataUrl(options.file, 1080, 0.78, 520000);
+      if (cancelled) throw Object.assign(new Error('Upload cancelled.'), { code: 'storage/canceled' });
+      options.onProgress(100);
+      return { dataUrl };
+    })();
+    return {
+      task: null,
+      promise,
+      cancel: () => {
+        cancelled = true;
+      },
+    };
+  }
+
+  // 2. Small non-photo files (voice messages, audio, small GIFs/PDFs/docs): inline dataUrl
+  if (options.file.size <= MAX_INLINE_FILE_BYTES) {
+    const promise = (async (): Promise<UploadAttachmentResult> => {
+      options.onProgress(25);
+      const dataUrl = await readBlobAsDataUrl(options.file);
+      if (cancelled) throw Object.assign(new Error('Upload cancelled.'), { code: 'storage/canceled' });
+      options.onProgress(100);
+      return { dataUrl };
+    })();
+    return {
+      task: null,
+      promise,
+      cancel: () => {
+        cancelled = true;
+      },
+    };
+  }
+
+  // 3. Large non-photo files (> 450 KB): attempt Firebase Storage if enabled
   const storagePath = `conversations/${options.conversationId}/attachments/${options.messageId}_${safeName}`;
   const fileRef = ref(storage, storagePath);
 
@@ -28,7 +110,7 @@ export function uploadConversationAttachment(options: {
     },
   });
 
-  const promise = new Promise<{ downloadUrl: string; storagePath: string }>((resolve, reject) => {
+  const promise = new Promise<UploadAttachmentResult>((resolve, reject) => {
     task.on(
       'state_changed',
       (snapshot) => {
@@ -37,7 +119,30 @@ export function uploadConversationAttachment(options: {
           : 0;
         options.onProgress(pct);
       },
-      (error) => reject(error),
+      (error) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        const code = typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+        if (code === 'storage/canceled') {
+          reject(error);
+          return;
+        }
+        if (
+          code === 'storage/bucket-not-found' ||
+          code === 'storage/project-not-found' ||
+          code === 'storage/unauthorized' ||
+          /cors|network|failed to fetch|storage/i.test(msg)
+        ) {
+          reject(
+            new Error(
+              'Files over 450 KB need Firebase Storage enabled. Photos are auto-compressed and work automatically — try a smaller file (under 450 KB) or enable Storage in Firebase Console.',
+            ),
+          );
+          return;
+        }
+        reject(error);
+      },
       async () => {
         try {
           const { getDownloadURL } = await import('firebase/storage');
@@ -54,6 +159,7 @@ export function uploadConversationAttachment(options: {
     task,
     promise,
     cancel: () => {
+      cancelled = true;
       task.cancel();
     },
   };

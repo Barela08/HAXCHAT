@@ -1,7 +1,9 @@
 import { doc, onSnapshot } from 'firebase/firestore';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   HelpCircle,
   Info,
@@ -31,6 +33,17 @@ export function InstallCenterPage() {
   const [config, setConfig] = useState<PwaConfig>(DEFAULT_PWA_CONFIG);
   const [activeTab, setActiveTab] = useState<PlatformTab>(() => detectInitialPlatform());
   const [installFeedback, setInstallFeedback] = useState<string | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const handleCopyInstallUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      setInstallFeedback(`Copy this link and open in Chrome or Safari: ${window.location.href}`);
+    }
+  };
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -152,6 +165,24 @@ export function InstallCenterPage() {
               </span>
             </div>
           </div>
+
+          {!isInstalled && !isInstallable && (
+            <div className="mt-5 flex flex-col gap-3 rounded-xl border border-[var(--accent)]/25 bg-[var(--bg)] p-4 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                {isIOS
+                  ? 'On iPhone/iPad: open this page in Safari, tap Share, then choose "Add to Home Screen".'
+                  : 'Not seeing the automatic install popup? Open this page directly in Chrome or Edge, tap the browser menu (⋮), and select "Install app" or "Add to Home screen".'}
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleCopyInstallUrl()}
+                className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)]"
+              >
+                {copiedUrl ? <Check className="h-3.5 w-3.5 text-[var(--accent)]" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedUrl ? 'Copied' : 'Copy Link'}
+              </button>
+            </div>
+          )}
 
           {installFeedback && (
             <p role="status" className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 py-2.5 text-sm text-[var(--text)]">

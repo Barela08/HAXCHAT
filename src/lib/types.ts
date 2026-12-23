@@ -58,6 +58,8 @@ export interface UserPrivateInfo {
   phoneVisibility?: 'nobody' | 'contacts';
   notificationSettings?: NotificationSettings;
   e2eeStatus?: 'pending';
+  activeSessionId?: string;
+  activeSessionUpdatedAt?: Timestamp | null;
   updatedAt: Timestamp | null;
 }
 
@@ -296,17 +298,29 @@ export interface CallRecord {
 }
 
 export type CommunityRole = 'owner' | 'admin' | 'moderator' | 'member';
+export type SpaceKind = 'community' | 'group' | 'channel';
 
 export interface Community {
   communityId: string;
   name: string;
   description?: string;
+  kind?: SpaceKind;
   iconColor?: string;
   ownerUid: string;
   isPublic: boolean;
   inviteCode: string;
   memberCount: number;
   createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface CommunityRef {
+  communityId: string;
+  name: string;
+  kind: SpaceKind;
+  iconColor?: string;
+  role: CommunityRole;
+  isPublic: boolean;
   updatedAt: Timestamp | null;
 }
 
@@ -333,6 +347,7 @@ export interface ChannelMessage {
   senderUsername: string;
   senderDisplayName: string;
   text: string;
+  attachment?: AttachmentMeta | null;
   createdAt: Timestamp | null;
 }
 
