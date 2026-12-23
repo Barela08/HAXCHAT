@@ -46,6 +46,7 @@ import { useAuth } from './AuthContext';
 import { db } from '../lib/firebase';
 import {
   buildCallLogText,
+  closeSystemNotifications,
   isGlobalNotificationsEnabled,
   showSystemNotification,
 } from '../lib/preferences';
@@ -507,15 +508,39 @@ export function CallProvider({ children }: { children: ReactNode }) {
           isGlobalNotificationsEnabled() &&
           privateInfo?.notificationSettings?.calls !== false
         ) {
-          void showSystemNotification({
-            title: `Incoming ${newest.callType === 'video' ? 'Video' : 'Voice'} Call`,
-            body: `${newest.callerDisplayName || `@${newest.callerUsername}`} is calling you on HAXCHAT`,
-            tag: `incoming_call_${newest.callId}`,
-            targetPath: '/app/chats',
-            requireInteraction: true,
-            vibrate: [500, 200, 500, 200, 500],
-            isCall: true,
-          });
+          void getDoc(doc(db, 'users', newest.callerUid))
+            .then((callerSnap) => {
+              const callerData = callerSnap.exists()
+                ? (callerSnap.data() as { photoURL?: string; privacySettings?: { photoVisibility?: string } })
+                : undefined;
+              const callerPhoto =
+                callerData?.privacySettings?.photoVisibility === 'nobody'
+                  ? undefined
+                  : callerData?.photoURL;
+              return showSystemNotification({
+                title: `Incoming ${newest.callType === 'video' ? 'Video' : 'Voice'} Call`,
+                body: `${newest.callerDisplayName || `@${newest.callerUsername}`} is calling you on HAXCHAT`,
+                tag: `incoming_call_${newest.callId}`,
+                targetPath: '/app/chats',
+                icon: callerPhoto,
+                callId: newest.callId,
+                requireInteraction: true,
+                vibrate: [500, 250, 500, 250, 500, 250, 500],
+                isCall: true,
+              });
+            })
+            .catch(() => {
+              void showSystemNotification({
+                title: `Incoming ${newest.callType === 'video' ? 'Video' : 'Voice'} Call`,
+                body: `${newest.callerDisplayName || `@${newest.callerUsername}`} is calling you on HAXCHAT`,
+                tag: `incoming_call_${newest.callId}`,
+                targetPath: '/app/chats',
+                callId: newest.callId,
+                requireInteraction: true,
+                vibrate: [500, 250, 500, 250, 500, 250, 500],
+                isCall: true,
+              });
+            });
         }
       },
       () => {},
@@ -784,6 +809,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const acceptIncoming = useCallback(
     async (call: CallRecord) => {
       handledCallIdsRef.current.add(call.callId);
+      void closeSystemNotifications(`incoming_call_${call.callId}`);
       setIncomingCall(null);
       setCallError(null);
 
@@ -857,6 +883,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const declineIncoming = useCallback(
     (call: CallRecord) => {
       handledCallIdsRef.current.add(call.callId);
+      void closeSystemNotifications(`incoming_call_${call.callId}`);
       setIncomingCall(null);
       void updateDoc(doc(db, 'calls', call.callId), {
         status: 'rejected',
@@ -868,6 +895,42 @@ export function CallProvider({ children }: { children: ReactNode }) {
     },
     [logCallIntoChat],
   );
+
+  // Handle Answer / Decline tapped directly on OS / mobile notification shade
+  useEffect(() => {
+    const handleSwCallAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ action?: 'accept' | 'decline'; callId?: string }>).detail;
+      if (!detail?.callId || !detail?.action) return;
+      if (incomingCall && incomingCall.callId === detail.callId) {
+        if (detail.action === 'accept') {
+          void acceptIncoming(incomingCall);
+        } else {
+          declineIncoming(incomingCall);
+        }
+      }
+    };
+    window.addEventListener('haxchat:sw-call-action', handleSwCallAction);
+    return () => window.removeEventListener('haxchat:sw-call-action', handleSwCallAction);
+  }, [incomingCall, acceptIncoming, declineIncoming]);
+
+  // Also honor ?callAction=accept|decline&callId=... when opened from a notification
+  useEffect(() => {
+    if (!incomingCall || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const callAction = params.get('callAction');
+    const targetCallId = params.get('callId');
+    if (callAction && targetCallId === incomingCall.callId) {
+      params.delete('callAction');
+      params.delete('callId');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+      if (callAction === 'accept') {
+        void acceptIncoming(incomingCall);
+      } else if (callAction === 'decline') {
+        declineIncoming(incomingCall);
+      }
+    }
+  }, [incomingCall, acceptIncoming, declineIncoming]);
 
   const messageInstead = useCallback(
     (call: CallRecord) => {

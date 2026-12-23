@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  Download,
   Lock,
   MessageSquare,
   Phone,
@@ -9,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Navigate, Link } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import { PublicLayout } from '../components/PublicLayout';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -39,7 +41,7 @@ export function LandingPage() {
               Fast, private messaging for 1:1 chats, 24-hour updates, groups, channels, and voice or video calling — powered by HackifyPro.
             </p>
 
-            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
               <Link
                 to="/login"
                 className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-7 py-3 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] whitespace-nowrap"
@@ -53,6 +55,14 @@ export function LandingPage() {
               >
                 Register
               </Link>
+              <Link
+                to="/install"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-6 py-3 text-sm font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/18 whitespace-nowrap"
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+                Install App
+              </Link>
+              <PWAInstallButton variant="compact" className="min-h-[48px]" />
             </div>
 
             <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[var(--text-muted)]">

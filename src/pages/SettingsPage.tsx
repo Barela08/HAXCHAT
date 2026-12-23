@@ -32,6 +32,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AvatarUpload } from '../components/AvatarUpload';
 import { ChatEventLegend } from '../components/ChatEventIndicators';
 import { MessageStatusLegend } from '../components/MessageStatusIcon';
+import { PermissionsPromptModal } from '../components/PermissionsPromptModal';
 import { QrScannerModal } from '../components/QrScannerModal';
 import { useAuth } from '../contexts/AuthContext';
 import { AboutLogo } from '../components/AboutLogo';
@@ -158,6 +159,7 @@ export function SettingsPage() {
     microphone: 'not_requested',
     contacts: 'not_requested',
   });
+  const [permsModalOpen, setPermsModalOpen] = useState(false);
 
   // Notifications
   const [notifs, setNotifs] = useState<NotificationSettings>({
@@ -266,7 +268,7 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (!uid || (section !== 'privacy' && section !== 'notifications')) return;
-    void queryAllPermissions().then(setPermStates);
+    void queryAllPermissions(uid).then(setPermStates);
     if (section === 'privacy') {
       setLoadingConsents(true);
       void fetchConsentHistory(uid)
@@ -505,7 +507,7 @@ export function SettingsPage() {
     }
     const perm = await Notification.requestPermission();
     setBrowserNotifState(perm);
-    setPermStates(await queryAllPermissions());
+    setPermStates(await queryAllPermissions(uid));
     flash(
       perm === 'granted'
         ? 'Browser notifications enabled.'
@@ -900,12 +902,23 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              {/* Contextual Browser Permissions Overview */}
+              {/* Browser Permissions Overview & Re-prompt */}
               <div className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-                <h2 className="font-display text-base font-bold">Browser Permissions Status</h2>
-                <p className="text-xs text-[var(--text-muted)]">
-                  HAXCHAT never requests camera, microphone, contacts, or notification permissions on startup.
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-base font-bold">App Permissions</h2>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Manage Notifications, Audio/Microphone, Video/Camera, and Contacts access anytime.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPermsModalOpen(true)}
+                    className="min-h-[38px] shrink-0 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+                  >
+                    Allow / Manage All
+                  </button>
+                </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   {PERMISSION_CATALOG.map((meta) => {
                     const st = permStates[meta.name];
@@ -1569,6 +1582,16 @@ export function SettingsPage() {
           </form>
         </div>
       )}
+
+      <PermissionsPromptModal
+        uid={uid}
+        open={permsModalOpen}
+        onClose={() => setPermsModalOpen(false)}
+        onUpdated={(next) => {
+          setPermStates(next);
+          if (typeof Notification !== 'undefined') setBrowserNotifState(Notification.permission);
+        }}
+      />
     </div>
   );
 }

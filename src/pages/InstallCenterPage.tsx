@@ -1,4 +1,5 @@
 import { doc, onSnapshot } from 'firebase/firestore';
+import QRCode from 'qrcode';
 import {
   AlertTriangle,
   Check,
@@ -8,10 +9,12 @@ import {
   HelpCircle,
   Info,
   Monitor,
+  Share2,
   Smartphone,
   TabletSmartphone,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -34,15 +37,44 @@ export function InstallCenterPage() {
   const [activeTab, setActiveTab] = useState<PlatformTab>(() => detectInitialPlatform());
   const [installFeedback, setInstallFeedback] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [installQrUrl, setInstallQrUrl] = useState<string>('');
+
+  const shareUrl = typeof window !== 'undefined' ? window.location.href : 'https://haxchat.nileshbarela.site/install';
+
+  useEffect(() => {
+    QRCode.toDataURL(shareUrl, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#080D0B', light: '#FFFFFF' },
+    })
+      .then(setInstallQrUrl)
+      .catch(() => {});
+  }, [shareUrl]);
 
   const handleCopyInstallUrl = async () => {
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      await navigator.clipboard.writeText(shareUrl);
       setCopiedUrl(true);
       window.setTimeout(() => setCopiedUrl(false), 2000);
     } catch {
-      setInstallFeedback(`Copy this link and open in Chrome or Safari: ${window.location.href}`);
+      setInstallFeedback(`Copy this link and open in Chrome or Safari: ${shareUrl}`);
     }
+  };
+
+  const handleShareInstallUrl = async () => {
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `Install ${config.appName}`,
+          text: `Download and install ${config.appName} directly — no login required.`,
+          url: shareUrl,
+        });
+        return;
+      }
+    } catch {
+      // fall through to copy
+    }
+    await handleCopyInstallUrl();
   };
 
   useEffect(() => {
@@ -91,21 +123,29 @@ export function InstallCenterPage() {
   ];
 
   return (
-    <div className="flex min-h-screen flex-col overflow-y-auto bg-[var(--bg)] text-[var(--text)]">
+    <div className="flex min-h-[100dvh] flex-col overflow-y-auto bg-[var(--bg)] text-[var(--text)]">
       <header className="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[var(--surface)]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-4xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
             <HaxchatLogo size={30} />
-            <div>
-              <h1 className="font-display text-lg font-bold tracking-tight sm:text-xl">
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-base font-bold tracking-tight sm:text-xl">
                 Download {config.appName}
               </h1>
-              <p className="text-xs text-[var(--text-muted)]">
-                Version {config.version} · Powered by HackifyPro
+              <p className="truncate text-xs text-[var(--text-muted)]">
+                Version {config.version} · No login required to install
               </p>
             </div>
           </div>
-          <ThemeToggle />
+          <div className="flex shrink-0 items-center gap-2">
+            <Link
+              to="/"
+              className="hidden min-h-[36px] items-center rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] sm:inline-flex"
+            >
+              Open Web App
+            </Link>
+            <ThemeToggle />
+          </div>
         </div>
       </header>
 
@@ -129,7 +169,7 @@ export function InstallCenterPage() {
                   {config.appName}
                 </h2>
                 <p className="mt-0.5 font-mono-tabular text-xs text-[var(--accent)]">
-                  Version {config.version} · Progressive Web App
+                  Version {config.version} · Direct App Install (No Login Needed)
                 </p>
                 <p className="mt-2 max-w-lg text-sm leading-relaxed text-[var(--text-muted)]">
                   {config.description}
@@ -154,6 +194,24 @@ export function InstallCenterPage() {
                   Install HAXCHAT
                 </button>
               )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleShareInstallUrl()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)]"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  Share Install Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyInstallUrl()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)]"
+                >
+                  {copiedUrl ? <Check className="h-3.5 w-3.5 text-[var(--accent)]" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedUrl ? 'Copied' : 'Copy'}
+                </button>
+              </div>
               <span className="text-[11px] text-[var(--text-muted)]">
                 {isInstalled
                   ? 'Running in standalone app mode'
@@ -173,14 +231,12 @@ export function InstallCenterPage() {
                   ? 'On iPhone/iPad: open this page in Safari, tap Share, then choose "Add to Home Screen".'
                   : 'Not seeing the automatic install popup? Open this page directly in Chrome or Edge, tap the browser menu (⋮), and select "Install app" or "Add to Home screen".'}
               </p>
-              <button
-                type="button"
-                onClick={() => void handleCopyInstallUrl()}
-                className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)]"
+              <Link
+                to="/login"
+                className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] sm:hidden"
               >
-                {copiedUrl ? <Check className="h-3.5 w-3.5 text-[var(--accent)]" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedUrl ? 'Copied' : 'Copy Link'}
-              </button>
+                Open Web App
+              </Link>
             </div>
           )}
 
@@ -191,18 +247,35 @@ export function InstallCenterPage() {
           )}
         </section>
 
-        {/* Web App vs APK info */}
-        <section className="flex items-start gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-          <Info className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent-2)]" aria-hidden="true" />
-          <div className="text-sm">
-            <h3 className="font-display font-semibold text-[var(--text)]">
-              Direct Web App Install
-            </h3>
-            <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
-              Install HAXCHAT directly to your home screen or desktop — no APK download required. You get full-screen app mode, quick launches, and automatic updates across Android, iPhone, iPad, Windows, macOS, and Linux.
-            </p>
-          </div>
-        </section>
+        {/* Web App vs APK info + Public QR */}
+        <div className="grid gap-6 md:grid-cols-12">
+          <section className="flex items-start gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 md:col-span-8">
+            <Info className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent-2)]" aria-hidden="true" />
+            <div className="text-sm">
+              <h3 className="font-display font-semibold text-[var(--text)]">
+                Direct Web App Install — No Account Required
+              </h3>
+              <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
+                Share this install link or scan the QR code on any Android, iPhone, iPad, Windows, macOS, or Linux device. Anyone can open and install HAXCHAT directly to their home screen without logging in or registering first.
+              </p>
+              <p className="mt-2 font-mono-tabular text-xs break-all text-[var(--accent)]">
+                {shareUrl}
+              </p>
+            </div>
+          </section>
+
+          <section className="flex flex-col items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 text-center md:col-span-4">
+            {installQrUrl && (
+              <img
+                src={installQrUrl}
+                alt="QR code to open HAXCHAT install page"
+                className="h-32 w-32 rounded-xl border border-[var(--border)] bg-white p-1.5"
+              />
+            )}
+            <p className="mt-2.5 text-xs font-semibold text-[var(--text)]">Scan to Install</p>
+            <p className="text-[11px] text-[var(--text-muted)]">Works without login</p>
+          </section>
+        </div>
 
         {/* Platform Installation Instructions */}
         <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">

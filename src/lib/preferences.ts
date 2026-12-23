@@ -360,12 +360,15 @@ export function playMessageAlertChime(): void {
   }
 }
 
-/** Dispatch an OS / Service Worker notification when available (works across tabs / locked PWA). */
+/** Dispatch a WhatsApp-style OS / Service Worker notification (works across apps / locked PWA). */
 export async function showSystemNotification(options: {
   title: string;
   body: string;
   tag: string;
   targetPath: string;
+  icon?: string;
+  conversationId?: string;
+  callId?: string;
   requireInteraction?: boolean;
   vibrate?: number[];
   isCall?: boolean;
@@ -374,26 +377,41 @@ export async function showSystemNotification(options: {
   if (!isGlobalNotificationsEnabled()) return;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
 
+  const iconUrl = options.icon && options.icon.trim() ? options.icon : '/pwa-192x192.png';
+
   const notifOptions: NotificationOptions & {
     vibrate?: number[];
     renotify?: boolean;
+    timestamp?: number;
     actions?: Array<{ action: string; title: string }>;
   } = {
     body: options.body.slice(0, 160),
     tag: options.tag,
-    icon: '/pwa-192x192.png',
+    icon: iconUrl,
     badge: '/pwa-192x192.png',
     requireInteraction: Boolean(options.requireInteraction),
-    renotify: Boolean(options.requireInteraction),
+    // Always re-alert on new messages grouped under the same chat tag like WhatsApp
+    renotify: true,
+    timestamp: Date.now(),
     silent: false,
-    data: { url: options.targetPath },
+    data: {
+      url: options.targetPath,
+      conversationId: options.conversationId || null,
+      callId: options.callId || null,
+      isCall: Boolean(options.isCall),
+    },
     ...(options.vibrate ? { vibrate: options.vibrate } : {}),
   };
 
   if (options.isCall) {
     notifOptions.actions = [
-      { action: 'accept', title: 'Accept' },
-      { action: 'decline', title: 'Decline' },
+      { action: 'accept_call', title: 'Answer' },
+      { action: 'decline_call', title: 'Decline' },
+    ];
+  } else {
+    notifOptions.actions = [
+      { action: 'reply', title: 'Reply' },
+      { action: 'mark_read', title: 'Mark read' },
     ];
   }
 
@@ -423,6 +441,23 @@ export async function showSystemNotification(options: {
     };
   } catch {
     // Ignore blocked constructor
+  }
+}
+
+/** Dismiss active OS / Service Worker notifications matching a specific tag. */
+export async function closeSystemNotifications(tag: string): Promise<void> {
+  if (!tag || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (reg) {
+      if (typeof reg.getNotifications === 'function') {
+        const list = await reg.getNotifications({ tag });
+        list.forEach((n) => n.close());
+      }
+      reg.active?.postMessage({ type: 'haxchat:close-notifications', tag });
+    }
+  } catch {
+    // ignore
   }
 }
 

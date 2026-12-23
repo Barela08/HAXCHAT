@@ -1,4 +1,4 @@
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
 import {
   Ban,
   Bell,
@@ -23,6 +23,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { CallProvider } from '../contexts/CallContext';
 import { db } from '../lib/firebase';
 import {
+  hasPermissionsSetupCompleted,
+  queryAllPermissions,
+} from '../lib/permissions';
+import {
+  closeSystemNotifications,
   isGlobalNotificationsEnabled,
   playMessageAlertChime,
   setGlobalNotificationsEnabled,
@@ -31,6 +36,7 @@ import {
 import type { CallRecord, UserChatMeta } from '../lib/types';
 import { Avatar } from './Avatar';
 import { HaxchatLogo } from './HaxchatLogo';
+import { PermissionsPromptModal } from './PermissionsPromptModal';
 import { ThemeToggle } from './ThemeToggle';
 
 const NAV_ITEMS = [
@@ -46,6 +52,7 @@ interface HeadsUpBanner {
   title: string;
   body: string;
   targetPath: string;
+  photoURL?: string;
 }
 
 export function AppShell() {
@@ -56,6 +63,7 @@ export function AppShell() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [banner, setBanner] = useState<HeadsUpBanner | null>(null);
   const [masterNotifsOn, setMasterNotifsOn] = useState<boolean>(() => isGlobalNotificationsEnabled());
+  const [permsModalOpen, setPermsModalOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const seenNotifEventsRef = useRef<Set<string>>(new Set());
   const initialChatsLoadedRef = useRef(false);
@@ -64,11 +72,87 @@ export function AppShell() {
 
   const uid = user?.uid || '';
 
+  const unreadBgCountRef = useRef(0);
+  const baseTitleRef = useRef<string>(typeof document !== 'undefined' ? document.title : 'HAXCHAT');
+
   useEffect(() => {
     const onPrefs = () => setMasterNotifsOn(isGlobalNotificationsEnabled());
     window.addEventListener('haxchat:prefs-updated', onPrefs);
     return () => window.removeEventListener('haxchat:prefs-updated', onPrefs);
   }, []);
+
+  // Reset unread title badge & clear active chat notification when user returns or opens the chat
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        unreadBgCountRef.current = 0;
+        document.title = baseTitleRef.current;
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    const match = location.pathname.match(/^\/app\/chats\/([^/]+)$/);
+    if (match?.[1]) {
+      void closeSystemNotifications(`chat_${match[1]}`);
+    }
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [location.pathname]);
+
+  // Bridge Service Worker notification actions (Reply, Mark read, Answer, Decline) back into the app
+  useEffect(() => {
+    if (!uid || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: string;
+        action?: string;
+        conversationId?: string;
+        callId?: string;
+        url?: string;
+      } | null;
+      if (!data || data.type !== 'haxchat:notification-action') return;
+
+      if (data.action === 'mark_read' && data.conversationId) {
+        void updateDoc(doc(db, 'users', uid, 'chats', data.conversationId), {
+          unreadCount: 0,
+        }).catch(() => {});
+        return;
+      }
+
+      if ((data.action === 'accept_call' || data.action === 'decline_call') && data.callId) {
+        window.dispatchEvent(
+          new CustomEvent('haxchat:sw-call-action', {
+            detail: { action: data.action === 'accept_call' ? 'accept' : 'decline', callId: data.callId },
+          }),
+        );
+        return;
+      }
+
+      if (data.url) {
+        navigate(data.url);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [uid, navigate]);
+
+  // Prompt every registered/logged-in user once for Notifications, Audio, Video & Contacts
+  useEffect(() => {
+    if (!uid || !user?.emailVerified || needsProfileSetup) return;
+    if (profile && profile.onboardingCompleted === false) return;
+    if (location.pathname === '/app/onboarding') return;
+    if (hasPermissionsSetupCompleted(uid)) return;
+
+    let cancelled = false;
+    void queryAllPermissions(uid).then((states) => {
+      if (cancelled) return;
+      const needsAny = Object.values(states).some((st) => st === 'not_requested');
+      if (needsAny) {
+        setPermsModalOpen(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, user?.emailVerified, needsProfileSetup, profile?.onboardingCompleted, location.pathname]);
 
   // Low-latency foreground + background OS/SW notification dispatch (respects master ON/OFF toggle)
   useEffect(() => {
@@ -84,55 +168,74 @@ export function AppShell() {
     const soundEnabled = privateInfo?.notificationSettings?.sound !== false;
     const inAppEnabled = privateInfo?.notificationSettings?.inApp !== false;
 
-    const dispatchAlert = (
-      dedupeKey: string,
-      title: string,
-      body: string,
-      targetPath: string,
-      isMessage = false,
-      isCall = false,
-    ) => {
+    const dispatchAlert = (opts: {
+      dedupeKey: string;
+      tag: string;
+      title: string;
+      body: string;
+      targetPath: string;
+      photoURL?: string;
+      conversationId?: string;
+      callId?: string;
+      isMessage?: boolean;
+      isCall?: boolean;
+    }) => {
       if (!isGlobalNotificationsEnabled()) return;
-      if (seenNotifEventsRef.current.has(dedupeKey)) return;
-      seenNotifEventsRef.current.add(dedupeKey);
+      if (seenNotifEventsRef.current.has(opts.dedupeKey)) return;
+      seenNotifEventsRef.current.add(opts.dedupeKey);
       if (seenNotifEventsRef.current.size > 200) {
         const first = seenNotifEventsRef.current.values().next().value;
         if (first) seenNotifEventsRef.current.delete(first);
       }
 
-      const safeBody = isMessage && !showPreview ? 'New message on HAXCHAT' : body.slice(0, 120);
+      const safeBody =
+        opts.isMessage && !showPreview ? 'New message on HAXCHAT' : opts.body.slice(0, 140);
+
+      if (document.visibilityState === 'hidden') {
+        unreadBgCountRef.current += 1;
+        document.title = `(${unreadBgCountRef.current}) ${baseTitleRef.current}`;
+      }
 
       if (vibrationEnabled && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         try {
-          navigator.vibrate(isCall ? [300, 150, 300] : 120);
+          navigator.vibrate(opts.isCall ? [500, 250, 500, 250, 500] : [180, 80, 180]);
         } catch {
           // ignore
         }
       }
 
-      if (isMessage && soundEnabled) {
+      if (opts.isMessage && soundEnabled) {
         playMessageAlertChime();
       }
 
-      // Show immediate heads-up banner inside app (top of screen)
-      if (inAppEnabled && !isCall) {
-        setBanner({ id: dedupeKey, title, body: safeBody, targetPath });
+      // Show immediate WhatsApp-style heads-up banner inside app (top of screen)
+      if (inAppEnabled && !opts.isCall) {
+        setBanner({
+          id: opts.dedupeKey,
+          title: opts.title,
+          body: safeBody,
+          targetPath: opts.targetPath,
+          photoURL: opts.photoURL,
+        });
         if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
         bannerTimerRef.current = setTimeout(() => {
-          setBanner((cur) => (cur?.id === dedupeKey ? null : cur));
+          setBanner((cur) => (cur?.id === opts.dedupeKey ? null : cur));
         }, 4500);
       }
 
-      // Dispatch Service Worker / OS notification (shows above other apps / lock screen when granted)
+      // Dispatch Service Worker / OS notification (appears above other apps / lock screen when granted)
       void showSystemNotification({
-        title,
+        title: opts.title,
         body: safeBody,
-        tag: dedupeKey,
-        targetPath,
-        requireInteraction: isCall,
-        isCall,
-        vibrate: isCall ? [500, 200, 500] : [140],
-        onClick: () => navigate(targetPath),
+        tag: opts.tag,
+        targetPath: opts.targetPath,
+        icon: opts.photoURL,
+        conversationId: opts.conversationId,
+        callId: opts.callId,
+        requireInteraction: Boolean(opts.isCall),
+        isCall: Boolean(opts.isCall),
+        vibrate: opts.isCall ? [500, 250, 500, 250, 500, 250, 500] : [180, 80, 180],
+        onClick: () => navigate(opts.targetPath),
       });
     };
 
@@ -153,14 +256,16 @@ export function AppShell() {
             continue;
           }
           const tsKey = chat.updatedAt?.toMillis?.() ?? 0;
-          dispatchAlert(
-            `msg_${chat.conversationId}_${tsKey}`,
-            chat.peerDisplayName || `@${chat.peerUsername}`,
-            chat.lastMessageText || 'New message',
-            `/app/chats/${chat.conversationId}`,
-            true,
-            false,
-          );
+          dispatchAlert({
+            dedupeKey: `msg_${chat.conversationId}_${tsKey}`,
+            tag: `chat_${chat.conversationId}`,
+            title: chat.peerDisplayName || `@${chat.peerUsername}`,
+            body: chat.lastMessageText || 'New message',
+            targetPath: `/app/chats/${chat.conversationId}`,
+            photoURL: chat.peerPhotoURL,
+            conversationId: chat.conversationId,
+            isMessage: true,
+          });
         }
       },
       () => {},
@@ -173,18 +278,20 @@ export function AppShell() {
           initialCallsLoadedRef.current = true;
           return;
         }
-        if (!callAlertsEnabled) return;
+        if (!callAlertsEnabled || !isGlobalNotificationsEnabled()) return;
         for (const change of snap.docChanges()) {
           if (change.type !== 'added') continue;
-          const call = change.doc.data() as CallRecord;
-          dispatchAlert(
-            `call_${call.callId}`,
-            `Incoming ${call.callType} call`,
-            `${call.callerDisplayName || `@${call.callerUsername}`} is calling you…`,
-            '/app/chats',
-            false,
-            true,
-          );
+          if (document.visibilityState === 'hidden') {
+            unreadBgCountRef.current += 1;
+            document.title = `(${unreadBgCountRef.current}) Incoming call · ${baseTitleRef.current}`;
+          }
+          if (vibrationEnabled && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            try {
+              navigator.vibrate([500, 250, 500, 250, 500]);
+            } catch {
+              // ignore
+            }
+          }
         }
       },
       () => {},
@@ -452,8 +559,8 @@ export function AppShell() {
               }}
               className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
             >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)]/15 text-[var(--accent)]">
-                <Bell className="h-4 w-4" />
+              <span className="shrink-0">
+                <Avatar name={banner.title} photoURL={banner.photoURL} size="sm" />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-xs font-bold text-[var(--text)]">{banner.title}</span>
@@ -505,6 +612,12 @@ export function AppShell() {
             ))}
           </nav>
         )}
+
+        <PermissionsPromptModal
+          uid={uid}
+          open={permsModalOpen}
+          onClose={() => setPermsModalOpen(false)}
+        />
       </div>
     </CallProvider>
   );
