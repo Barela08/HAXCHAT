@@ -1,0 +1,559 @@
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Copy,
+  LifeBuoy,
+  Mail,
+  MessageSquare,
+  Phone,
+  Send,
+  ShieldCheck,
+} from 'lucide-react';
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+  writeBatch,
+  type Timestamp,
+} from 'firebase/firestore';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import { PublicLayout } from '../components/PublicLayout';
+import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { checkClientRateLimit } from '../lib/rateLimit';
+import {
+  SUPPORT_EMAILS,
+  SUPPORT_PHONE,
+  SUPPORT_PHONE_TEL,
+  type SupportMessage,
+  type SupportThread,
+} from '../lib/types';
+
+interface HelpSupportPageProps {
+  publicMode?: boolean;
+}
+
+const QUICK_FAQ = [
+  {
+    q: 'How do I recover my account if I forgot my password?',
+    a: 'Use the Forgot Password option on the login screen to receive a password reset link at your registered email address.',
+  },
+  {
+    q: 'How do I link HAXCHAT on a second browser or laptop?',
+    a: 'Open Link Device from your profile menu or visit the Link Device page on the new browser, then approve using the QR code or 8-character pairing code.',
+  },
+  {
+    q: 'How do I report abuse or a suspicious community?',
+    a: 'Open a chat or community, select Report, or message our team directly right here using Live Support Chat or call our helpline.',
+  },
+];
+
+function formatMessageTime(ts: Timestamp | null | undefined): string {
+  if (!ts) return 'Sending…';
+  try {
+    return ts.toDate().toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+function ContactCard({
+  href,
+  icon: Icon,
+  label,
+  value,
+  actionLabel,
+  onCopy,
+}: {
+  href: string;
+  icon: typeof Phone;
+  label: string;
+  value: string;
+  actionLabel: string;
+  onCopy: () => void;
+}) {
+  return (
+    <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="flex items-start gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)]/12 text-[var(--accent)]">
+          <Icon className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-medium text-[var(--text-muted)]">{label}</p>
+          <a
+            href={href}
+            className="mt-0.5 block break-all text-sm font-semibold text-[var(--text)] hover:text-[var(--accent)]"
+          >
+            {value}
+          </a>
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <a
+          href={href}
+          className="inline-flex min-h-[38px] flex-1 items-center justify-center rounded-xl bg-[var(--surface-2)] px-3 text-xs font-semibold text-[var(--text)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+        >
+          {actionLabel}
+        </a>
+        <button
+          type="button"
+          onClick={onCopy}
+          aria-label={`Copy ${label}`}
+          className="inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+        >
+          <Copy className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
+  const { user, profile } = useAuth();
+  const { showToast } = useToast();
+
+  const [thread, setThread] = useState<SupportThread | null>(null);
+  const [messages, setMessages] = useState<SupportMessage[]>([]);
+  const [loadingChat, setLoadingChat] = useState(!publicMode);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const ownerUid = user?.uid ?? null;
+
+  useEffect(() => {
+    if (publicMode || !ownerUid) {
+      setLoadingChat(false);
+      return;
+    }
+
+    setLoadingChat(true);
+    setChatError(null);
+
+    const threadRef = doc(db, 'supportChats', ownerUid);
+    const unsubThread = onSnapshot(
+      threadRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as SupportThread;
+          setThread(data);
+          if (data.userUnreadCount > 0) {
+            void updateDoc(threadRef, {
+              userUnreadCount: 0,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {
+              // Silent retry on next open
+            });
+          }
+        } else {
+          setThread(null);
+        }
+      },
+      (err) => {
+        setChatError('Unable to sync support chat status right now.');
+        try {
+          handleFirestoreError(err, OperationType.GET, `supportChats/${ownerUid}`);
+        } catch {
+          // Reported cleanly above
+        }
+      },
+    );
+
+    const msgsQuery = query(
+      collection(db, 'supportChats', ownerUid, 'messages'),
+      orderBy('createdAt', 'asc'),
+      limit(120),
+    );
+    const unsubMessages = onSnapshot(
+      msgsQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as SupportMessage);
+        setMessages(list);
+        setLoadingChat(false);
+      },
+      (err) => {
+        setChatError('Unable to load your support messages right now.');
+        setLoadingChat(false);
+        try {
+          handleFirestoreError(err, OperationType.LIST, `supportChats/${ownerUid}/messages`);
+        } catch {
+          // Reported cleanly above
+        }
+      },
+    );
+
+    return () => {
+      unsubThread();
+      unsubMessages();
+    };
+  }, [publicMode, ownerUid]);
+
+  useEffect(() => {
+    if (!publicMode && messages.length > 0) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [publicMode, messages.length]);
+
+  const handleCopy = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      showToast(`${label} copied.`, 'success');
+    } catch {
+      showToast(`Could not copy ${label}.`, 'error');
+    }
+  };
+
+  const handleSendMessage = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || !profile) return;
+
+    const clean = draft.trim();
+    if (!clean) return;
+    if (clean.length > 2000) {
+      showToast('Message must be 2,000 characters or fewer.', 'error');
+      return;
+    }
+
+    const rate = checkClientRateLimit('chat_message', user.uid);
+    if (!rate.allowed) {
+      showToast(rate.message || 'Sending too fast. Please wait a moment.', 'error');
+      return;
+    }
+
+    setSending(true);
+    setChatError(null);
+    const msgId = `smsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const threadRef = doc(db, 'supportChats', user.uid);
+    const msgRef = doc(db, 'supportChats', user.uid, 'messages', msgId);
+    const snippet = clean.slice(0, 200);
+    const safeDisplayName = (profile.displayName || profile.username || 'User').slice(0, 60);
+    const safePhoto = (profile.photoURL || '').slice(0, 120000);
+
+    try {
+      const batch = writeBatch(db);
+      if (!thread) {
+        batch.set(threadRef, {
+          ownerUid: user.uid,
+          username: profile.username,
+          displayName: safeDisplayName,
+          photoURL: safePhoto,
+          status: 'open',
+          lastMessageText: snippet,
+          lastSenderRole: 'user',
+          adminUnreadCount: 1,
+          userUnreadCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.update(threadRef, {
+          displayName: safeDisplayName,
+          photoURL: safePhoto,
+          status: 'open',
+          lastMessageText: snippet,
+          lastSenderRole: 'user',
+          adminUnreadCount: Math.min(9999, (thread.adminUnreadCount || 0) + 1),
+          userUnreadCount: 0,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      batch.set(msgRef, {
+        messageId: msgId,
+        senderUid: user.uid,
+        senderRole: 'user',
+        senderName: safeDisplayName,
+        text: clean,
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      setDraft('');
+    } catch (err) {
+      setChatError('Could not send your message. Please try again.');
+      try {
+        handleFirestoreError(err, OperationType.WRITE, `supportChats/${user.uid}`);
+      } catch {
+        // Error surfaced cleanly in UI
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const contactGrid = (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <ContactCard
+        href={`tel:${SUPPORT_PHONE_TEL}`}
+        icon={Phone}
+        label="Help Phone"
+        value={SUPPORT_PHONE}
+        actionLabel="Call Now"
+        onCopy={() => void handleCopy(SUPPORT_PHONE, 'Phone number')}
+      />
+      <ContactCard
+        href={`mailto:${SUPPORT_EMAILS[0]}`}
+        icon={Mail}
+        label="Primary Support Email"
+        value={SUPPORT_EMAILS[0]}
+        actionLabel="Send Email"
+        onCopy={() => void handleCopy(SUPPORT_EMAILS[0], 'Email address')}
+      />
+      <ContactCard
+        href={`mailto:${SUPPORT_EMAILS[1]}`}
+        icon={Mail}
+        label="Direct Contact Email"
+        value={SUPPORT_EMAILS[1]}
+        actionLabel="Send Email"
+        onCopy={() => void handleCopy(SUPPORT_EMAILS[1], 'Email address')}
+      />
+    </div>
+  );
+
+  if (publicMode) {
+    return (
+      <PublicLayout>
+        <section className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8 lg:py-16">
+          <div className="max-w-2xl">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
+              <LifeBuoy className="h-4 w-4" aria-hidden="true" />
+              <span>HackifyPro Support Center</span>
+            </div>
+            <h1 className="mt-3 font-display text-3xl font-extrabold tracking-tight text-[var(--text)] sm:text-4xl">
+              Help &amp; Support
+            </h1>
+            <p className="mt-3 text-base leading-relaxed text-[var(--text-muted)]">
+              Reach the HAXCHAT team by HackifyPro directly by phone, email, or real-time live chat inside your account.
+            </p>
+          </div>
+
+          <div className="mt-8">{contactGrid}</div>
+
+          {/* Live Chat CTA */}
+          <div className="mt-8 flex flex-col justify-between gap-4 rounded-2xl border border-[var(--accent)]/35 bg-[var(--surface)] p-6 sm:flex-row sm:items-center">
+            <div className="flex items-start gap-3">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)]/15 text-[var(--accent)]">
+                <MessageSquare className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="font-display text-lg font-bold text-[var(--text)]">
+                  Chat Live with HackifyPro Support
+                </h2>
+                <p className="mt-1 text-sm text-[var(--text-muted)]">
+                  Message our support team directly in HAXCHAT just like messaging another user — get replies in real time.
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2.5">
+              {user && profile ? (
+                <Link
+                  to="/app/help"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+                >
+                  Open Live Chat
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              ) : (
+                <>
+                  <Link
+                    to="/login"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+                  >
+                    Sign in to Chat Live
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                  <Link
+                    to="/register"
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[var(--border)] px-4 text-sm font-semibold text-[var(--text)] hover:bg-[var(--surface-2)]"
+                  >
+                    Create Account
+                  </Link>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Quick Answers */}
+          <div className="mt-12">
+            <h2 className="font-display text-xl font-bold text-[var(--text)]">Common Questions</h2>
+            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+              {QUICK_FAQ.map((item) => (
+                <div key={item.q} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+                  <h3 className="text-sm font-semibold text-[var(--text)]">{item.q}</h3>
+                  <p className="mt-2 text-sm leading-relaxed text-[var(--text-muted)]">{item.a}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      </PublicLayout>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg)]">
+      {/* Header */}
+      <header className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)]/14 text-[var(--accent)]">
+              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h1 className="font-display text-base font-bold text-[var(--text)] sm:text-lg">
+                HackifyPro Support
+              </h1>
+              <p className="text-xs text-[var(--text-muted)]">
+                Direct live chat with the HAXCHAT support team
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {thread && (
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                  thread.status === 'resolved'
+                    ? 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)]'
+                    : 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)]'
+                }`}
+              >
+                {thread.status === 'resolved' ? (
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {thread.status === 'resolved' ? 'Resolved' : 'Open'}
+              </span>
+            )}
+            <a
+              href={`tel:${SUPPORT_PHONE_TEL}`}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-2)]"
+            >
+              <Phone className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <span className="font-mono-tabular">{SUPPORT_PHONE}</span>
+            </a>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-4 overflow-hidden px-4 py-4 sm:px-6">
+        {/* Compact Contact Strip */}
+        <div className="hidden shrink-0 lg:block">{contactGrid}</div>
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)] lg:hidden">
+          {SUPPORT_EMAILS.map((email) => (
+            <a key={email} href={`mailto:${email}`} className="inline-flex items-center gap-1 hover:text-[var(--text)]">
+              <Mail className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+              {email}
+            </a>
+          ))}
+        </div>
+
+        {/* Live Support Chat Card */}
+        <section
+          aria-label="Live support conversation"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]"
+        >
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
+            {loadingChat ? (
+              <div className="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
+                Loading your support conversation…
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center px-4 text-center">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent)]/12 text-[var(--accent)]">
+                  <MessageSquare className="h-6 w-6" aria-hidden="true" />
+                </span>
+                <h2 className="mt-3 font-display text-base font-bold text-[var(--text)]">
+                  Start a chat with HackifyPro Support
+                </h2>
+                <p className="mt-1 max-w-sm text-sm text-[var(--text-muted)]">
+                  Tell us how we can help. Our team reads and replies right inside this chat thread.
+                </p>
+              </div>
+            ) : (
+              messages.map((msg) => {
+                const isMine = msg.senderRole === 'user';
+                return (
+                  <div
+                    key={msg.messageId}
+                    className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                  >
+                    <span className="mb-1 px-1 text-[11px] font-medium text-[var(--text-muted)]">
+                      {isMine ? 'You' : msg.senderName || 'HackifyPro Support'}
+                    </span>
+                    <div
+                      className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                        isMine
+                          ? 'rounded-tr-sm bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'rounded-tl-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
+                      }`}
+                    >
+                      {msg.text}
+                    </div>
+                    <span className="mt-1 px-1 text-[10px] text-[var(--text-muted)]">
+                      {formatMessageTime(msg.createdAt)}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+            <div ref={bottomRef} />
+          </div>
+
+          {chatError && (
+            <div
+              role="alert"
+              className="border-t border-[var(--danger)]/30 bg-[var(--danger)]/10 px-4 py-2 text-xs text-[var(--danger)]"
+            >
+              {chatError}
+            </div>
+          )}
+
+          <form
+            onSubmit={handleSendMessage}
+            className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg)] p-3"
+          >
+            <label htmlFor="support-message-input" className="sr-only">
+              Message HackifyPro Support
+            </label>
+            <input
+              id="support-message-input"
+              type="text"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Write your message to HackifyPro Support…"
+              maxLength={2000}
+              disabled={sending}
+              className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={sending || !draft.trim()}
+              aria-label="Send support message"
+              className="inline-flex h-[44px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Send className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Send</span>
+            </button>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}

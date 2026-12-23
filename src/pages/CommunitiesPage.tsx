@@ -1,7 +1,7 @@
 import {
   collection,
   doc,
-  getDocs,
+  getDoc,
   increment,
   limit,
   onSnapshot,
@@ -28,6 +28,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { checkClientRateLimit } from '../lib/rateLimit';
 import type {
   ChannelMessage,
   Community,
@@ -180,6 +181,8 @@ export function CommunitiesPage() {
     e.preventDefault();
     if (!uid || !profile) return;
     setError(null);
+    const rl = checkClientRateLimit('community_create', uid);
+    if (!rl.allowed) return setError(rl.message || 'Too many communities created recently. Please wait.');
     if (newName.trim().length < 2) return setError('Community name must be at least 2 characters.');
 
     const communityId = generateSafeId('com');
@@ -228,8 +231,8 @@ export function CommunitiesPage() {
       setShowCreate(false);
       setNewName('');
       setNewDesc('');
-      const createdSnap = await getDocs(query(collection(db, 'communities'), where('communityId', '==', communityId), limit(1)));
-      if (!createdSnap.empty) setActiveCommunity(createdSnap.docs[0].data() as Community);
+      const createdSnap = await getDoc(doc(db, 'communities', communityId));
+      if (createdSnap.exists()) setActiveCommunity(createdSnap.data() as Community);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `communities/${communityId}`);
     }

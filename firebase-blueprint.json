@@ -9,7 +9,7 @@
         "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_]+$" },
         "usernameLowercase": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "photoURL": { "type": "string", "maxLength": 512 },
+        "photoURL": { "type": "string", "maxLength": 120000 },
         "bio": { "type": "string", "maxLength": 240 },
         "accountStatus": { "type": "string", "enum": ["active", "disabled", "suspended", "banned"] },
         "adminVerified": { "type": "boolean" },
@@ -42,7 +42,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "photoURL": { "type": "string", "maxLength": 512 },
+        "photoURL": { "type": "string", "maxLength": 120000 },
         "bio": { "type": "string", "maxLength": 240 },
         "searchable": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -60,7 +60,7 @@
         "peerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "peerUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
         "peerDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "peerPhotoURL": { "type": "string", "maxLength": 512 },
+        "peerPhotoURL": { "type": "string", "maxLength": 120000 },
         "lastMessageText": { "type": "string", "maxLength": 200 },
         "lastMessageSenderId": { "type": "string", "maxLength": 128 },
         "lastMessageType": { "type": "string", "enum": ["text", "image", "document", "voice", "system"] },
@@ -92,6 +92,9 @@
         "conversationId": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "participants": { "type": "array" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requestStatus": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "requestInitiatorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "initiatorMessageCount": { "type": "integer" },
         "lastMessageText": { "type": "string", "maxLength": 200 },
         "lastMessageSenderId": { "type": "string", "maxLength": 128 },
         "lastMessageType": { "type": "string", "enum": ["text", "image", "document", "voice", "system"] },
@@ -143,7 +146,7 @@
         "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "authorUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
         "authorDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "authorPhotoURL": { "type": "string", "maxLength": 512 },
+        "authorPhotoURL": { "type": "string", "maxLength": 120000 },
         "storyType": { "type": "string", "enum": ["text", "image"] },
         "text": { "type": "string", "maxLength": 500 },
         "backgroundColor": { "type": "string", "maxLength": 16 },
@@ -302,6 +305,56 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["maintenanceMode", "updatedBy", "updatedAt"]
+    },
+    "LinkedDevice": {
+      "title": "LinkedDevice",
+      "description": "Owner-only registry of linked web or mobile sessions paired via QR or code.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "browser": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "platform": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "pairedVia": { "type": "string", "enum": ["qr", "code", "web"] },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "ownerUid", "deviceName", "browser", "platform", "status", "pairedVia", "lastActiveAt", "createdAt"]
+    },
+    "SupportThread": {
+      "title": "SupportThread",
+      "description": "Direct help and support conversation thread between a user and HackifyPro admins.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoURL": { "type": "string", "maxLength": 120000 },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "lastMessageText": { "type": "string", "maxLength": 200 },
+        "lastSenderRole": { "type": "string", "enum": ["user", "admin"] },
+        "adminUnreadCount": { "type": "integer" },
+        "userUnreadCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "username", "displayName", "status", "adminUnreadCount", "userUnreadCount", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Individual message inside a user support thread.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderRole": { "type": "string", "enum": ["user", "admin"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "senderUid", "senderRole", "senderName", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -309,6 +362,9 @@
     "/users/{uid}/private/info": { "schema": { "$ref": "#/entities/UserPrivateInfo" }, "description": "Owner-only PII" },
     "/users/{uid}/chats/{conversationId}": { "schema": { "$ref": "#/entities/UserChatMeta" }, "description": "Per-user inbox metadata" },
     "/users/{uid}/blocks/{blockedUid}": { "schema": { "$ref": "#/entities/BlockEntry" }, "description": "Blocked users" },
+    "/users/{uid}/linkedDevices/{deviceId}": { "schema": { "$ref": "#/entities/LinkedDevice" }, "description": "Owner-only linked companion devices" },
+    "/supportChats/{ownerUid}": { "schema": { "$ref": "#/entities/SupportThread" }, "description": "User to admin help chat thread" },
+    "/supportChats/{ownerUid}/messages/{messageId}": { "schema": { "$ref": "#/entities/SupportMessage" }, "description": "Help chat messages" },
     "/usernames/{usernameLowercase}": { "schema": { "$ref": "#/entities/UsernameReservation" }, "description": "Unique username registry" },
     "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "1:1 conversation header" },
     "/conversations/{conversationId}/participants/{uid}": { "schema": { "$ref": "#/entities/ConversationParticipantState" }, "description": "Typing and receipt state" },

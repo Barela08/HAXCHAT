@@ -26,7 +26,7 @@ service cloud.firestore {
         && (
           ('email' in request.auth.token
             && request.auth.token.email is string
-            && request.auth.token.email.lower() == 'barelanilesh483@gmail.com')
+            && request.auth.token.email.lower() in ['barelanilesh483@gmail.com', 'hackifypro@gmail.com'])
           || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
         );
     }
@@ -63,6 +63,19 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || data[key] is map;
     }
 
+    function isValidPhotoUrl(data, key) {
+      return !(key in data)
+        || (data[key] is string
+          && data[key].size() <= 120000
+          && (data[key] == ''
+            || data[key].matches('^(https?://|data:image/(jpeg|png|webp|gif);base64,).*')));
+    }
+
+    function isBlockedBetween(uidA, uidB) {
+      return exists(/databases/$(database)/documents/users/$(uidA)/blocks/$(uidB))
+        || exists(/databases/$(database)/documents/users/$(uidB)/blocks/$(uidA));
+    }
+
     // ---------- Validation Helpers ----------
     function isValidUserPublic(data, uid) {
       return data.keys().hasAll(['uid', 'username', 'usernameLowercase', 'displayName', 'accountStatus', 'createdAt', 'updatedAt'])
@@ -72,7 +85,7 @@ service cloud.firestore {
         && isValidUsernameLower(data.usernameLowercase)
         && data.username.lower() == data.usernameLowercase
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
-        && isOptionalString(data, 'photoURL', 512)
+        && isValidPhotoUrl(data, 'photoURL')
         && isOptionalString(data, 'bio', 240)
         && data.accountStatus in ['active', 'disabled', 'suspended', 'banned']
         && (!('adminVerified' in data) || data.adminVerified is bool)
@@ -103,7 +116,7 @@ service cloud.firestore {
         && isValidUsername(data.username)
         && data.username.lower() == usernameLower
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
-        && isOptionalString(data, 'photoURL', 512)
+        && isValidPhotoUrl(data, 'photoURL')
         && isOptionalString(data, 'bio', 240)
         && data.searchable is bool
         && data.createdAt is timestamp
@@ -118,7 +131,7 @@ service cloud.firestore {
         && isValidId(data.peerUid)
         && isValidUsername(data.peerUsername)
         && data.peerDisplayName is string && data.peerDisplayName.size() >= 1 && data.peerDisplayName.size() <= 60
-        && isOptionalString(data, 'peerPhotoURL', 512)
+        && isValidPhotoUrl(data, 'peerPhotoURL')
         && isOptionalString(data, 'lastMessageText', 200)
         && isOptionalString(data, 'lastMessageSenderId', 128)
         && (!( 'lastMessageType' in data) || data.lastMessageType in ['text', 'image', 'document', 'voice', 'system'])
@@ -153,9 +166,50 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidLinkedDevice(data, ownerUid, deviceId) {
+      return data.keys().hasAll(['deviceId', 'ownerUid', 'deviceName', 'browser', 'platform', 'status', 'pairedVia', 'lastActiveAt', 'createdAt'])
+        && data.keys().hasOnly(['deviceId', 'ownerUid', 'deviceName', 'browser', 'platform', 'status', 'pairedVia', 'lastActiveAt', 'createdAt'])
+        && data.deviceId == deviceId
+        && data.ownerUid == ownerUid
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80
+        && data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 40
+        && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40
+        && data.status in ['active', 'revoked']
+        && data.pairedVia in ['qr', 'code', 'web']
+        && data.lastActiveAt is timestamp
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSupportThread(data, ownerUid) {
+      return data.keys().hasAll(['ownerUid', 'username', 'displayName', 'status', 'adminUnreadCount', 'userUnreadCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'username', 'displayName', 'photoURL', 'status', 'lastMessageText', 'lastSenderRole', 'adminUnreadCount', 'userUnreadCount', 'createdAt', 'updatedAt'])
+        && data.ownerUid == ownerUid
+        && isValidUsername(data.username)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isValidPhotoUrl(data, 'photoURL')
+        && data.status in ['open', 'resolved']
+        && isOptionalString(data, 'lastMessageText', 200)
+        && (!('lastSenderRole' in data) || data.lastSenderRole in ['user', 'admin'])
+        && data.adminUnreadCount is int && data.adminUnreadCount >= 0 && data.adminUnreadCount <= 9999
+        && data.userUnreadCount is int && data.userUnreadCount >= 0 && data.userUnreadCount <= 9999
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data, messageId) {
+      return data.keys().hasAll(['messageId', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['messageId', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt'])
+        && data.messageId == messageId
+        && isValidId(data.senderUid)
+        && data.senderRole in ['user', 'admin']
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && data.createdAt is timestamp;
+    }
+
     function isValidConversation(data, conversationId) {
       return data.keys().hasAll(['conversationId', 'participants', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['conversationId', 'participants', 'createdBy', 'lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['conversationId', 'participants', 'createdBy', 'requestStatus', 'requestInitiatorUid', 'initiatorMessageCount', 'lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'createdAt', 'updatedAt'])
         && data.conversationId == conversationId
         && data.participants is list
         && data.participants.size() == 2
@@ -163,6 +217,9 @@ service cloud.firestore {
         && data.participants[1] is string && data.participants[1].size() <= 128
         && data.participants[0] != data.participants[1]
         && isValidId(data.createdBy)
+        && (!('requestStatus' in data) || data.requestStatus in ['pending', 'accepted', 'declined'])
+        && (!('requestInitiatorUid' in data) || isValidId(data.requestInitiatorUid))
+        && (!('initiatorMessageCount' in data) || (data.initiatorMessageCount is int && data.initiatorMessageCount >= 0 && data.initiatorMessageCount <= 10))
         && isOptionalString(data, 'lastMessageText', 200)
         && isOptionalString(data, 'lastMessageSenderId', 128)
         && (!( 'lastMessageType' in data) || data.lastMessageType in ['text', 'image', 'document', 'voice', 'system'])
@@ -172,6 +229,11 @@ service cloud.firestore {
 
     function isConversationParticipant(conversationId) {
       let conv = get(/databases/$(database)/documents/conversations/$(conversationId));
+      return isSignedIn() && conv != null && request.auth.uid in conv.data.participants;
+    }
+
+    function isConversationParticipantAfter(conversationId) {
+      let conv = getAfter(/databases/$(database)/documents/conversations/$(conversationId));
       return isSignedIn() && conv != null && request.auth.uid in conv.data.participants;
     }
 
@@ -210,7 +272,7 @@ service cloud.firestore {
         && isValidId(data.authorUid)
         && isValidUsername(data.authorUsername)
         && data.authorDisplayName is string && data.authorDisplayName.size() >= 1 && data.authorDisplayName.size() <= 60
-        && isOptionalString(data, 'authorPhotoURL', 512)
+        && isValidPhotoUrl(data, 'authorPhotoURL')
         && data.storyType in ['text', 'image']
         && isOptionalString(data, 'text', 500)
         && isOptionalString(data, 'backgroundColor', 16)
@@ -435,11 +497,11 @@ service cloud.firestore {
       // Per-user inbox metadata
       match /chats/{conversationId} {
         allow get: if isOwner(uid) && isValidConversationId(conversationId);
-        allow list: if isOwner(uid) && existing().ownerUid == request.auth.uid;
+        allow list: if isOwner(uid);
         allow create: if isVerified() && isValidConversationId(conversationId)
           && isValidUserChatMeta(incoming(), uid, conversationId)
           && incoming().updatedAt == request.time
-          && (isOwner(uid) || isConversationParticipant(conversationId));
+          && (isOwner(uid) || isConversationParticipantAfter(conversationId));
         allow update: if isVerified() && isValidConversationId(conversationId)
           && isValidUserChatMeta(incoming(), uid, conversationId)
           && incoming().ownerUid == existing().ownerUid
@@ -456,7 +518,7 @@ service cloud.firestore {
       // Blocked users list
       match /blocks/{blockedUid} {
         allow get: if isOwner(uid) && isValidId(blockedUid);
-        allow list: if isOwner(uid) && existing().blockerUid == request.auth.uid;
+        allow list: if isOwner(uid);
         allow create: if isOwner(uid) && isVerified() && isValidId(blockedUid)
           && uid != blockedUid
           && isValidBlock(incoming(), uid, blockedUid)
@@ -467,7 +529,7 @@ service cloud.firestore {
       // User notifications inbox
       match /notifications/{notificationId} {
         allow get: if isOwner(uid) && isValidId(notificationId);
-        allow list: if isOwner(uid) && existing().recipientUid == request.auth.uid;
+        allow list: if isOwner(uid);
         allow create: if isVerified() && isValidId(uid) && isValidId(notificationId)
           && isValidNotification(incoming(), uid, notificationId)
           && incoming().read == false
@@ -480,6 +542,25 @@ service cloud.firestore {
           && incoming().read is bool
           && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
         allow delete: if isOwner(uid) && isValidId(notificationId);
+      }
+
+      // Linked companion devices (Owner ONLY)
+      match /linkedDevices/{deviceId} {
+        allow get: if isOwner(uid) && isValidId(deviceId);
+        allow list: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidId(deviceId)
+          && isValidLinkedDevice(incoming(), uid, deviceId)
+          && incoming().createdAt == request.time
+          && incoming().lastActiveAt == request.time
+          && incoming().status == 'active';
+        allow update: if isOwner(uid) && isValidId(deviceId)
+          && isValidLinkedDevice(incoming(), uid, deviceId)
+          && incoming().deviceId == existing().deviceId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().lastActiveAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastActiveAt', 'deviceName']);
+        allow delete: if isOwner(uid) && isValidId(deviceId);
       }
     }
 
@@ -506,12 +587,15 @@ service cloud.firestore {
     // ---------- Direct 1:1 Conversations ----------
     match /conversations/{conversationId} {
       allow get: if isSignedIn() && isValidConversationId(conversationId)
-        && request.auth.uid in existing().participants;
+        && (resource == null || request.auth.uid in existing().participants);
       allow list: if isSignedIn() && request.auth.uid in existing().participants;
       allow create: if isVerified() && isValidConversationId(conversationId)
         && isValidConversation(incoming(), conversationId)
         && incoming().createdBy == request.auth.uid
         && request.auth.uid in incoming().participants
+        && (!('requestStatus' in incoming()) || incoming().requestStatus == 'pending')
+        && (!('requestInitiatorUid' in incoming()) || incoming().requestInitiatorUid == request.auth.uid)
+        && (!('initiatorMessageCount' in incoming()) || incoming().initiatorMessageCount == 0)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidConversationId(conversationId)
@@ -522,7 +606,16 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'updatedAt']);
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'initiatorMessageCount', 'updatedAt'])
+          || (
+            'requestStatus' in existing()
+            && existing().requestStatus == 'pending'
+            && incoming().requestStatus in ['accepted', 'declined']
+            && (!('requestInitiatorUid' in existing()) || request.auth.uid != existing().requestInitiatorUid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['requestStatus', 'updatedAt'])
+          )
+        );
 
       match /participants/{uid} {
         allow get: if isValidConversationId(conversationId) && isValidId(uid) && isConversationParticipant(conversationId);
@@ -547,7 +640,21 @@ service cloud.firestore {
           && isValidMessage(incoming(), conversationId, messageId)
           && incoming().senderId == request.auth.uid
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
+          && incoming().updatedAt == request.time
+          && !isBlockedBetween(
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants[0],
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants[1]
+          )
+          && (
+            !('requestStatus' in get(/databases/$(database)/documents/conversations/$(conversationId)).data)
+            || get(/databases/$(database)/documents/conversations/$(conversationId)).data.requestStatus == 'accepted'
+            || (
+              get(/databases/$(database)/documents/conversations/$(conversationId)).data.requestStatus == 'pending'
+              && get(/databases/$(database)/documents/conversations/$(conversationId)).data.requestInitiatorUid == request.auth.uid
+              && (!('initiatorMessageCount' in get(/databases/$(database)/documents/conversations/$(conversationId)).data)
+                || get(/databases/$(database)/documents/conversations/$(conversationId)).data.initiatorMessageCount < 1)
+            )
+          );
         allow update: if isVerified() && isValidConversationId(conversationId) && isValidId(messageId)
           && isConversationParticipant(conversationId)
           && isValidMessage(incoming(), conversationId, messageId)
@@ -621,6 +728,7 @@ service cloud.firestore {
         && incoming().callerUid == request.auth.uid
         && incoming().status == 'ringing'
         && incoming().durationSeconds == 0
+        && !isBlockedBetween(incoming().callerUid, incoming().calleeUid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(callId)
@@ -694,7 +802,7 @@ service cloud.firestore {
           && isValidCommunityMember(incoming(), uid)
           && incoming().joinedAt == request.time
           && (
-            (isOwner(uid) && incoming().role == 'owner' && get(/databases/$(database)/documents/communities/$(communityId)).data.ownerUid == uid) ||
+            (isOwner(uid) && incoming().role == 'owner' && getAfter(/databases/$(database)/documents/communities/$(communityId)).data.ownerUid == uid) ||
             (isOwner(uid) && incoming().role == 'member' && exists(/databases/$(database)/documents/communities/$(communityId))) ||
             (isCommunityAdmin(communityId) && incoming().role == 'member')
           );
@@ -717,7 +825,7 @@ service cloud.firestore {
           && isValidChannel(incoming(), channelId)
           && incoming().createdBy == request.auth.uid
           && incoming().createdAt == request.time
-          && (isCommunityStaff(communityId) || get(/databases/$(database)/documents/communities/$(communityId)).data.ownerUid == request.auth.uid);
+          && (isCommunityStaff(communityId) || getAfter(/databases/$(database)/documents/communities/$(communityId)).data.ownerUid == request.auth.uid);
         allow delete: if isVerified() && isValidId(communityId) && isValidId(channelId) && isCommunityAdmin(communityId);
 
         match /messages/{messageId} {
@@ -782,6 +890,44 @@ service cloud.firestore {
         && incoming().reviewedBy == request.auth.uid
         && incoming().reviewedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'moderatorNotes', 'reviewedBy', 'reviewedAt']);
+    }
+
+    // ---------- Help & Support Live Chats (User ↔ Admin) ----------
+    match /supportChats/{ownerUid} {
+      allow get: if isSignedIn() && isValidId(ownerUid) && (isOwner(ownerUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isOwner(ownerUid) && isVerified() && isValidId(ownerUid)
+        && isValidSupportThread(incoming(), ownerUid)
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ownerUid) && (
+        (isOwner(ownerUid) && isVerified()
+          && isValidSupportThread(incoming(), ownerUid)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastSenderRole', 'status', 'adminUnreadCount', 'userUnreadCount', 'displayName', 'photoURL', 'updatedAt']))
+        || (isAdmin()
+          && isValidSupportThread(incoming(), ownerUid)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastSenderRole', 'status', 'adminUnreadCount', 'userUnreadCount', 'updatedAt']))
+      );
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(ownerUid) && isValidId(messageId) && (isOwner(ownerUid) || isAdmin());
+        allow list: if isSignedIn() && isValidId(ownerUid) && (isOwner(ownerUid) || isAdmin());
+        allow create: if isValidId(ownerUid) && isValidId(messageId)
+          && isValidSupportMessage(incoming(), messageId)
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            (isOwner(ownerUid) && isVerified() && incoming().senderRole == 'user')
+            || (isAdmin() && incoming().senderRole == 'admin')
+          );
+      }
     }
   }
 }

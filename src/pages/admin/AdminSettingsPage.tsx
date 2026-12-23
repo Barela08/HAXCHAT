@@ -68,7 +68,7 @@ export function AdminSettingsPage() {
         maintenanceMessage: (platform.maintenanceMessage || '').trim().slice(0, 400),
         registrationsOpen: platform.registrationsOpen !== false,
         requireEmailVerification: platform.requireEmailVerification !== false,
-        supportEmail: (platform.supportEmail || 'support@nileshbarela.site').trim().slice(0, 254),
+        supportEmail: (platform.supportEmail || 'hackifypro@gmail.com').trim().slice(0, 254),
         updatedBy: user.uid,
         updatedAt: serverTimestamp(),
       });

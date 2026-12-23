@@ -40,10 +40,29 @@ export function AboutPage() {
           </ul>
         </section>
 
-        <section className="mt-10 border-t border-[var(--border-subtle)] pt-8 text-sm text-[var(--text-muted)]">
-          Official website: <a href="https://haxchat.nileshbarela.site" className="text-[var(--accent)] underline-offset-4 hover:underline">https://haxchat.nileshbarela.site</a>
-          <br />
-          Support: <a href="mailto:support@nileshbarela.site" className="text-[var(--accent)] underline-offset-4 hover:underline">support@nileshbarela.site</a>
+        <section className="mt-10 border-t border-[var(--border-subtle)] pt-8 text-sm leading-relaxed text-[var(--text-muted)]">
+          <p>
+            Official website:{' '}
+            <a href="https://haxchat.nileshbarela.site" className="text-[var(--accent)] underline-offset-4 hover:underline">
+              https://haxchat.nileshbarela.site
+            </a>
+          </p>
+          <p className="mt-1">
+            Email:{' '}
+            <a href="mailto:hackifypro@gmail.com" className="text-[var(--accent)] underline-offset-4 hover:underline">
+              hackifypro@gmail.com
+            </a>{' '}
+            ·{' '}
+            <a href="mailto:barelanilesh483@gmail.com" className="text-[var(--accent)] underline-offset-4 hover:underline">
+              barelanilesh483@gmail.com
+            </a>
+          </p>
+          <p className="mt-1">
+            Help Phone:{' '}
+            <a href="tel:+917414935405" className="font-mono-tabular text-[var(--accent)] underline-offset-4 hover:underline">
+              +91 7414935405
+            </a>
+          </p>
         </section>
       </article>
     </PublicLayout>
@@ -99,8 +118,10 @@ export function PrivacyPage() {
           <section>
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">6. Notice & Contact</h2>
             <p className="mt-2">
-              This policy describes HAXCHAT&apos;s actual technical behavior and does not constitute certified legal compliance advice. For privacy questions or takedown requests, email{' '}
-              <a href="mailto:support@nileshbarela.site" className="text-[var(--accent)] hover:underline">support@nileshbarela.site</a>.
+              For privacy questions or account support, reach out at{' '}
+              <a href="mailto:hackifypro@gmail.com" className="text-[var(--accent)] hover:underline">hackifypro@gmail.com</a>,{' '}
+              <a href="mailto:barelanilesh483@gmail.com" className="text-[var(--accent)] hover:underline">barelanilesh483@gmail.com</a>,
+              or call <a href="tel:+917414935405" className="font-mono-tabular text-[var(--accent)] hover:underline">+91 7414935405</a>.
             </p>
           </section>
         </div>

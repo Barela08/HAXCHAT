@@ -3,10 +3,17 @@ import { AlertCircle, ExternalLink } from 'lucide-react';
 const FIREBASE_AUTH_PROVIDERS_URL =
   'https://console.firebase.google.com/project/haxchat-855fb/authentication/providers';
 
-export function AuthErrorAlert({ message }: { message: string }) {
+export function AuthErrorAlert({
+  message,
+  showConsoleLink = false,
+}: {
+  message: string;
+  showConsoleLink?: boolean;
+}) {
   const isProviderDisabled =
-    message.includes('Email/Password sign-in is not yet enabled') ||
-    message.includes('operation-not-allowed');
+    showConsoleLink &&
+    (message.includes('Email/Password sign-in is not yet enabled') ||
+      message.includes('operation-not-allowed'));
 
   return (
     <div

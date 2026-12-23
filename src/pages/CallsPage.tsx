@@ -27,8 +27,9 @@ import { useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import type { CallRecord, CallType, UsernameReservation } from '../lib/types';
-import { formatCallDuration, formatRelativeTime, generateSafeId, normalizeUsername } from '../lib/validation';
+import { checkClientRateLimit } from '../lib/rateLimit';
+import type { CallRecord, CallType, Conversation, UsernameReservation } from '../lib/types';
+import { formatCallDuration, formatRelativeTime, generateSafeId, getConversationId, normalizeUsername } from '../lib/validation';
 
 const STUN_SERVERS: RTCConfiguration = {
   iceServers: [
@@ -137,6 +138,8 @@ export function CallsPage() {
     async (rawHandle: string, callType: CallType) => {
       setError(null);
       if (!uid || !profile) return;
+      const rl = checkClientRateLimit('call_start', uid);
+      if (!rl.allowed) return setError(rl.message || 'Too many call attempts. Please wait.');
       const clean = normalizeUsername(rawHandle);
       if (!clean) return setError('Enter a username to call.');
       if (clean === profile.usernameLowercase) return setError('You cannot call yourself.');
@@ -146,6 +149,24 @@ export function CallsPage() {
         return setError(`User @${clean} not found.`);
       }
       const target = targetSnap.data() as UsernameReservation;
+
+      // Block & message request gate before acquiring mic/camera
+      try {
+        const myBlockSnap = await getDoc(doc(db, 'users', uid, 'blocks', target.uid));
+        if (myBlockSnap.exists()) {
+          return setError(`You have blocked @${target.username}. Unblock them to place a call.`);
+        }
+        const convSnap = await getDoc(doc(db, 'conversations', getConversationId(uid, target.uid)));
+        if (!convSnap.exists()) {
+          return setError(`Send a message request to @${target.username} and wait for acceptance before calling.`);
+        }
+        const convData = convSnap.data() as Conversation;
+        if (convData.requestStatus && convData.requestStatus !== 'accepted') {
+          return setError(`Calling unlocks once @${target.username} accepts your message request.`);
+        }
+      } catch {
+        return setError('Unable to verify call permission right now.');
+      }
 
       let stream: MediaStream;
       try {
@@ -210,11 +231,16 @@ export function CallsPage() {
         durationSeconds: 0,
       };
 
-      await setDoc(callDocRef, {
-        ...newCall,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await setDoc(callDocRef, {
+          ...newCall,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        cleanupMedia();
+        return setError('Call could not be placed. Make sure your request is accepted and neither user is blocked.');
+      }
 
       setActiveCall(newCall as CallRecord);
       setConnState('calling');

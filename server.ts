@@ -15,12 +15,15 @@ import {
   OtpStore,
   signVerificationReceipt,
 } from './src/lib/otpLogic.ts';
+import { parseDeviceLabel, SlidingWindowLimiter } from './src/lib/rateLimit.ts';
 
 dotenv.config();
 
 const ROOT_DIR = import.meta.dirname;
 const PORT = Number(process.env.PORT || 3000);
-const ADMIN_BOOTSTRAP_EMAIL = 'barelanilesh483@gmail.com';
+const ADMIN_BOOTSTRAP_EMAILS = ['barelanilesh483@gmail.com', 'hackifypro@gmail.com'];
+const DEVICE_PAIR_TTL_MS = 2 * 60 * 1000;
+const PAIRING_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 interface FirebaseAppletConfig {
   projectId?: string;
@@ -92,10 +95,86 @@ async function verifyBearerToken(req: Request): Promise<DecodedIdToken | null> {
   }
 }
 
+interface DevicePairingSession {
+  pairId: string;
+  code: string;
+  deviceName: string;
+  browser: string;
+  platform: string;
+  status: 'pending' | 'approved' | 'expired';
+  createdAt: number;
+  expiresAt: number;
+  approvedAt?: number;
+  approvedByUid?: string;
+  approvedDeviceId?: string;
+  approvalReceipt?: string;
+}
+
+const pairingSessions = new Map<string, DevicePairingSession>();
+const pairingCodeIndex = new Map<string, string>();
+
+function generatePairingCode(): string {
+  const bytes = crypto.randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += PAIRING_CODE_CHARS[bytes[i] % PAIRING_CODE_CHARS.length];
+    if (i === 3) out += '-';
+  }
+  return out;
+}
+
+function prunePairingSessions(now = Date.now()) {
+  for (const [id, session] of pairingSessions.entries()) {
+    if (now > session.expiresAt + 60_000) {
+      pairingSessions.delete(id);
+      pairingCodeIndex.delete(session.code);
+    }
+  }
+}
+
+function createRateLimitMiddleware(limiter: SlidingWindowLimiter, messagePrefix: string) {
+  return (req: Request, res: Response, next: express.NextFunction) => {
+    const ip = extractClientIp(req);
+    const result = limiter.consume(`${req.baseUrl}${req.path}:${ip}`);
+    res.setHeader('X-RateLimit-Limit', String(result.limit));
+    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+    res.setHeader('X-RateLimit-Reset', String(Math.ceil(result.resetAt / 1000)));
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      res.status(429).json({
+        error: `${messagePrefix}. Please wait ${result.retryAfterSeconds}s and try again.`,
+        retryAfterSeconds: result.retryAfterSeconds,
+      });
+      return;
+    }
+    next();
+  };
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
+
+  // Global sliding-window rate limiter on every /api/* route
+  const apiGlobalLimiter = new SlidingWindowLimiter(60, 60_000);
+  const otpSendIpLimiter = new SlidingWindowLimiter(10, 60 * 60_000);
+  const otpVerifyIpLimiter = new SlidingWindowLimiter(20, 15 * 60_000);
+  const adminApiLimiter = new SlidingWindowLimiter(30, 60_000);
+  const pairCreateLimiter = new SlidingWindowLimiter(10, 5 * 60_000);
+  const pairApproveLimiter = new SlidingWindowLimiter(12, 5 * 60_000);
+
+  app.use('/api', createRateLimitMiddleware(apiGlobalLimiter, 'Too many API requests'));
+
+  // Public health check
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      service: 'HAXCHAT by HackifyPro',
+      rateLimiting: 'active',
+      linkedDevices: 'active',
+    });
+  });
 
   // Public SMTP readiness indicator (never exposes secrets or email credentials)
   app.get('/api/otp/status', (_req: Request, res: Response) => {
@@ -111,7 +190,10 @@ async function startServer() {
   });
 
   // Send cryptographically random 6-digit email OTP
-  app.post('/api/otp/send', async (req: Request, res: Response) => {
+  app.post(
+    '/api/otp/send',
+    createRateLimitMiddleware(otpSendIpLimiter, 'Too many verification code requests'),
+    async (req: Request, res: Response) => {
     const decoded = await verifyBearerToken(req);
     if (!decoded || !decoded.email) {
       res.status(401).json({
@@ -187,7 +269,10 @@ async function startServer() {
   });
 
   // Verify 6-digit email OTP
-  app.post('/api/otp/verify', async (req: Request, res: Response) => {
+  app.post(
+    '/api/otp/verify',
+    createRateLimitMiddleware(otpVerifyIpLimiter, 'Too many OTP verification attempts'),
+    async (req: Request, res: Response) => {
     const decoded = await verifyBearerToken(req);
     if (!decoded || !decoded.email) {
       res.status(401).json({
@@ -234,15 +319,167 @@ async function startServer() {
     });
   });
 
+  // ---------- Linked Companion Devices (Ephemeral QR / Pairing Code Sessions) ----------
+  // Create a short-lived pairing session displayed as a QR code + 8-char code on the new browser.
+  app.post(
+    '/api/devices/pair/create',
+    createRateLimitMiddleware(pairCreateLimiter, 'Too many device pairing sessions created'),
+    (req: Request, res: Response) => {
+      prunePairingSessions();
+      const rawUa = typeof req.body?.userAgent === 'string'
+        ? req.body.userAgent.slice(0, 300)
+        : String(req.headers['user-agent'] || '');
+      const label = parseDeviceLabel(rawUa);
+      const customName = typeof req.body?.deviceName === 'string' ? req.body.deviceName.trim().slice(0, 60) : '';
+
+      const pairId = `pair_${crypto.randomBytes(16).toString('hex')}`;
+      let code = generatePairingCode();
+      while (pairingCodeIndex.has(code)) {
+        code = generatePairingCode();
+      }
+      const now = Date.now();
+      const session: DevicePairingSession = {
+        pairId,
+        code,
+        deviceName: customName || label.deviceName,
+        browser: label.browser,
+        platform: label.platform,
+        status: 'pending',
+        createdAt: now,
+        expiresAt: now + DEVICE_PAIR_TTL_MS,
+      };
+      pairingSessions.set(pairId, session);
+      pairingCodeIndex.set(code, pairId);
+
+      res.status(201).json({
+        pairId: session.pairId,
+        pairingCode: session.code,
+        qrPayload: `haxchat://link?pair=${encodeURIComponent(session.pairId)}&code=${encodeURIComponent(session.code)}`,
+        deviceName: session.deviceName,
+        browser: session.browser,
+        platform: session.platform,
+        expiresAt: session.expiresAt,
+        ttlSeconds: Math.round(DEVICE_PAIR_TTL_MS / 1000),
+      });
+    },
+  );
+
+  // Poll status of an existing pairing session (returns no private user tokens or emails).
+  app.get('/api/devices/pair/status/:pairId', (req: Request, res: Response) => {
+    prunePairingSessions();
+    const pairId = String(req.params.pairId || '').trim();
+    const session = pairingSessions.get(pairId);
+    if (!session) {
+      res.status(404).json({ error: 'Pairing session not found or expired.', status: 'expired' });
+      return;
+    }
+    if (session.status === 'pending' && Date.now() > session.expiresAt) {
+      session.status = 'expired';
+    }
+    res.json({
+      pairId: session.pairId,
+      status: session.status,
+      deviceName: session.deviceName,
+      browser: session.browser,
+      platform: session.platform,
+      expiresAt: session.expiresAt,
+      approvedAt: session.approvedAt ?? null,
+      approvedDeviceId: session.approvedDeviceId ?? null,
+      approvalReceipt: session.status === 'approved' ? session.approvalReceipt ?? null : null,
+    });
+  });
+
+  // Lookup a pending pairing request by pairId or 8-char code (requires authenticated device).
+  app.get(
+    '/api/devices/pair/lookup',
+    createRateLimitMiddleware(pairApproveLimiter, 'Too many pairing lookups'),
+    async (req: Request, res: Response) => {
+      const decoded = await verifyBearerToken(req);
+      if (!decoded) {
+        res.status(401).json({ error: 'Sign in on your device before scanning a link code.' });
+        return;
+      }
+      prunePairingSessions();
+      const rawPairId = typeof req.query.pairId === 'string' ? req.query.pairId.trim() : '';
+      const rawCode = typeof req.query.code === 'string' ? req.query.code.trim().toUpperCase() : '';
+      const resolvedId = rawPairId || pairingCodeIndex.get(rawCode) || '';
+      const session = pairingSessions.get(resolvedId);
+      if (!session || session.status !== 'pending' || Date.now() > session.expiresAt) {
+        res.status(404).json({ error: 'This pairing QR/code is invalid or has expired. Refresh the web pairing screen.' });
+        return;
+      }
+      res.json({
+        pairId: session.pairId,
+        pairingCode: session.code,
+        deviceName: session.deviceName,
+        browser: session.browser,
+        platform: session.platform,
+        expiresAt: session.expiresAt,
+      });
+    },
+  );
+
+  // Approve a pending pairing session from an already-signed-in device (verifies Firebase ID token).
+  app.post(
+    '/api/devices/pair/approve',
+    createRateLimitMiddleware(pairApproveLimiter, 'Too many device link approvals'),
+    async (req: Request, res: Response) => {
+      const decoded = await verifyBearerToken(req);
+      if (!decoded) {
+        res.status(401).json({ error: 'Authentication required to approve a linked device.' });
+        return;
+      }
+      prunePairingSessions();
+      const rawPairId = typeof req.body?.pairId === 'string' ? req.body.pairId.trim() : '';
+      const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+      const resolvedId = rawPairId || pairingCodeIndex.get(rawCode) || '';
+      const session = pairingSessions.get(resolvedId);
+      if (!session) {
+        res.status(404).json({ error: 'Pairing session not found or expired.' });
+        return;
+      }
+      if (session.status !== 'pending' || Date.now() > session.expiresAt) {
+        session.status = 'expired';
+        res.status(410).json({ error: 'This pairing code has expired or was already used.' });
+        return;
+      }
+
+      const approvedAt = Date.now();
+      const approvedDeviceId = `dev_${crypto.randomBytes(10).toString('hex')}`;
+      const receiptPayload = `${session.pairId}.${approvedDeviceId}.${decoded.uid}.${approvedAt}`;
+      const approvalReceipt = crypto.createHmac('sha256', otpSecret).update(receiptPayload).digest('hex');
+
+      session.status = 'approved';
+      session.approvedAt = approvedAt;
+      session.approvedByUid = decoded.uid;
+      session.approvedDeviceId = approvedDeviceId;
+      session.approvalReceipt = approvalReceipt;
+
+      res.json({
+        approved: true,
+        deviceId: approvedDeviceId,
+        deviceName: session.deviceName,
+        browser: session.browser,
+        platform: session.platform,
+        pairedVia: rawPairId ? 'qr' : 'code',
+        approvedAt,
+        approvalReceipt,
+      });
+    },
+  );
+
   // Protected admin-only SMTP configuration checklist (booleans only, never values)
-  app.get('/api/admin/smtp-status', async (req: Request, res: Response) => {
+  app.get(
+    '/api/admin/smtp-status',
+    createRateLimitMiddleware(adminApiLimiter, 'Too many admin status checks'),
+    async (req: Request, res: Response) => {
     const decoded = await verifyBearerToken(req);
     if (!decoded) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
     const email = (decoded.email || '').toLowerCase();
-    if (!decoded.email_verified || email !== ADMIN_BOOTSTRAP_EMAIL) {
+    if (!decoded.email_verified || !ADMIN_BOOTSTRAP_EMAILS.includes(email)) {
       res.status(403).json({ error: 'Administrator access with verified email is required.' });
       return;
     }
@@ -259,7 +496,7 @@ async function startServer() {
         OTP_HMAC_SECRET: Boolean(process.env.OTP_HMAC_SECRET?.trim()),
       },
       storageMode: 'ephemeral-memory',
-      adminBootstrapEmail: ADMIN_BOOTSTRAP_EMAIL,
+      adminBootstrapEmails: ADMIN_BOOTSTRAP_EMAILS,
       firebaseProjectId: projectId,
     });
   });

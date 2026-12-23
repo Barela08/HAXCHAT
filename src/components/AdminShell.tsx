@@ -2,6 +2,7 @@ import {
   Download,
   Flag,
   LayoutDashboard,
+  LifeBuoy,
   LogOut,
   Menu,
   ScrollText,
@@ -20,6 +21,7 @@ import { ThemeToggle } from './ThemeToggle';
 const ADMIN_NAV = [
   { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/admin/users', label: 'Users', icon: Users },
+  { to: '/admin/support', label: 'Support Chats', icon: LifeBuoy },
   { to: '/admin/reports', label: 'Reports', icon: Flag },
   { to: '/admin/communities', label: 'Communities', icon: UsersRound },
   { to: '/admin/verification', label: 'Verification', icon: ShieldCheck },

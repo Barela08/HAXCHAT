@@ -3,7 +3,8 @@ import {
   Ban,
   Bell,
   CircleDashed,
-  Download,
+  Laptop,
+  LifeBuoy,
   LogOut,
   MessageSquare,
   MessageSquarePlus,
@@ -31,7 +32,7 @@ const NAV_ITEMS = [
 ] as const;
 
 export function AppShell() {
-  const { user, profile, authReady, needsProfileSetup, isAdmin, logout } = useAuth();
+  const { user, profile, authReady, needsProfileSetup, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -102,9 +103,10 @@ export function AppShell() {
           </h1>
           <p className="mt-2 text-sm text-[var(--text-muted)]">
             Your HAXCHAT account (@{profile.username}) is currently <strong>{profile.accountStatus}</strong>. Contact{' '}
-            <a href="mailto:support@nileshbarela.site" className="text-[var(--accent)] hover:underline">
-              support@nileshbarela.site
+            <a href="mailto:hackifypro@gmail.com" className="text-[var(--accent)] hover:underline">
+              hackifypro@gmail.com
             </a>{' '}
+            or call <a href="tel:+917414935405" className="font-mono-tabular text-[var(--accent)] hover:underline">+91 7414935405</a>{' '}
             if you believe this is an error.
           </p>
           <button
@@ -187,15 +189,6 @@ export function AppShell() {
             </div>
           </Link>
 
-          {isAdmin && (
-            <NavLink
-              to="/admin/dashboard"
-              className="hidden items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--surface-2)] lg:flex"
-            >
-              <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-              Admin Console
-            </NavLink>
-          )}
           <div className="hidden items-center justify-between px-2 lg:flex">
             <span className="text-[11px] text-[var(--text-muted)]">Powered by HackifyPro</span>
             <ThemeToggle className="h-8 w-8 shrink-0" />
@@ -269,11 +262,9 @@ export function AppShell() {
                     <MenuLink to="/app/profile" icon={User} label="My Profile" onClick={() => setMenuOpen(false)} />
                     <MenuLink to="/app/contacts" icon={Users} label="Contacts" onClick={() => setMenuOpen(false)} />
                     <MenuLink to="/app/blocked" icon={Ban} label="Blocked Users" onClick={() => setMenuOpen(false)} />
-                    <MenuLink to="/app/install" icon={Download} label="Install App (PWA)" onClick={() => setMenuOpen(false)} />
+                    <MenuLink to="/app/linked-devices" icon={Laptop} label="Linked Devices & QR" onClick={() => setMenuOpen(false)} />
+                    <MenuLink to="/app/help" icon={LifeBuoy} label="Help & Support" onClick={() => setMenuOpen(false)} />
                     <MenuLink to="/app/settings" icon={Settings} label="Settings" onClick={() => setMenuOpen(false)} />
-                    {isAdmin && (
-                      <MenuLink to="/admin/dashboard" icon={ShieldAlert} label="Admin Console" onClick={() => setMenuOpen(false)} />
-                    )}
                     <button
                       type="button"
                       role="menuitem"

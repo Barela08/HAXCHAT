@@ -13,6 +13,7 @@ import { AdminLoginPage } from './pages/admin/AdminLoginPage';
 import { AdminPwaPage } from './pages/admin/AdminPwaPage';
 import { AdminReportsPage } from './pages/admin/AdminReportsPage';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage';
+import { AdminSupportPage } from './pages/admin/AdminSupportPage';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage';
 import { AdminVerificationPage } from './pages/admin/AdminVerificationPage';
 import { ForgotPasswordPage, LoginPage, RegisterPage, VerifyEmailPage } from './pages/AuthPages';
@@ -21,9 +22,12 @@ import { CallsPage } from './pages/CallsPage';
 import { ChatsPage } from './pages/ChatsPage';
 import { CommunitiesPage } from './pages/CommunitiesPage';
 import { ContactsPage } from './pages/ContactsPage';
+import { HelpSupportPage } from './pages/HelpSupportPage';
 import { InstallCenterPage } from './pages/InstallCenterPage';
 import { LandingPage } from './pages/LandingPage';
 import { AboutPage, PrivacyPage, TermsPage } from './pages/LegalPages';
+import { LinkDeviceWebPage } from './pages/LinkDeviceWebPage';
+import { LinkedDevicesPage } from './pages/LinkedDevicesPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -48,35 +52,41 @@ export default function App() {
                 <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                 <Route path="/verify-email" element={<VerifyEmailPage />} />
                 <Route path="/verify-otp" element={<VerifyOtpPage />} />
-                <Route path="/install" element={<InstallCenterPage />} />
+                <Route path="/link-device" element={<LinkDeviceWebPage />} />
+                <Route path="/help" element={<HelpSupportPage publicMode />} />
                 <Route path="/about" element={<AboutPage />} />
                 <Route path="/privacy" element={<PrivacyPage />} />
                 <Route path="/terms" element={<TermsPage />} />
                 <Route path="/u/:username" element={<PublicProfilePage />} />
 
+                {/* Unlisted direct App Download / PWA link */}
+                <Route path="/app" element={<InstallCenterPage />} />
+                <Route path="/install" element={<Navigate to="/app" replace />} />
+                <Route path="/app/install" element={<Navigate to="/app" replace />} />
+
                 {/* Protected authenticated user application (exact 5 primary tabs) */}
-                <Route path="/app" element={<AppShell />}>
-                  <Route index element={<Navigate to="/app/chats" replace />} />
-                  <Route path="onboarding" element={<OnboardingPage />} />
-                  <Route path="chats" element={<ChatsPage />} />
-                  <Route path="chats/:conversationId" element={<ChatsPage />} />
-                  <Route path="updates" element={<UpdatesPage />} />
-                  <Route path="updates/create" element={<UpdatesPage />} />
-                  <Route path="updates/:storyId" element={<UpdatesPage />} />
-                  <Route path="calls" element={<CallsPage />} />
-                  <Route path="calls/:callId" element={<CallsPage />} />
-                  <Route path="communities" element={<CommunitiesPage />} />
-                  <Route path="communities/:communityId" element={<CommunitiesPage />} />
-                  <Route path="communities/:communityId/channels/:channelId" element={<CommunitiesPage />} />
-                  <Route path="profile" element={<ProfilePage />} />
-                  <Route path="profile/:username" element={<ProfilePage />} />
-                  <Route path="search" element={<SearchPage />} />
-                  <Route path="notifications" element={<NotificationsPage />} />
-                  <Route path="contacts" element={<ContactsPage />} />
-                  <Route path="blocked" element={<BlockedUsersPage />} />
-                  <Route path="install" element={<InstallCenterPage />} />
-                  <Route path="settings" element={<SettingsPage />} />
-                  <Route path="settings/:section" element={<SettingsPage />} />
+                <Route element={<AppShell />}>
+                  <Route path="/app/onboarding" element={<OnboardingPage />} />
+                  <Route path="/app/chats" element={<ChatsPage />} />
+                  <Route path="/app/chats/:conversationId" element={<ChatsPage />} />
+                  <Route path="/app/updates" element={<UpdatesPage />} />
+                  <Route path="/app/updates/create" element={<UpdatesPage />} />
+                  <Route path="/app/updates/:storyId" element={<UpdatesPage />} />
+                  <Route path="/app/calls" element={<CallsPage />} />
+                  <Route path="/app/calls/:callId" element={<CallsPage />} />
+                  <Route path="/app/communities" element={<CommunitiesPage />} />
+                  <Route path="/app/communities/:communityId" element={<CommunitiesPage />} />
+                  <Route path="/app/communities/:communityId/channels/:channelId" element={<CommunitiesPage />} />
+                  <Route path="/app/profile" element={<ProfilePage />} />
+                  <Route path="/app/profile/:username" element={<ProfilePage />} />
+                  <Route path="/app/search" element={<SearchPage />} />
+                  <Route path="/app/notifications" element={<NotificationsPage />} />
+                  <Route path="/app/contacts" element={<ContactsPage />} />
+                  <Route path="/app/blocked" element={<BlockedUsersPage />} />
+                  <Route path="/app/linked-devices" element={<LinkedDevicesPage />} />
+                  <Route path="/app/help" element={<HelpSupportPage />} />
+                  <Route path="/app/settings" element={<SettingsPage />} />
+                  <Route path="/app/settings/:section" element={<SettingsPage />} />
                 </Route>
 
                 {/* Separate Protected Admin Panel */}
@@ -85,6 +95,7 @@ export default function App() {
                   <Route index element={<Navigate to="/admin/dashboard" replace />} />
                   <Route path="dashboard" element={<AdminDashboardPage />} />
                   <Route path="users" element={<AdminUsersPage />} />
+                  <Route path="support" element={<AdminSupportPage />} />
                   <Route path="reports" element={<AdminReportsPage />} />
                   <Route path="communities" element={<AdminCommunitiesPage />} />
                   <Route path="verification" element={<AdminVerificationPage />} />

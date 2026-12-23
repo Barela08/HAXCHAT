@@ -135,24 +135,34 @@ export function PublicLayout({ children }: { children: ReactNode }) {
               <div>
                 <h3 className="text-sm font-semibold text-[var(--text)]">Platform</h3>
                 <ul className="mt-3 space-y-2 text-sm text-[var(--text-muted)]">
-                  <li><Link to="/install" className="hover:text-[var(--text)]">Install App (PWA)</Link></li>
+                  <li><Link to="/help" className="hover:text-[var(--text)]">Help &amp; Support</Link></li>
+                  <li><Link to="/link-device" className="hover:text-[var(--text)]">Link Device (Web)</Link></li>
                   <li><Link to="/about" className="hover:text-[var(--text)]">About HAXCHAT</Link></li>
                   <li><Link to="/privacy" className="hover:text-[var(--text)]">Privacy Policy</Link></li>
                   <li><Link to="/terms" className="hover:text-[var(--text)]">Terms of Service</Link></li>
-                  <li><Link to="/admin/login" className="hover:text-[var(--text)]">Admin Console</Link></li>
                 </ul>
               </div>
               <div>
                 <h3 className="text-sm font-semibold text-[var(--text)]">Contact</h3>
                 <ul className="mt-3 space-y-2 text-sm text-[var(--text-muted)]">
                   <li>
-                    <a href="https://haxchat.nileshbarela.site" className="hover:text-[var(--text)]">
-                      haxchat.nileshbarela.site
+                    <a href="mailto:hackifypro@gmail.com" className="hover:text-[var(--text)]">
+                      hackifypro@gmail.com
                     </a>
                   </li>
                   <li>
-                    <a href="mailto:support@nileshbarela.site" className="hover:text-[var(--text)]">
-                      support@nileshbarela.site
+                    <a href="mailto:barelanilesh483@gmail.com" className="hover:text-[var(--text)]">
+                      barelanilesh483@gmail.com
+                    </a>
+                  </li>
+                  <li>
+                    <a href="tel:+917414935405" className="font-mono-tabular hover:text-[var(--text)]">
+                      +91 7414935405
+                    </a>
+                  </li>
+                  <li>
+                    <a href="https://haxchat.nileshbarela.site" className="hover:text-[var(--text)]">
+                      haxchat.nileshbarela.site
                     </a>
                   </li>
                 </ul>

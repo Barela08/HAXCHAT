@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowRight, Check, Monitor, Moon, Sparkles, Sun } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Avatar } from '../components/Avatar';
+import { AvatarUpload } from '../components/AvatarUpload';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
@@ -167,20 +167,16 @@ export function OnboardingPage() {
 
           {step === 3 && (
             <div className="space-y-4">
-              <h2 className="font-display text-xl font-bold">Profile picture (optional)</h2>
+              <h2 className="font-display text-xl font-bold">Profile photo (optional)</h2>
               <p className="text-sm text-[var(--text-muted)]">
-                Paste an HTTPS image link, or leave empty to use your clean initials avatar.
+                Upload a picture from your device, or skip to use your clean initials avatar.
               </p>
-              <div className="flex items-center gap-4">
-                <Avatar name={displayName || 'User'} photoURL={photoURL} size="lg" />
-                <input
-                  type="url"
-                  value={photoURL}
-                  onChange={(e) => setPhotoURL(e.target.value)}
-                  placeholder="https://example.com/avatar.jpg"
-                  className="min-h-[46px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm focus:border-[var(--accent)] focus:outline-none"
-                />
-              </div>
+              <AvatarUpload
+                name={displayName || 'User'}
+                value={photoURL}
+                onChange={setPhotoURL}
+                size="lg"
+              />
             </div>
           )}
 

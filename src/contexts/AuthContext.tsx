@@ -40,6 +40,7 @@ import {
 import { normalizeUsername, validateDisplayName, validateUsername } from '../lib/validation';
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'barelanilesh483@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAILS = ['barelanilesh483@gmail.com', 'hackifypro@gmail.com'];
 
 interface RegisterParams {
   displayName: string;
@@ -109,7 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       const emailLower = (firebaseUser.email || '').toLowerCase();
-      if (emailLower === ADMIN_BOOTSTRAP_EMAIL) {
+      if (ADMIN_BOOTSTRAP_EMAILS.includes(emailLower)) {
         setIsAdmin(true);
         return;
       }
@@ -467,9 +468,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         unameUpdate.bio = bioTrimmed;
       }
       if (data.photoURL !== undefined) {
-        const pTrimmed = data.photoURL.trim().slice(0, 512);
-        userUpdate.photoURL = pTrimmed;
-        unameUpdate.photoURL = pTrimmed;
+        const trimmed = data.photoURL.trim();
+        const isAllowedPhoto =
+          trimmed === '' ||
+          /^https?:\/\//i.test(trimmed) ||
+          /^data:image\/(jpeg|png|webp|gif);base64,/i.test(trimmed);
+        if (!isAllowedPhoto || trimmed.length > 120000) {
+          throw new Error('Please upload a smaller valid image photo.');
+        }
+        userUpdate.photoURL = trimmed;
+        unameUpdate.photoURL = trimmed;
       }
       if (data.privacySettings !== undefined) {
         userUpdate.privacySettings = data.privacySettings;

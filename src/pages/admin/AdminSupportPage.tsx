@@ -1,0 +1,509 @@
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  LifeBuoy,
+  MessageSquare,
+  RotateCcw,
+  Search,
+  Send,
+} from 'lucide-react';
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+  writeBatch,
+  type Timestamp,
+} from 'firebase/firestore';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Avatar } from '../../components/Avatar';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import type { SupportMessage, SupportThread } from '../../lib/types';
+
+function formatShortTime(ts: Timestamp | null | undefined): string {
+  if (!ts) return '';
+  try {
+    return ts.toDate().toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+export function AdminSupportPage() {
+  const { user, logAdminAudit } = useAuth();
+  const { showToast } = useToast();
+
+  const [threads, setThreads] = useState<SupportThread[]>([]);
+  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [filter, setFilter] = useState<'all' | 'open' | 'resolved'>('all');
+  const [search, setSearch] = useState('');
+
+  const [selectedUid, setSelectedUid] = useState<string | null>(null);
+  const [messages, setMessages] = useState<SupportMessage[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+
+  const [reply, setReply] = useState('');
+  const [sending, setSending] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const q = query(collection(db, 'supportChats'), orderBy('updatedAt', 'desc'), limit(100));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as SupportThread);
+        setThreads(list);
+        setLoadingThreads(false);
+      },
+      (err) => {
+        setLoadingThreads(false);
+        showToast('Could not load support conversations.', 'error');
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'supportChats');
+        } catch {
+          // Handled via toast
+        }
+      },
+    );
+    return unsub;
+  }, [showToast]);
+
+  const selectedThread = useMemo(
+    () => threads.find((t) => t.ownerUid === selectedUid) ?? null,
+    [threads, selectedUid],
+  );
+
+  useEffect(() => {
+    if (!selectedUid) {
+      setMessages([]);
+      return;
+    }
+
+    setLoadingMessages(true);
+    const msgsQuery = query(
+      collection(db, 'supportChats', selectedUid, 'messages'),
+      orderBy('createdAt', 'asc'),
+      limit(150),
+    );
+    const unsub = onSnapshot(
+      msgsQuery,
+      (snap) => {
+        setMessages(snap.docs.map((d) => d.data() as SupportMessage));
+        setLoadingMessages(false);
+      },
+      (err) => {
+        setLoadingMessages(false);
+        showToast('Could not load messages for this support chat.', 'error');
+        try {
+          handleFirestoreError(err, OperationType.LIST, `supportChats/${selectedUid}/messages`);
+        } catch {
+          // Handled via toast
+        }
+      },
+    );
+
+    return unsub;
+  }, [selectedUid, showToast]);
+
+  // Clear admin unread count whenever opening a thread with unread messages
+  useEffect(() => {
+    if (!selectedThread || selectedThread.adminUnreadCount <= 0) return;
+    void updateDoc(doc(db, 'supportChats', selectedThread.ownerUid), {
+      adminUnreadCount: 0,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {
+      // Ignore transient write errors
+    });
+  }, [selectedThread?.ownerUid, selectedThread?.adminUnreadCount]);
+
+  useEffect(() => {
+    if (messages.length > 0) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages.length, selectedUid]);
+
+  const filteredThreads = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return threads.filter((t) => {
+      if (filter !== 'all' && t.status !== filter) return false;
+      if (!q) return true;
+      return (
+        t.displayName.toLowerCase().includes(q) ||
+        t.username.toLowerCase().includes(q) ||
+        (t.lastMessageText || '').toLowerCase().includes(q)
+      );
+    });
+  }, [threads, filter, search]);
+
+  const totalUnread = useMemo(
+    () => threads.reduce((acc, t) => acc + (t.adminUnreadCount || 0), 0),
+    [threads],
+  );
+
+  const openCount = useMemo(
+    () => threads.filter((t) => t.status === 'open').length,
+    [threads],
+  );
+
+  const handleSendReply = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || !selectedThread) return;
+
+    const clean = reply.trim();
+    if (!clean) return;
+    if (clean.length > 2000) {
+      showToast('Reply must be 2,000 characters or fewer.', 'error');
+      return;
+    }
+
+    setSending(true);
+    const msgId = `smsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const threadRef = doc(db, 'supportChats', selectedThread.ownerUid);
+    const msgRef = doc(db, 'supportChats', selectedThread.ownerUid, 'messages', msgId);
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(msgRef, {
+        messageId: msgId,
+        senderUid: user.uid,
+        senderRole: 'admin',
+        senderName: 'HackifyPro Support',
+        text: clean,
+        createdAt: serverTimestamp(),
+      });
+      batch.update(threadRef, {
+        lastMessageText: clean.slice(0, 200),
+        lastSenderRole: 'admin',
+        status: selectedThread.status,
+        adminUnreadCount: 0,
+        userUnreadCount: Math.min(9999, (selectedThread.userUnreadCount || 0) + 1),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      setReply('');
+      void logAdminAudit(
+        'support_reply',
+        'user',
+        selectedThread.ownerUid,
+        `Replied to support chat for @${selectedThread.username}.`,
+      ).catch(() => {});
+    } catch (err) {
+      showToast('Could not send reply. Please retry.', 'error');
+      try {
+        handleFirestoreError(err, OperationType.WRITE, `supportChats/${selectedThread.ownerUid}`);
+      } catch {
+        // Handled via toast
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleToggleStatus = async () => {
+    if (!selectedThread) return;
+    const nextStatus = selectedThread.status === 'open' ? 'resolved' : 'open';
+    setUpdatingStatus(true);
+    try {
+      await updateDoc(doc(db, 'supportChats', selectedThread.ownerUid), {
+        status: nextStatus,
+        adminUnreadCount: 0,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        nextStatus === 'resolved' ? 'Conversation marked as resolved.' : 'Conversation reopened.',
+        'success',
+      );
+      void logAdminAudit(
+        'support_status',
+        'user',
+        selectedThread.ownerUid,
+        `Marked support chat for @${selectedThread.username} as ${nextStatus}.`,
+      ).catch(() => {});
+    } catch (err) {
+      showToast('Failed to update conversation status.', 'error');
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `supportChats/${selectedThread.ownerUid}`);
+      } catch {
+        // Handled via toast
+      }
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--text)]">
+            Support Chats
+          </h1>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">
+            Respond live to user Help &amp; Support messages as HackifyPro Support.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 text-xs font-semibold">
+          <span className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--text)]">
+            <Clock className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            {openCount} Open
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-3 py-2 text-[var(--accent)]">
+            <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+            {totalUnread} Unread
+          </span>
+        </div>
+      </div>
+
+      <div className="grid h-[calc(100vh-220px)] min-h-[520px] grid-cols-1 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] lg:grid-cols-12">
+        {/* Left Thread List */}
+        <section
+          aria-label="Support conversations"
+          className={`flex min-h-0 flex-col border-r border-[var(--border-subtle)] lg:col-span-4 ${
+            selectedUid ? 'hidden lg:flex' : 'flex'
+          }`}
+        >
+          <div className="space-y-2.5 border-b border-[var(--border-subtle)] p-3">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search user or message…"
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] pl-9 pr-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--bg)] p-1">
+              {(['all', 'open', 'resolved'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilter(tab)}
+                  className={`min-h-[34px] rounded-lg text-xs font-semibold capitalize transition ${
+                    filter === tab
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {loadingThreads ? (
+              <div className="p-6 text-center text-sm text-[var(--text-muted)]">
+                Loading support threads…
+              </div>
+            ) : filteredThreads.length === 0 ? (
+              <div className="flex flex-col items-center justify-center p-8 text-center">
+                <LifeBuoy className="h-8 w-8 text-[var(--text-muted)]" aria-hidden="true" />
+                <p className="mt-2 text-sm font-medium text-[var(--text)]">No support chats yet</p>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  Messages sent from Help &amp; Support appear here automatically.
+                </p>
+              </div>
+            ) : (
+              filteredThreads.map((t) => {
+                const active = t.ownerUid === selectedUid;
+                return (
+                  <button
+                    key={t.ownerUid}
+                    type="button"
+                    onClick={() => setSelectedUid(t.ownerUid)}
+                    className={`flex w-full items-start gap-3 border-b border-[var(--border-subtle)] px-3.5 py-3 text-left transition ${
+                      active
+                        ? 'bg-[var(--accent)]/12'
+                        : 'hover:bg-[var(--surface-2)]'
+                    }`}
+                  >
+                    <Avatar name={t.displayName} photoURL={t.photoURL} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-sm font-semibold text-[var(--text)]">
+                          {t.displayName}
+                        </p>
+                        <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
+                          {formatShortTime(t.updatedAt)}
+                        </span>
+                      </div>
+                      <p className="truncate text-xs text-[var(--text-muted)]">@{t.username}</p>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <p className="truncate text-xs text-[var(--text-muted)]">
+                          {t.lastSenderRole === 'admin' ? 'You: ' : ''}
+                          {t.lastMessageText || 'No messages yet'}
+                        </p>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {t.status === 'resolved' && (
+                            <CheckCircle2
+                              className="h-3.5 w-3.5 text-[var(--text-muted)]"
+                              aria-label="Resolved"
+                            />
+                          )}
+                          {t.adminUnreadCount > 0 && (
+                            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-md bg-[var(--accent)] px-1.5 text-[10px] font-bold text-[var(--accent-fg)]">
+                              {t.adminUnreadCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Right Conversation View */}
+        <section
+          aria-label="Active support thread"
+          className={`flex min-h-0 flex-col lg:col-span-8 ${
+            selectedUid ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
+          {!selectedThread ? (
+            <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+              <MessageSquare className="h-10 w-10 text-[var(--text-muted)]" aria-hidden="true" />
+              <p className="mt-3 font-display text-base font-bold text-[var(--text)]">
+                Select a conversation
+              </p>
+              <p className="mt-1 max-w-xs text-sm text-[var(--text-muted)]">
+                Choose a user thread from the left to read their question and reply live.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUid(null)}
+                    aria-label="Back to conversations"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text)] lg:hidden"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                  <Avatar name={selectedThread.displayName} photoURL={selectedThread.photoURL} size="sm" />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-[var(--text)]">
+                      {selectedThread.displayName}
+                    </p>
+                    <p className="truncate text-xs text-[var(--text-muted)]">
+                      @{selectedThread.username}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleStatus}
+                  disabled={updatingStatus}
+                  className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] transition hover:bg-[var(--surface-2)] disabled:opacity-50"
+                >
+                  {selectedThread.status === 'open' ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      Mark Resolved
+                    </>
+                  ) : (
+                    <>
+                      <RotateCcw className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      Reopen
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+                {loadingMessages ? (
+                  <div className="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
+                    Loading messages…
+                  </div>
+                ) : messages.length === 0 ? (
+                  <div className="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
+                    No messages in this conversation yet.
+                  </div>
+                ) : (
+                  messages.map((msg) => {
+                    const isAdminMsg = msg.senderRole === 'admin';
+                    return (
+                      <div
+                        key={msg.messageId}
+                        className={`flex flex-col ${isAdminMsg ? 'items-end' : 'items-start'}`}
+                      >
+                        <span className="mb-1 px-1 text-[11px] font-medium text-[var(--text-muted)]">
+                          {isAdminMsg ? msg.senderName || 'HackifyPro Support' : selectedThread.displayName}
+                        </span>
+                        <div
+                          className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                            isAdminMsg
+                              ? 'rounded-tr-sm bg-[var(--accent)] text-[var(--accent-fg)]'
+                              : 'rounded-tl-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
+                          }`}
+                        >
+                          {msg.text}
+                        </div>
+                        <span className="mt-1 px-1 text-[10px] text-[var(--text-muted)]">
+                          {formatShortTime(msg.createdAt)}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={bottomRef} />
+              </div>
+
+              <form
+                onSubmit={handleSendReply}
+                className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg)] p-3"
+              >
+                <label htmlFor="admin-support-reply" className="sr-only">
+                  Reply as HackifyPro Support
+                </label>
+                <input
+                  id="admin-support-reply"
+                  type="text"
+                  value={reply}
+                  onChange={(e) => setReply(e.target.value)}
+                  placeholder="Reply as HackifyPro Support…"
+                  maxLength={2000}
+                  disabled={sending}
+                  className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={sending || !reply.trim()}
+                  aria-label="Send reply"
+                  className="inline-flex h-[44px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Send</span>
+                </button>
+              </form>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

@@ -27,6 +27,7 @@ import { Avatar } from '../components/Avatar';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { compressImageToDataUrl } from '../lib/media';
+import { checkClientRateLimit } from '../lib/rateLimit';
 import type { Story, StoryReply, StoryView } from '../lib/types';
 import { formatRelativeTime, generateSafeId, STORY_TEXT_MAX } from '../lib/validation';
 
@@ -184,6 +185,10 @@ export function UpdatesPage() {
     e.preventDefault();
     if (!uid || !profile) return;
     setCreateError(null);
+    const rl = checkClientRateLimit('story_create', uid);
+    if (!rl.allowed) {
+      return setCreateError(rl.message || 'Too many updates posted recently. Please wait.');
+    }
     if (storyType === 'text' && !text.trim()) {
       return setCreateError('Enter text for your update.');
     }

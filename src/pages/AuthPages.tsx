@@ -13,6 +13,7 @@ import { AuthErrorAlert } from '../components/AuthErrorAlert';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
+import { checkClientRateLimit } from '../lib/rateLimit';
 import {
   getPasswordStrength,
   normalizeUsername,
@@ -80,6 +81,8 @@ export function LoginPage() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    const rl = checkClientRateLimit('auth_submit', 'login');
+    if (!rl.allowed) return setError(rl.message || 'Too many login attempts.');
     const eErr = validateEmail(email);
     if (eErr) return setError(eErr);
     if (!password) return setError('Please enter your password.');
@@ -250,6 +253,8 @@ export function RegisterPage() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    const rl = checkClientRateLimit('auth_submit', 'register');
+    if (!rl.allowed) return setError(rl.message || 'Too many registration attempts.');
 
     const nErr = validateDisplayName(displayName);
     if (nErr) return setError(nErr);
@@ -491,6 +496,8 @@ export function ForgotPasswordPage() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    const rl = checkClientRateLimit('auth_submit', 'reset');
+    if (!rl.allowed) return setError(rl.message || 'Too many reset requests.');
     const eErr = validateEmail(email);
     if (eErr) return setError(eErr);
 

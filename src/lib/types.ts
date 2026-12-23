@@ -84,10 +84,15 @@ export interface BlockEntry {
   createdAt: Timestamp | null;
 }
 
+export type ConversationRequestStatus = 'pending' | 'accepted' | 'declined';
+
 export interface Conversation {
   conversationId: string;
   participants: [string, string];
   createdBy: string;
+  requestStatus?: ConversationRequestStatus;
+  requestInitiatorUid?: string;
+  initiatorMessageCount?: number;
   lastMessageText?: string;
   lastMessageSenderId?: string;
   lastMessageType?: MessageType;
@@ -260,6 +265,41 @@ export interface NotificationRecord {
   createdAt: Timestamp | null;
 }
 
+export interface LinkedDevice {
+  deviceId: string;
+  ownerUid: string;
+  deviceName: string;
+  browser: string;
+  platform: string;
+  status: 'active' | 'revoked';
+  pairedVia: 'qr' | 'code' | 'web';
+  lastActiveAt: Timestamp | null;
+  createdAt: Timestamp | null;
+}
+
+export interface SupportThread {
+  ownerUid: string;
+  username: string;
+  displayName: string;
+  photoURL?: string;
+  status: 'open' | 'resolved';
+  lastMessageText?: string;
+  lastSenderRole?: 'user' | 'admin';
+  adminUnreadCount: number;
+  userUnreadCount: number;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface SupportMessage {
+  messageId: string;
+  senderUid: string;
+  senderRole: 'user' | 'admin';
+  senderName: string;
+  text: string;
+  createdAt: Timestamp | null;
+}
+
 export interface AdminAuditLog {
   logId: string;
   actorUid: string;
@@ -302,7 +342,7 @@ export const DEFAULT_PWA_CONFIG: PwaConfig = {
   description:
     'Install HAXCHAT by HackifyPro directly from your browser for a fast, full-screen messaging experience across Android, iPhone, iPad, Windows, macOS, and Linux.',
   releaseNotes:
-    '• Added dedicated Admin Panel with audit logs and live user/community moderation.\n• Added Email OTP verification workflow via Gmail SMTP backend.\n• Added PWA Installation Center with platform-specific guides.\n• Improved responsive layouts across mobile, tablet, and desktop screens.',
+    '• Added Help & Support live chat directly inside your account.\n• Added Linked Devices web pairing with QR code and 8-character code.\n• Added Email OTP verification workflow.\n• Improved responsive layouts across mobile, tablet, and desktop screens.',
   maintenanceBanner: '',
   androidInstructions:
     '1. Open haxchat.nileshbarela.site in Chrome or Edge on Android.\n2. Tap the Install App button above, or open the browser menu (⋮).\n3. Choose "Install app" or "Add to Home screen" and confirm.',
@@ -315,12 +355,16 @@ export const DEFAULT_PWA_CONFIG: PwaConfig = {
   installEnabled: true,
 };
 
+export const SUPPORT_PHONE = '+91 7414935405';
+export const SUPPORT_PHONE_TEL = '+917414935405';
+export const SUPPORT_EMAILS = ['hackifypro@gmail.com', 'barelanilesh483@gmail.com'] as const;
+
 export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
   maintenanceMode: false,
   maintenanceMessage: '',
   registrationsOpen: true,
   requireEmailVerification: true,
-  supportEmail: 'support@nileshbarela.site',
+  supportEmail: 'hackifypro@gmail.com',
 };
 
 export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {

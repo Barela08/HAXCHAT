@@ -19,11 +19,13 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Avatar } from '../components/Avatar';
-import { PWAInstallButton } from '../components/PWAInstallButton';
+import { AvatarUpload } from '../components/AvatarUpload';
+import { MessageStatusLegend } from '../components/MessageStatusIcon';
+import { QrScannerModal } from '../components/QrScannerModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { db } from '../lib/firebase';
+import { checkClientRateLimit, parseHaxchatQrPayload } from '../lib/rateLimit';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   DEFAULT_PRIVACY_SETTINGS,
@@ -102,6 +104,7 @@ export function SettingsPage() {
   // QR
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [scanResult, setScanResult] = useState<string | null>(null);
+  const [cameraScanOpen, setCameraScanOpen] = useState(false);
   const qrFileRef = useRef<HTMLInputElement>(null);
 
   // Delete account modal
@@ -257,16 +260,35 @@ export function SettingsPage() {
         setScanResult('No valid QR code found in that image.');
         return;
       }
-      const match = code.data.match(/\/u\/([a-zA-Z0-9_]+)/);
-      if (match) {
-        navigate(`/u/${match[1]}`);
+      const parsed = parseHaxchatQrPayload(code.data);
+      if (parsed?.kind === 'profile') {
+        navigate(`/u/${parsed.username}`);
+      } else if (parsed?.kind === 'link_device') {
+        navigate('/app/linked-devices');
       } else {
-        setScanResult('That QR code does not link to a HAXCHAT public profile.');
+        setScanResult('That QR code does not link to a HAXCHAT profile or device.');
       }
     } catch {
       setScanResult('Could not read the QR image.');
     } finally {
       URL.revokeObjectURL(url);
+    }
+  };
+
+  const handleCameraQrDetect = (raw: string) => {
+    setCameraScanOpen(false);
+    const rl = checkClientRateLimit('qr_scan', uid || 'settings');
+    if (!rl.allowed) {
+      setScanResult(rl.message || 'Scanning too fast. Wait a moment.');
+      return;
+    }
+    const parsed = parseHaxchatQrPayload(raw);
+    if (parsed?.kind === 'profile') {
+      navigate(`/u/${parsed.username}`);
+    } else if (parsed?.kind === 'link_device') {
+      navigate('/app/linked-devices');
+    } else {
+      setScanResult('That QR code is not a valid HAXCHAT profile or device link.');
     }
   };
 
@@ -298,7 +320,6 @@ export function SettingsPage() {
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg)]">
       <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
         <h1 className="font-display text-xl font-bold tracking-tight">Settings</h1>
-        <PWAInstallButton variant="compact" />
       </header>
 
       <div className="mx-auto grid w-full max-w-5xl flex-1 gap-6 p-4 sm:p-6 md:grid-cols-12">
@@ -342,8 +363,7 @@ export function SettingsPage() {
           {section === 'account' && (
             <div className="space-y-6">
               <form onSubmit={handleSaveProfile} className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-                <div className="flex items-center gap-4">
-                  <Avatar name={profile?.displayName || 'User'} photoURL={photoURL || profile?.photoURL} size="lg" />
+                <div className="flex items-center justify-between gap-4">
                   <div>
                     <h2 className="font-display text-lg font-bold">{profile?.displayName}</h2>
                     <p className="text-xs text-[var(--text-muted)]">
@@ -352,16 +372,21 @@ export function SettingsPage() {
                   </div>
                 </div>
                 <div>
+                  <span className="mb-2 block text-xs font-medium text-[var(--text-muted)]">Profile Photo</span>
+                  <AvatarUpload
+                    name={displayName || profile?.displayName || 'User'}
+                    value={photoURL}
+                    onChange={setPhotoURL}
+                    size="lg"
+                  />
+                </div>
+                <div>
                   <label htmlFor="set-name" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Display Name</label>
                   <input id="set-name" type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={60} className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm" />
                 </div>
                 <div>
                   <label htmlFor="set-bio" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Bio</label>
                   <textarea id="set-bio" value={bio} onChange={(e) => setBio(e.target.value)} maxLength={240} rows={3} className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm" />
-                </div>
-                <div>
-                  <label htmlFor="set-photo" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Profile Photo URL (optional https link)</label>
-                  <input id="set-photo" type="url" value={photoURL} onChange={(e) => setPhotoURL(e.target.value)} placeholder="https://…" className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm" />
                 </div>
                 <button type="submit" className="min-h-[44px] rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]">Save Profile</button>
               </form>
@@ -474,9 +499,9 @@ export function SettingsPage() {
               <h2 className="font-display text-lg font-bold">Security & Session</h2>
               <div className="space-y-3 text-sm text-[var(--text-muted)]">
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
-                  <p className="font-semibold text-[var(--text)]">End-to-End Encryption: Pending</p>
+                  <p className="font-semibold text-[var(--text)]">Message Privacy</p>
                   <p className="mt-1 text-xs leading-relaxed">
-                    Audited Signal-protocol key exchange is not currently active in this release. Private messages are transmitted over HTTPS and isolated by Firestore Security Rules so only conversation participants can read or write them.
+                    Private messages are transmitted over HTTPS and restricted strictly to conversation participants.
                   </p>
                 </div>
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
@@ -502,31 +527,41 @@ export function SettingsPage() {
           )}
 
           {section === 'appearance' && (
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-              <h2 className="font-display text-lg font-bold">Theme</h2>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">Your selection is saved on this device.</p>
-              <div className="mt-4 grid gap-3 sm:grid-cols-3">
-                {(
-                  [
-                    ['dark', 'Dark', Moon],
-                    ['light', 'Light', Sun],
-                    ['system', 'System', Monitor],
-                  ] as const
-                ).map(([val, label, Icon]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setPreference(val as ThemePreference)}
-                    className={`flex min-h-[72px] flex-col items-center justify-center gap-2 rounded-xl border text-sm font-semibold transition ${
-                      preference === val
-                        ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
-                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]'
-                    }`}
-                  >
-                    <Icon className="h-5 w-5" />
-                    {label}
-                  </button>
-                ))}
+            <div className="space-y-6">
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <h2 className="font-display text-lg font-bold">Theme</h2>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">Your selection is saved on this device.</p>
+                <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                  {(
+                    [
+                      ['dark', 'Dark', Moon],
+                      ['light', 'Light', Sun],
+                      ['system', 'System', Monitor],
+                    ] as const
+                  ).map(([val, label, Icon]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setPreference(val as ThemePreference)}
+                      className={`flex min-h-[72px] flex-col items-center justify-center gap-2 rounded-xl border text-sm font-semibold transition ${
+                        preference === val
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                          : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      <Icon className="h-5 w-5" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <h2 className="font-display text-lg font-bold">Message Status Indicators</h2>
+                <p className="mt-1 mb-4 text-xs text-[var(--text-muted)]">
+                  Signature HAXCHAT delivery signals designed by HackifyPro.
+                </p>
+                <MessageStatusLegend />
               </div>
             </div>
           )}
@@ -574,7 +609,7 @@ export function SettingsPage() {
             <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
               <h2 className="font-display text-lg font-bold">Local Storage &amp; Cache</h2>
               <p className="text-sm leading-relaxed text-[var(--text-muted)]">
-                Private messages and profiles are stored in Cloud Firestore (project <code className="font-mono-tabular text-[var(--text)]">haxchat-855fb</code>). Your browser only caches static app shell assets and recent search terms locally.
+                Your chats and profile are stored securely in the cloud. Your browser only caches interface assets and recent search terms locally.
               </p>
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4 text-sm">
                 <p className="font-medium text-[var(--text)]">
@@ -637,18 +672,43 @@ export function SettingsPage() {
                 <ScanLine className="h-10 w-10 text-[var(--accent-2)]" aria-hidden="true" />
                 <h2 className="mt-3 font-display text-lg font-bold">Scan a QR Code</h2>
                 <p className="mt-1 text-xs text-[var(--text-muted)]">
-                  Upload a HAXCHAT QR screenshot or photo to open that user&apos;s public profile.
+                  Scan a friend&apos;s profile QR with your camera or upload a screenshot. For linking a web browser, open Linked Devices.
                 </p>
-                <input ref={qrFileRef} type="file" accept="image/*" className="hidden" onChange={(e) => void handleQrImageScan(e.target.files?.[0])} />
-                <button
-                  type="button"
-                  onClick={() => qrFileRef.current?.click()}
-                  className="mt-5 min-h-[44px] rounded-xl bg-[var(--surface-2)] border border-[var(--border)] px-5 text-sm font-semibold hover:border-[var(--accent)]"
-                >
-                  Choose QR Image
-                </button>
+                <div className="mt-5 flex w-full max-w-xs flex-col gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScanResult(null);
+                      setCameraScanOpen(true);
+                    }}
+                    className="min-h-[44px] rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+                  >
+                    Scan with Camera
+                  </button>
+                  <input ref={qrFileRef} type="file" accept="image/*" className="hidden" onChange={(e) => void handleQrImageScan(e.target.files?.[0])} />
+                  <button
+                    type="button"
+                    onClick={() => qrFileRef.current?.click()}
+                    className="min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-5 text-sm font-semibold hover:border-[var(--accent)]"
+                  >
+                    Choose QR Image
+                  </button>
+                  <Link
+                    to="/app/linked-devices"
+                    className="inline-flex min-h-[40px] items-center justify-center rounded-xl text-xs font-semibold text-[var(--accent)] hover:underline"
+                  >
+                    Open Linked Devices &amp; Pairing →
+                  </Link>
+                </div>
                 {scanResult && <p className="mt-3 text-xs text-[var(--danger)]">{scanResult}</p>}
               </div>
+              <QrScannerModal
+                open={cameraScanOpen}
+                title="Scan HAXCHAT QR Code"
+                subtitle="Point your camera at a HAXCHAT profile QR or device pairing QR."
+                onClose={() => setCameraScanOpen(false)}
+                onDetect={handleCameraQrDetect}
+              />
             </div>
           )}
 
@@ -658,9 +718,10 @@ export function SettingsPage() {
               <p>HAXCHAT Web App · Version 1.0.0</p>
               <p>Developed by <strong className="text-[var(--text)]">HackifyPro</strong></p>
               <p>Official domain: https://haxchat.nileshbarela.site</p>
-              <p>Support: <a href="mailto:support@nileshbarela.site" className="text-[var(--accent)] hover:underline">support@nileshbarela.site</a></p>
+              <p>Email: <a href="mailto:hackifypro@gmail.com" className="text-[var(--accent)] hover:underline">hackifypro@gmail.com</a> · <a href="mailto:barelanilesh483@gmail.com" className="text-[var(--accent)] hover:underline">barelanilesh483@gmail.com</a></p>
+              <p>Help Phone: <a href="tel:+917414935405" className="font-mono-tabular text-[var(--accent)] hover:underline">+91 7414935405</a></p>
               <div className="flex flex-wrap gap-4 border-t border-[var(--border-subtle)] pt-4">
-                <Link to="/app/install" className="font-semibold text-[var(--accent)] hover:underline">Installation Center (PWA)</Link>
+                <Link to="/app/help" className="font-semibold text-[var(--accent)] hover:underline">Help &amp; Support Chat</Link>
                 <Link to="/privacy" className="text-[var(--accent)] hover:underline">Privacy Policy</Link>
                 <Link to="/terms" className="text-[var(--accent)] hover:underline">Terms of Service</Link>
                 <Link to="/about" className="text-[var(--accent)] hover:underline">Platform Details</Link>

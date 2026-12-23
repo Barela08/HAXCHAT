@@ -16,6 +16,7 @@ import {
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
+import { AvatarUpload } from '../components/AvatarUpload';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { db } from '../lib/firebase';
@@ -314,14 +315,12 @@ export function ProfilePage() {
               </div>
 
               <div>
-                <label htmlFor="prof-photo" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Profile Photo URL (optional https link)</label>
-                <input
-                  id="prof-photo"
-                  type="url"
+                <span className="mb-2 block text-xs font-medium text-[var(--text-muted)]">Profile Photo</span>
+                <AvatarUpload
+                  name={displayName || profile?.displayName || 'User'}
                   value={photoURL}
-                  onChange={(e) => setPhotoURL(e.target.value)}
-                  placeholder="https://…"
-                  className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm"
+                  onChange={setPhotoURL}
+                  size="lg"
                 />
               </div>
 

@@ -1,9 +1,11 @@
-import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   AlertCircle,
   Ban,
+  Database,
   Download,
   Flag,
+  Loader2,
   RefreshCw,
   UserCheck,
   Users,
@@ -11,18 +13,54 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
 import { db } from '../../lib/firebase';
-import { DEFAULT_PWA_CONFIG, type Community, type PwaConfig, type ReportRecord, type UserPublicProfile } from '../../lib/types';
+import {
+  DEFAULT_PLATFORM_CONFIG,
+  DEFAULT_PWA_CONFIG,
+  type Community,
+  type PwaConfig,
+  type ReportRecord,
+  type UserPublicProfile,
+} from '../../lib/types';
+
+const STARTER_COMMUNITIES = [
+  {
+    id: 'hackifypro_official',
+    name: 'HackifyPro Official',
+    description: 'Official announcements, release notes, and platform updates from HackifyPro.',
+    iconColor: '#10B981',
+    inviteCode: 'HXPRO1',
+  },
+  {
+    id: 'haxchat_community',
+    name: 'HAXCHAT Community',
+    description: 'Connect with other HAXCHAT users, share feedback, and get onboarding help.',
+    iconColor: '#0EA5E9',
+    inviteCode: 'HXCOMM',
+  },
+  {
+    id: 'haxchat_security',
+    name: 'Security & Privacy Hub',
+    description: 'Best practices for safe QR sharing, browser security, and account protection.',
+    iconColor: '#8B5CF6',
+    inviteCode: 'HXSAFE',
+  },
+];
 
 type DateRange = '7d' | '30d' | 'all';
 
 export function AdminDashboardPage() {
+  const { user, profile, logAdminAudit } = useAuth();
+  const { showToast } = useToast();
   const [users, setUsers] = useState<UserPublicProfile[]>([]);
   const [communities, setCommunities] = useState<Community[]>([]);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [pwaConfig, setPwaConfig] = useState<PwaConfig>(DEFAULT_PWA_CONFIG);
   const [dateRange, setDateRange] = useState<DateRange>('30d');
   const [loading, setLoading] = useState(true);
+  const [seeding, setSeeding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
@@ -51,6 +89,113 @@ export function AdminDashboardPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const handleSeedStarterData = async () => {
+    if (!user || !user.emailVerified) {
+      showToast('Sign in with a verified admin account first.', 'error');
+      return;
+    }
+    setSeeding(true);
+    setError(null);
+    let createdCount = 0;
+
+    try {
+      const uid = user.uid;
+      const adminUsername = profile?.username || 'hackifypro_admin';
+      const adminDisplayName = profile?.displayName || 'HackifyPro Admin';
+
+      const configBatch = writeBatch(db);
+      const [pwaSnap, platformSnap] = await Promise.all([
+        getDoc(doc(db, 'appConfig', 'pwa')),
+        getDoc(doc(db, 'appConfig', 'platform')),
+      ]);
+
+      if (!pwaSnap.exists()) {
+        configBatch.set(doc(db, 'appConfig', 'pwa'), {
+          ...DEFAULT_PWA_CONFIG,
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+        createdCount++;
+      }
+      if (!platformSnap.exists()) {
+        configBatch.set(doc(db, 'appConfig', 'platform'), {
+          ...DEFAULT_PLATFORM_CONFIG,
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+        createdCount++;
+      }
+      if (createdCount > 0) {
+        await configBatch.commit();
+      }
+
+      for (const item of STARTER_COMMUNITIES) {
+        const commRef = doc(db, 'communities', item.id);
+        const existing = await getDoc(commRef);
+        if (existing.exists()) continue;
+
+        const batch = writeBatch(db);
+        batch.set(commRef, {
+          communityId: item.id,
+          name: item.name,
+          description: item.description,
+          iconColor: item.iconColor,
+          ownerUid: uid,
+          isPublic: true,
+          inviteCode: item.inviteCode,
+          memberCount: 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'communities', item.id, 'members', uid), {
+          uid,
+          username: adminUsername,
+          displayName: adminDisplayName,
+          role: 'owner',
+          joinedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'communities', item.id, 'channels', `${item.id}_ann`), {
+          channelId: `${item.id}_ann`,
+          name: 'announcements',
+          description: 'Official updates from HackifyPro administrators.',
+          type: 'announcement',
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'communities', item.id, 'channels', `${item.id}_gen`), {
+          channelId: `${item.id}_gen`,
+          name: 'general',
+          description: 'Community discussion channel.',
+          type: 'subgroup',
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+        createdCount++;
+      }
+
+      if (createdCount > 0) {
+        await logAdminAudit(
+          'seed_starter_data',
+          'platform',
+          'starter_bundle',
+          `Initialized ${createdCount} missing starter record(s) (platform configs & official HackifyPro communities).`,
+        );
+        showToast(`Added ${createdCount} starter record(s) to Firestore.`);
+      } else {
+        showToast('Starter configs and official communities already exist.');
+      }
+
+      await loadData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to seed starter data.';
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setSeeding(false);
+    }
+  };
 
   const metrics = useMemo(() => {
     const now = Date.now();
@@ -194,6 +339,28 @@ export function AdminDashboardPage() {
           </div>
         </section>
       </div>
+
+      {/* Explicit Admin Starter Data Setup */}
+      <section className="flex flex-col gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <h2 className="flex items-center gap-2 font-display text-base font-bold">
+            <Database className="h-5 w-5 text-[var(--accent)]" aria-hidden="true" />
+            Starter Database Records
+          </h2>
+          <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+            One-click idempotent setup that adds missing PWA/Platform configs and 3 official HackifyPro public communities (<strong className="text-[var(--text)]">HackifyPro Official</strong>, <strong className="text-[var(--text)]">HAXCHAT Community</strong>, <strong className="text-[var(--text)]">Security &amp; Privacy Hub</strong>). Existing records are never overwritten.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleSeedStarterData()}
+          disabled={seeding || loading}
+          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-60"
+        >
+          {seeding && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+          {seeding ? 'Seeding…' : 'Seed Starter Data'}
+        </button>
+      </section>
     </div>
   );
 }

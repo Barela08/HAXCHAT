@@ -20,7 +20,6 @@ import {
   ArrowLeft,
   Ban,
   Check,
-  CheckCheck,
   Copy,
   Edit3,
   FileText,
@@ -36,6 +35,7 @@ import {
   Reply,
   Search,
   Send,
+  ShieldCheck,
   Smile,
   Trash2,
   UserPlus,
@@ -47,11 +47,14 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
+import { MessageStatusIcon, type MessageDeliveryStatus } from '../components/MessageStatusIcon';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { compressImageToDataUrl } from '../lib/media';
+import { checkClientRateLimit } from '../lib/rateLimit';
 import type {
   AttachmentMeta,
+  Conversation,
   Message,
   ParticipantState,
   ReplyRef,
@@ -95,11 +98,14 @@ export function ChatsPage() {
   const [newChatError, setNewChatError] = useState<string | null>(null);
 
   // Active conversation state
+  const [activeConv, setActiveConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [pendingWriteIds, setPendingWriteIds] = useState<Set<string>>(new Set());
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [peerProfile, setPeerProfile] = useState<UserPublicProfile | null>(null);
   const [peerState, setPeerState] = useState<ParticipantState | null>(null);
   const [isBlocked, setIsBlocked] = useState(false);
+  const [requestBusy, setRequestBusy] = useState(false);
 
   // Composer state
   const [draft, setDraft] = useState('');
@@ -164,6 +170,10 @@ export function ChatsPage() {
   const startConversationWith = useCallback(
     async (target: UsernameReservation) => {
       if (!uid || !profile) return;
+      if (!user?.emailVerified) {
+        setNewChatError('Please verify your email address before starting a new chat.');
+        return;
+      }
       if (target.uid === uid) {
         setNewChatError('You cannot start a direct chat with yourself.');
         return;
@@ -175,11 +185,15 @@ export function ChatsPage() {
         const convRef = doc(db, 'conversations', convId);
         const convSnap = await getDoc(convRef);
         const batch = writeBatch(db);
-        if (!convSnap.exists()) {
+        const isBrandNew = !convSnap.exists();
+        if (isBrandNew) {
           batch.set(convRef, {
             conversationId: convId,
             participants,
             createdBy: uid,
+            requestStatus: 'pending',
+            requestInitiatorUid: uid,
+            initiatorMessageCount: 0,
             lastMessageText: '',
             lastMessageSenderId: '',
             lastMessageType: 'text',
@@ -197,7 +211,7 @@ export function ChatsPage() {
             peerUid: target.uid,
             peerUsername: target.username,
             peerDisplayName: target.displayName,
-            peerPhotoURL: target.photoURL || '',
+            peerPhotoURL: (target.photoURL || '').slice(0, 120000),
             lastMessageText: '',
             lastMessageSenderId: '',
             lastMessageType: 'text',
@@ -209,16 +223,15 @@ export function ChatsPage() {
           });
         }
 
-        const peerMetaRef = doc(db, 'users', target.uid, 'chats', convId);
-        const peerMetaSnap = await getDoc(peerMetaRef);
-        if (!peerMetaSnap.exists()) {
+        if (isBrandNew) {
+          const peerMetaRef = doc(db, 'users', target.uid, 'chats', convId);
           batch.set(peerMetaRef, {
             ownerUid: target.uid,
             conversationId: convId,
             peerUid: uid,
             peerUsername: profile.username,
             peerDisplayName: profile.displayName,
-            peerPhotoURL: profile.photoURL || '',
+            peerPhotoURL: (profile.photoURL || '').slice(0, 120000),
             lastMessageText: '',
             lastMessageSenderId: '',
             lastMessageType: 'text',
@@ -236,10 +249,15 @@ export function ChatsPage() {
         setSearchResults([]);
         navigate(`/app/chats/${convId}`);
       } catch (err) {
-        setNewChatError(err instanceof Error ? err.message : 'Unable to start conversation.');
+        const msg = err instanceof Error ? err.message : '';
+        if (/permission/i.test(msg)) {
+          setNewChatError('Unable to start this chat right now. Verify your email and try again.');
+        } else {
+          setNewChatError(msg || 'Unable to start conversation.');
+        }
       }
     },
-    [uid, profile, navigate],
+    [uid, user?.emailVerified, profile, navigate],
   );
 
   useEffect(() => {
@@ -264,10 +282,12 @@ export function ChatsPage() {
       .catch(() => notify('Could not look up that username.'));
   }, [searchParams, uid, profile, setSearchParams, startConversationWith]);
 
-  // Listen to messages + peer state + peer profile + block state when a chat is active
+  // Listen to conversation metadata + messages + metadata changes (for offline/sent/delivered/seen icons)
   useEffect(() => {
     if (!activeConvId || !uid) {
+      setActiveConv(null);
       setMessages([]);
+      setPendingWriteIds(new Set());
       setPeerProfile(null);
       setPeerState(null);
       setIsBlocked(false);
@@ -275,12 +295,32 @@ export function ChatsPage() {
     }
 
     setLoadingMessages(true);
+    const unsubConv = onSnapshot(
+      doc(db, 'conversations', activeConvId),
+      (snap) => {
+        setActiveConv(snap.exists() ? (snap.data() as Conversation) : null);
+      },
+      () => {
+        setActiveConv(null);
+      },
+    );
+
     const msgPath = `conversations/${activeConvId}/messages`;
     const msgQuery = query(collection(db, msgPath), orderBy('createdAt', 'asc'), limit(100));
     const unsubMsgs = onSnapshot(
       msgQuery,
+      { includeMetadataChanges: true },
       (snap) => {
-        setMessages(snap.docs.map((d) => d.data() as Message));
+        const pending = new Set<string>();
+        const list = snap.docs.map((d) => {
+          const data = d.data() as Message;
+          if (d.metadata.hasPendingWrites || !data.createdAt) {
+            pending.add(data.messageId);
+          }
+          return data;
+        });
+        setPendingWriteIds(pending);
+        setMessages(list);
         setLoadingMessages(false);
       },
       (err) => {
@@ -289,7 +329,7 @@ export function ChatsPage() {
       },
     );
 
-    // Clear unread count and mark read timestamp
+    // Clear unread count and mark read + delivered timestamps
     const myMetaRef = doc(db, 'users', uid, 'chats', activeConvId);
     void updateDoc(myMetaRef, { unreadCount: 0, updatedAt: serverTimestamp() }).catch(() => {});
 
@@ -307,6 +347,7 @@ export function ChatsPage() {
     ).catch(() => {});
 
     return () => {
+      unsubConv();
       unsubMsgs();
     };
   }, [activeConvId, uid]);
@@ -368,6 +409,11 @@ export function ChatsPage() {
   const handleSearchUsers = async (e: FormEvent) => {
     e.preventDefault();
     setNewChatError(null);
+    const rl = checkClientRateLimit('search_query', uid);
+    if (!rl.allowed) {
+      setNewChatError(rl.message || 'Searching too quickly. Please wait a moment.');
+      return;
+    }
     const clean = normalizeUsername(handleQuery);
     if (!clean) return;
     setSearchingUsers(true);
@@ -405,11 +451,99 @@ export function ChatsPage() {
     }
   };
 
+  // Derived request / lock state for active conversation
+  const requestStatus = activeConv?.requestStatus ?? 'accepted';
+  const isRequestInitiator =
+    requestStatus === 'pending' && activeConv?.requestInitiatorUid === uid;
+  const isRequestRecipient =
+    requestStatus === 'pending' && Boolean(activeConv?.requestInitiatorUid) && activeConv?.requestInitiatorUid !== uid;
+  const mySentCount = useMemo(
+    () => messages.filter((m) => m.senderId === uid && !m.deleted).length,
+    [messages, uid],
+  );
+  const initiatorLimitReached =
+    isRequestInitiator && Math.max(activeConv?.initiatorMessageCount ?? 0, mySentCount) >= 1;
+  const isDeclined = requestStatus === 'declined';
+  const isChatAccepted = requestStatus === 'accepted';
+  const composerLocked = isBlocked || isDeclined || isRequestRecipient || initiatorLimitReached;
+
+  const handleAcceptRequest = async () => {
+    if (!activeConvId || !activeChat) return;
+    setRequestBusy(true);
+    setComposerError(null);
+    try {
+      await updateDoc(doc(db, 'conversations', activeConvId), {
+        requestStatus: 'accepted',
+        updatedAt: serverTimestamp(),
+      });
+      notify(`Request accepted! You can now chat and call @${activeChat.peerUsername}.`);
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'Unable to accept request.');
+    } finally {
+      setRequestBusy(false);
+    }
+  };
+
+  const handleDeclineAndBlock = async () => {
+    if (!activeConvId || !activeChat || !uid) return;
+    setRequestBusy(true);
+    setComposerError(null);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'conversations', activeConvId), {
+        requestStatus: 'declined',
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'users', uid, 'blocks', activeChat.peerUid), {
+        blockerUid: uid,
+        blockedUid: activeChat.peerUid,
+        blockedUsername: activeChat.peerUsername,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      notify(`Declined and blocked @${activeChat.peerUsername}.`);
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'Unable to decline request.');
+    } finally {
+      setRequestBusy(false);
+    }
+  };
+
+  const handleCallNavigation = (type: 'voice' | 'video') => {
+    if (!activeChat) return;
+    if (isBlocked) {
+      notify('Unblock this user to start a call.');
+      return;
+    }
+    if (!isChatAccepted) {
+      notify('Calling unlocks once the message request is accepted.');
+      return;
+    }
+    navigate(`/app/calls?peer=${encodeURIComponent(activeChat.peerUsername)}&type=${type}`);
+  };
+
   const handleSend = async (e: FormEvent) => {
     e.preventDefault();
     if (!activeConvId || !activeChat || !uid || !profile) return;
     if (isBlocked) {
       setComposerError('You have blocked this user. Unblock them to send messages.');
+      return;
+    }
+    if (isRequestRecipient) {
+      setComposerError('Accept the message request above before replying.');
+      return;
+    }
+    if (initiatorLimitReached) {
+      setComposerError(`Wait for @${activeChat.peerUsername} to accept your request before sending another message.`);
+      return;
+    }
+    if (isDeclined) {
+      setComposerError('This message request was declined.');
+      return;
+    }
+    const rl = checkClientRateLimit('chat_message', uid);
+    if (!rl.allowed) {
+      setComposerError(rl.message || 'Sending messages too fast. Please wait a moment.');
       return;
     }
 
@@ -467,12 +601,16 @@ export function ChatsPage() {
       });
 
       const shortPreview = preview.slice(0, 180);
-      batch.update(doc(db, 'conversations', activeConvId), {
+      const convUpdate: Record<string, unknown> = {
         lastMessageText: shortPreview,
         lastMessageSenderId: uid,
         lastMessageType: messageType,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (isRequestInitiator) {
+        convUpdate.initiatorMessageCount = Math.min(10, (activeConv?.initiatorMessageCount ?? 0) + 1);
+      }
+      batch.update(doc(db, 'conversations', activeConvId), convUpdate);
 
       batch.update(doc(db, 'users', uid, 'chats', activeConvId), {
         lastMessageText: shortPreview,
@@ -497,7 +635,12 @@ export function ChatsPage() {
       setShowEmojiPicker(false);
       void setTyping(false);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `conversations/${activeConvId}/messages/${msgId}`);
+      const msg = err instanceof Error ? err.message : '';
+      if (/permission/i.test(msg)) {
+        setComposerError('Message could not be sent. This user may have blocked you or the request is still pending.');
+      } else {
+        setComposerError(msg || 'Could not send message. Please try again.');
+      }
     } finally {
       setSending(false);
     }
@@ -685,6 +828,16 @@ export function ChatsPage() {
   }, [chats, filterMode, searchText]);
 
   const peerReadMs = peerState?.lastReadAt?.toMillis() ?? 0;
+  const peerDeliveredMs = peerState?.lastDeliveredAt?.toMillis() ?? 0;
+
+  const getMessageStatus = (m: Message): MessageDeliveryStatus => {
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    if (pendingWriteIds.has(m.messageId) || !m.createdAt || isOffline) return 'offline';
+    const createdMs = m.createdAt.toMillis();
+    if (peerReadMs >= createdMs) return 'seen';
+    if (peerDeliveredMs >= createdMs || peerProfile?.isOnline) return 'delivered';
+    return 'sent';
+  };
 
   return (
     <div className="flex h-full w-full overflow-hidden">
@@ -840,7 +993,7 @@ export function ChatsPage() {
             <Lock className="h-9 w-9 text-[var(--accent)]" aria-hidden="true" />
             <h2 className="mt-4 font-display text-xl font-bold">Select a conversation</h2>
             <p className="mt-1.5 max-w-sm text-sm text-[var(--text-muted)]">
-              Direct conversations are strictly limited to the two participants. Signal-protocol E2EE is currently pending.
+              Direct conversations are strictly limited to you and the other participant.
             </p>
             <button
               type="button"
@@ -887,17 +1040,21 @@ export function ChatsPage() {
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => navigate(`/app/calls?peer=${encodeURIComponent(activeChat.peerUsername)}&type=voice`)}
+                  onClick={() => handleCallNavigation('voice')}
+                  disabled={isBlocked || !isChatAccepted}
+                  title={!isChatAccepted ? 'Calling unlocks once request is accepted' : isBlocked ? 'Unblock to call' : 'Start voice call'}
                   aria-label="Start voice call"
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:opacity-40"
                 >
                   <Phone className="h-4 w-4" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => navigate(`/app/calls?peer=${encodeURIComponent(activeChat.peerUsername)}&type=video`)}
+                  onClick={() => handleCallNavigation('video')}
+                  disabled={isBlocked || !isChatAccepted}
+                  title={!isChatAccepted ? 'Calling unlocks once request is accepted' : isBlocked ? 'Unblock to call' : 'Start video call'}
                   aria-label="Start video call"
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:opacity-40"
                 >
                   <Video className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -938,21 +1095,82 @@ export function ChatsPage() {
             {/* Messages Stream */}
             <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6" onClick={() => { setShowChatMenu(false); setActiveMsgMenu(null); }}>
               <div className="mx-auto mb-5 max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3.5 py-2 text-center text-[11px] text-[var(--text-muted)]">
-                Access is limited to you and @{activeChat.peerUsername}. Full Signal-protocol E2EE is marked pending.
+                Private 1:1 conversation between you and @{activeChat.peerUsername}.
               </div>
+
+              {isBlocked && (
+                <div className="mx-auto mb-4 flex max-w-lg flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-4 py-3 text-xs text-[var(--danger)]">
+                  <span>You blocked @{activeChat.peerUsername}. Messaging and calling are paused.</span>
+                  <button
+                    type="button"
+                    onClick={() => void toggleBlock()}
+                    className="min-h-[34px] rounded-lg border border-[var(--danger)]/50 bg-[var(--surface)] px-3 font-semibold text-[var(--text)] hover:bg-[var(--surface-2)]"
+                  >
+                    Unblock
+                  </button>
+                </div>
+              )}
+
+              {!isBlocked && isRequestRecipient && (
+                <div className="mx-auto mb-4 max-w-lg rounded-2xl border border-[var(--accent)]/40 bg-[var(--surface)] p-4 text-center">
+                  <ShieldCheck className="mx-auto h-6 w-6 text-[var(--accent)]" aria-hidden="true" />
+                  <p className="mt-2 font-display text-sm font-bold text-[var(--text)]">
+                    Message request from @{activeChat.peerUsername}
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">
+                    Accept to unlock full two-way messaging, media sharing, and voice/video calls.
+                  </p>
+                  <div className="mt-3.5 flex items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={requestBusy}
+                      onClick={() => void handleAcceptRequest()}
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                    >
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      disabled={requestBusy}
+                      onClick={() => void handleDeclineAndBlock()}
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-4 text-xs font-semibold text-[var(--danger)] disabled:opacity-50"
+                    >
+                      <Ban className="h-4 w-4" aria-hidden="true" />
+                      Decline &amp; Block
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {!isBlocked && isRequestInitiator && (
+                <div className="mx-auto mb-4 max-w-lg rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-center text-xs text-[var(--text-muted)]">
+                  {initiatorLimitReached
+                    ? `Message request sent. You can send more messages and start calls once @${activeChat.peerUsername} accepts.`
+                    : `You can send 1 introductory message request to @${activeChat.peerUsername}. Full chat & calling unlock after they accept.`}
+                </div>
+              )}
+
+              {!isBlocked && isDeclined && (
+                <div className="mx-auto mb-4 max-w-lg rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-center text-xs text-[var(--text-muted)]">
+                  This message request was declined.
+                </div>
+              )}
 
               {loadingMessages ? (
                 <p className="py-12 text-center text-sm text-[var(--text-muted)]">Loading messages…</p>
               ) : messages.length === 0 ? (
                 <p className="py-12 text-center text-sm text-[var(--text-muted)]">
-                  Say hello to start your conversation.
+                  {isRequestInitiator
+                    ? `Send your introductory message to @${activeChat.peerUsername}.`
+                    : 'Say hello to start your conversation.'}
                 </p>
               ) : (
                 <div className="space-y-3">
                   {messages.map((m) => {
                     const isMine = m.senderId === uid;
                     const createdMs = m.createdAt?.toMillis() ?? 0;
-                    const isRead = isMine && createdMs > 0 && peerReadMs >= createdMs;
+                    const status = isMine ? getMessageStatus(m) : 'sent';
                     const reactions = Object.entries(m.reactions || {});
                     return (
                       <div key={m.messageId} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
@@ -960,7 +1178,7 @@ export function ChatsPage() {
                           <div
                             className={`rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                               isMine
-                                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                ? 'border border-[#39E879]/35 bg-[#10261D] text-[#F2F7F4]'
                                 : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]'
                             } ${m.deleted ? 'italic opacity-70' : ''}`}
                           >
@@ -970,8 +1188,8 @@ export function ChatsPage() {
                               </p>
                             )}
                             {m.replyTo && !m.deleted && (
-                              <div className={`mb-1.5 rounded-lg px-2.5 py-1.5 text-xs ${isMine ? 'bg-black/15' : 'bg-[var(--surface-2)]'}`}>
-                                <p className="font-semibold">{m.replyTo.senderName}</p>
+                              <div className={`mb-1.5 rounded-lg px-2.5 py-1.5 text-xs ${isMine ? 'bg-black/25' : 'bg-[var(--surface-2)]'}`}>
+                                <p className="font-semibold text-[#39E879]">{m.replyTo.senderName}</p>
                                 <p className="truncate opacity-80">{m.replyTo.snippet}</p>
                               </div>
                             )}
@@ -983,7 +1201,7 @@ export function ChatsPage() {
                               />
                             )}
                             {m.attachment && m.messageType === 'document' && !m.deleted && (
-                              <div className={`mb-1.5 flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs ${isMine ? 'bg-black/15' : 'bg-[var(--surface-2)]'}`}>
+                              <div className={`mb-1.5 flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs ${isMine ? 'bg-black/25' : 'bg-[var(--surface-2)]'}`}>
                                 <FileText className="h-4 w-4 shrink-0" />
                                 <div className="min-w-0">
                                   <p className="truncate font-semibold">{m.attachment.name}</p>
@@ -992,14 +1210,10 @@ export function ChatsPage() {
                               </div>
                             )}
                             {m.text && <p className="whitespace-pre-wrap break-words">{m.text}</p>}
-                            <div className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${isMine ? 'opacity-80' : 'text-[var(--text-muted)]'}`}>
+                            <div className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${isMine ? 'text-white/65' : 'text-[var(--text-muted)]'}`}>
                               {m.edited && !m.deleted && <span>edited</span>}
-                              <span className="font-mono-tabular">{formatMessageTime(createdMs)}</span>
-                              {isMine && (
-                                isRead
-                                  ? <CheckCheck className="h-3.5 w-3.5" aria-label="Read" />
-                                  : <Check className="h-3.5 w-3.5" aria-label="Sent" />
-                              )}
+                              <span className="font-mono-tabular">{createdMs ? formatMessageTime(createdMs) : 'now'}</span>
+                              {isMine && <MessageStatusIcon status={status} size={14} />}
                             </div>
                           </div>
 
@@ -1172,15 +1386,25 @@ export function ChatsPage() {
                   type="text"
                   value={draft}
                   onChange={(e) => handleDraftChange(e.target.value)}
-                  disabled={isBlocked}
-                  placeholder={isBlocked ? 'Unblock user to message' : 'Write a message…'}
+                  disabled={composerLocked}
+                  placeholder={
+                    isBlocked
+                      ? 'Unblock user to message'
+                      : isRequestRecipient
+                        ? 'Accept request above to reply…'
+                        : initiatorLimitReached
+                          ? 'Waiting for request acceptance…'
+                          : isDeclined
+                            ? 'Request declined'
+                            : 'Write a message…'
+                  }
                   aria-label="Message input"
                   maxLength={MESSAGE_TEXT_MAX}
                   className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
                 />
                 <button
                   type="submit"
-                  disabled={sending || isBlocked || (!draft.trim() && !pendingAttachment)}
+                  disabled={sending || composerLocked || (!draft.trim() && !pendingAttachment)}
                   aria-label={editingMsg ? 'Save edited message' : 'Send message'}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-40"
                 >

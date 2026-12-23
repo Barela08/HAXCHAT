@@ -62,14 +62,14 @@ export function AdminPwaPage() {
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight">PWA Installation Center</h1>
           <p className="text-sm text-[var(--text-muted)]">
-            Changes sync live to <code className="font-mono-tabular">/app/install</code> for all users.
+            Changes sync live to <code className="font-mono-tabular">/app</code> (unlisted direct download link).
           </p>
         </div>
         <Link
-          to="/app/install"
+          to="/app"
           className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold hover:bg-[var(--surface-2)]"
         >
-          Preview Install Page
+          Preview Download Page
           <ExternalLink className="h-3.5 w-3.5" />
         </Link>
       </div>

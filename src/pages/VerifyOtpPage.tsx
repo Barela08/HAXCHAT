@@ -301,7 +301,7 @@ export function VerifyOtpPage() {
               Account Access Verification
             </p>
             <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-              Firestore security rules require your Firebase session token to carry a verified email flag. After clicking your verification link, refresh below.
+              Click the verification link sent to your inbox, then tap below to enter HAXCHAT.
             </p>
             <div className="mt-3 space-y-2.5">
               <button

@@ -85,18 +85,18 @@ export function InstallCenterPage() {
       <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
         <div className="flex items-center gap-3">
           <Link
-            to={user ? '/app/settings' : '/'}
+            to={user ? '/app/chats' : '/'}
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-            aria-label={user ? 'Back to Settings' : 'Back to Home'}
+            aria-label={user ? 'Back to Chats' : 'Back to Home'}
           >
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <div>
             <h1 className="font-display text-lg font-bold tracking-tight sm:text-xl">
-              PWA Installation Center
+              Download {config.appName}
             </h1>
             <p className="text-xs text-[var(--text-muted)]">
-              Install {config.appName} v{config.version} · Powered by HackifyPro
+              Version {config.version} · Powered by HackifyPro
             </p>
           </div>
         </div>
@@ -166,15 +166,15 @@ export function InstallCenterPage() {
           )}
         </section>
 
-        {/* Honest Web/PWA vs APK disclosure */}
+        {/* Web App vs APK info */}
         <section className="flex items-start gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <Info className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent-2)]" aria-hidden="true" />
           <div className="text-sm">
             <h3 className="font-display font-semibold text-[var(--text)]">
-              Progressive Web App vs Native APK
+              Direct Web App Install
             </h3>
             <p className="mt-1 leading-relaxed text-[var(--text-muted)]">
-              HAXCHAT is distributed as an installable Progressive Web App (PWA) directly over HTTPS — there is <strong className="text-[var(--text)]">no separate Android APK or iOS App Store binary</strong> required or published yet. Installing the PWA gives you a home-screen icon, standalone window mode, fast cached shell loading, and an offline fallback screen with automatic updates.
+              Install HAXCHAT directly to your home screen or desktop — no APK download required. You get full-screen app mode, quick launches, and automatic updates across Android, iPhone, iPad, Windows, macOS, and Linux.
             </p>
           </div>
         </section>
