@@ -11,6 +11,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { db } from '../lib/firebase';
 import {
+  getCustomRingtoneBlobUrl,
   getSelectedRingtone,
   playRingtonePattern,
   type RingtoneId,
@@ -42,6 +43,8 @@ export function IncomingCallOverlay({
   const [showProfile, setShowProfile] = useState(false);
   const [ringtoneId, setRingtoneId] = useState<RingtoneId>(() => getSelectedRingtone());
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const customAudioRef = useRef<HTMLAudioElement | null>(null);
+  const customBlobUrlRef = useRef<string | null>(null);
 
   const callerName = call.callerDisplayName || call.callerUsername;
   const isVideo = call.callType === 'video';
@@ -78,9 +81,22 @@ export function IncomingCallOverlay({
     return () => window.clearInterval(id);
   }, [call.callId]);
 
-  // Synthesized ringtone using user's selected preset + vibration loop
+  // Play user's uploaded custom audio ringtone OR synthesized preset + vibration loop
   useEffect(() => {
+    const stopCustomAudio = () => {
+      if (customAudioRef.current) {
+        customAudioRef.current.pause();
+        customAudioRef.current.currentTime = 0;
+        customAudioRef.current = null;
+      }
+      if (customBlobUrlRef.current) {
+        URL.revokeObjectURL(customBlobUrlRef.current);
+        customBlobUrlRef.current = null;
+      }
+    };
+
     if (silenced || ringtoneId === 'silent') {
+      stopCustomAudio();
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         try {
           navigator.vibrate(0);
@@ -91,36 +107,80 @@ export function IncomingCallOverlay({
       if (silenced) return;
     }
 
-    const triggerRing = () => {
-      if (!silenced && soundEnabled && ringtoneId !== 'silent' && typeof window !== 'undefined') {
-        try {
-          const AudioCtx =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-          if (AudioCtx) {
-            if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
-              audioCtxRef.current = new AudioCtx();
+    let cancelled = false;
+    let synthInterval: number | null = null;
+
+    const startSynthLoop = () => {
+      const triggerRing = () => {
+        if (!silenced && soundEnabled && ringtoneId !== 'silent' && typeof window !== 'undefined') {
+          try {
+            const AudioCtx =
+              window.AudioContext ||
+              (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+            if (AudioCtx) {
+              if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+                audioCtxRef.current = new AudioCtx();
+              }
+              playRingtonePattern(
+                audioCtxRef.current,
+                ringtoneId === 'custom' ? 'emerald_pulse' : ringtoneId,
+              );
             }
-            playRingtonePattern(audioCtxRef.current, ringtoneId);
+          } catch {
+            // ignore blocked autoplay
           }
-        } catch {
-          // ignore blocked autoplay
         }
-      }
-      if (!silenced && vibrationEnabled && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try {
-          navigator.vibrate([450, 220, 450]);
-        } catch {
-          // ignore
+        if (!silenced && vibrationEnabled && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate([450, 220, 450]);
+          } catch {
+            // ignore
+          }
         }
-      }
+      };
+
+      triggerRing();
+      synthInterval = window.setInterval(triggerRing, 2600);
     };
 
-    triggerRing();
-    const interval = window.setInterval(triggerRing, 2600);
+    if (ringtoneId === 'custom' && !silenced && soundEnabled) {
+      void getCustomRingtoneBlobUrl().then((blobUrl) => {
+        if (cancelled) {
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        if (!blobUrl) {
+          startSynthLoop();
+          return;
+        }
+        customBlobUrlRef.current = blobUrl;
+        const audio = new Audio(blobUrl);
+        audio.loop = true;
+        customAudioRef.current = audio;
+        void audio.play().catch(() => {
+          stopCustomAudio();
+          startSynthLoop();
+        });
+        if (vibrationEnabled && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          const vibe = () => {
+            try {
+              navigator.vibrate([450, 220, 450]);
+            } catch {
+              // ignore
+            }
+          };
+          vibe();
+          synthInterval = window.setInterval(vibe, 2600);
+        }
+      });
+    } else {
+      startSynthLoop();
+    }
 
     return () => {
-      window.clearInterval(interval);
+      cancelled = true;
+      stopCustomAudio();
+      if (synthInterval !== null) window.clearInterval(synthInterval);
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         try {
           navigator.vibrate(0);

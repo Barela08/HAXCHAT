@@ -736,8 +736,13 @@ export function CommunitiesPage() {
   const handleAttachPhoto = async (file: File | null) => {
     if (!file || !activeCommunity || !activeChannel || !canPostHere || !uid || !profile) return;
     setMsgError(null);
-    const isImage = file.type.startsWith('image/');
-    const category = isImage ? 'photo' : 'document';
+    const lowerMime = (file.type || '').toLowerCase();
+    const isGif = lowerMime === 'image/gif' || /\.gif$/i.test(file.name);
+    const isImage =
+      !isGif &&
+      (lowerMime.startsWith('image/') ||
+        /\.(jpe?g|jfif|png|webp|avif|bmp|heic|heif)$/i.test(file.name));
+    const category = isGif ? 'gif' : isImage ? 'photo' : 'document';
     const check = validateAttachmentFile(file, category);
     if (!check.valid) {
       setMsgError(check.error || 'Unsupported file.');

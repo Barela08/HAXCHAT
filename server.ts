@@ -161,7 +161,7 @@ async function startServer() {
   const otpSendIpLimiter = new SlidingWindowLimiter(10, 60 * 60_000);
   const otpVerifyIpLimiter = new SlidingWindowLimiter(20, 15 * 60_000);
   const adminApiLimiter = new SlidingWindowLimiter(30, 60_000);
-  const pairCreateLimiter = new SlidingWindowLimiter(10, 5 * 60_000);
+  const pairCreateLimiter = new SlidingWindowLimiter(25, 5 * 60_000);
   const pairApproveLimiter = new SlidingWindowLimiter(12, 5 * 60_000);
 
   app.use('/api', createRateLimitMiddleware(apiGlobalLimiter, 'Too many API requests'));

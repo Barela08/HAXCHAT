@@ -26,9 +26,24 @@ export const MEDIA_RULES: Record<MediaCategory, MediaValidationRule> = {
     label: 'Photo',
     maxBytes: 10 * 1024 * 1024,
     maxBytesLabel: '10 MB',
-    allowedMimeTypes: ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'],
-    allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
-    accept: '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp',
+    allowedMimeTypes: [
+      'image/jpeg',
+      'image/jpg',
+      'image/pjpeg',
+      'image/jfif',
+      'image/png',
+      'image/x-png',
+      'image/webp',
+      'image/avif',
+      'image/bmp',
+      'image/x-ms-bmp',
+      'image/heic',
+      'image/heif',
+      'image/heic-sequence',
+      'image/heif-sequence',
+    ],
+    allowedExtensions: ['jpg', 'jpeg', 'jfif', 'png', 'webp', 'avif', 'bmp', 'heic', 'heif'],
+    accept: 'image/*,.jpg,.jpeg,.jfif,.png,.webp,.avif,.bmp,.heic,.heif',
   },
   video: {
     category: 'video',
@@ -178,6 +193,22 @@ export function validateAttachmentFile(
         error: `"${file.name}" has an unexpected file type (${mime}) and was rejected.`,
       };
     }
+  } else if (category === 'photo') {
+    const isOtherSafeImageMime =
+      mime.startsWith('image/') &&
+      mime !== 'image/gif' &&
+      mime !== 'image/svg+xml' &&
+      !mime.includes('svg');
+    if (
+      !mimeAllowed &&
+      !isOtherSafeImageMime &&
+      !(extAllowed && (!mime || mime === 'application/octet-stream'))
+    ) {
+      return {
+        valid: false,
+        error: `"${file.name}" is not a supported ${rule.label.toLowerCase()} format (${rule.allowedExtensions.join(', ').toUpperCase()}).`,
+      };
+    }
   } else {
     if (!mimeAllowed && !(extAllowed && (!mime || mime === 'application/octet-stream'))) {
       return {
@@ -264,12 +295,24 @@ export function formatStorageError(error: unknown): string {
   if (code === 'storage/retry-limit-exceeded') {
     return 'Upload timed out. Check your internet connection and retry.';
   }
+  if (code === 'permission-denied') {
+    return 'Message could not be sent. This user may have blocked you or the request is still pending.';
+  }
+  if (code === 'resource-exhausted' || code === 'invalid-argument') {
+    return 'This image is slightly too large for chat sync. Try sending a smaller image or screenshot.';
+  }
+  if (code === 'unavailable' || code === 'deadline-exceeded') {
+    return 'Network is slow or offline. Check your connection and tap Send to retry.';
+  }
   const message = error instanceof Error ? error.message : String(error);
-  if (/450 KB|auto-compressed/i.test(message)) {
+  if (/620 KB|450 KB|auto-compressed|smaller GIF/i.test(message)) {
+    return message;
+  }
+  if (/could not open this image|too large after compression|valid image file|svg images/i.test(message)) {
     return message;
   }
   if (/cors|network|failed to fetch|storage/i.test(message)) {
-    return 'Files over 450 KB need Firebase Storage enabled on haxchat-855fb. Photos are auto-compressed and work automatically.';
+    return 'Files over 620 KB need Firebase Storage enabled on haxchat-855fb. Photos are auto-compressed and send automatically.';
   }
   return message || 'File upload failed. Please retry.';
 }

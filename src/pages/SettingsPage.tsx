@@ -25,6 +25,7 @@ import {
   Square,
   Sun,
   Trash2,
+  Upload,
   User,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -75,15 +76,22 @@ import {
 } from '../lib/types';
 import {
   CHAT_WALLPAPERS,
+  DEFAULT_MESSAGE_TUNE_NAME,
   RINGTONE_PRESETS,
   getChatWallpaper,
+  getCustomRingtoneBlobUrl,
+  getCustomRingtoneMeta,
   getSelectedRingtone,
   isGlobalNotificationsEnabled,
+  playMessageAlertChime,
   playRingtonePattern,
+  removeCustomRingtone,
+  saveCustomRingtone,
   setChatWallpaper,
   setGlobalNotificationsEnabled,
   setSelectedRingtone,
   type ChatWallpaperSetting,
+  type CustomRingtoneMeta,
   type RingtoneId,
 } from '../lib/preferences';
 import { validatePassword } from '../lib/validation';
@@ -172,17 +180,64 @@ export function SettingsPage() {
   );
   const [masterNotifsOn, setMasterNotifsOn] = useState<boolean>(() => isGlobalNotificationsEnabled());
   const [ringtoneId, setRingtoneId] = useState<RingtoneId>(() => getSelectedRingtone());
+  const [customRingtoneMeta, setCustomRingtoneMeta] = useState<CustomRingtoneMeta | null>(() =>
+    getCustomRingtoneMeta(),
+  );
   const [previewingRingtone, setPreviewingRingtone] = useState<RingtoneId | null>(null);
   const [wallpaper, setWallpaper] = useState<ChatWallpaperSetting>(() => getChatWallpaper());
   const wallpaperInputRef = useRef<HTMLInputElement>(null);
+  const ringtoneInputRef = useRef<HTMLInputElement>(null);
   const previewCtxRef = useRef<AudioContext | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewBlobUrlRef = useRef<string | null>(null);
+
+  const stopPreviewAudio = () => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current.currentTime = 0;
+      previewAudioRef.current = null;
+    }
+    if (previewBlobUrlRef.current) {
+      URL.revokeObjectURL(previewBlobUrlRef.current);
+      previewBlobUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopPreviewAudio();
+      if (previewCtxRef.current && previewCtxRef.current.state !== 'closed') {
+        void previewCtxRef.current.close().catch(() => {});
+      }
+    };
+  }, []);
 
   const previewRingtone = (id: RingtoneId) => {
+    stopPreviewAudio();
     if (previewingRingtone === id) {
       setPreviewingRingtone(null);
       return;
     }
     if (id === 'silent') return;
+    if (id === 'custom') {
+      void getCustomRingtoneBlobUrl().then((url) => {
+        if (!url) return flash('Upload a custom ringtone audio file first.', true);
+        previewBlobUrlRef.current = url;
+        const audio = new Audio(url);
+        previewAudioRef.current = audio;
+        setPreviewingRingtone('custom');
+        audio.onended = () => {
+          stopPreviewAudio();
+          setPreviewingRingtone((cur) => (cur === 'custom' ? null : cur));
+        };
+        void audio.play().catch(() => {
+          stopPreviewAudio();
+          setPreviewingRingtone(null);
+          flash('Could not play that audio file in this browser.', true);
+        });
+      });
+      return;
+    }
     try {
       const AudioCtx =
         window.AudioContext ||
@@ -199,6 +254,31 @@ export function SettingsPage() {
     } catch {
       // ignore
     }
+  };
+
+  const handleRingtoneUpload = async (file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith('audio/') && !/\.(mp3|wav|ogg|m4a|webm|aac)$/i.test(file.name)) {
+      flash('Please select an audio file (MP3, WAV, OGG, M4A, or WebM).', true);
+      return;
+    }
+    try {
+      const meta = await saveCustomRingtone(file);
+      setCustomRingtoneMeta(meta);
+      setRingtoneId('custom');
+      flash(`Custom call ringtone saved: ${meta.name}`);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Could not save custom ringtone.', true);
+    }
+  };
+
+  const handleRemoveCustomRingtone = async () => {
+    stopPreviewAudio();
+    await removeCustomRingtone();
+    setCustomRingtoneMeta(null);
+    setRingtoneId(getSelectedRingtone());
+    setPreviewingRingtone(null);
+    flash('Custom call ringtone removed.');
   };
 
   const handleWallpaperUpload = (file: File | undefined) => {
@@ -1201,12 +1281,113 @@ export function SettingsPage() {
                   </button>
                 </div>
 
-                {/* Incoming Call Ringtone Picker */}
-                <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
-                  <div className="flex items-center gap-2">
-                    <Music className="h-4 w-4 text-[var(--accent)]" />
-                    <h3 className="text-sm font-bold text-[var(--text)]">Incoming Call Ringtone</h3>
+                {/* Fixed Default Message Alert Tune (Locked) */}
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Lock className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                      <h3 className="text-sm font-bold text-[var(--text)]">Message Alert Tune</h3>
+                      <span className="rounded-md bg-[var(--accent)]/12 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--accent)]">
+                        Default · Fixed
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                      {DEFAULT_MESSAGE_TUNE_NAME} — HAXCHAT uses one standard message tone that cannot be changed.
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => playMessageAlertChime()}
+                    aria-label="Preview default message tune"
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    Preview
+                  </button>
+                </div>
+
+                {/* Incoming Call Ringtone Picker + Custom Upload */}
+                <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Music className="h-4 w-4 text-[var(--accent)]" />
+                      <h3 className="text-sm font-bold text-[var(--text)]">Incoming Call Ringtone</h3>
+                    </div>
+                    <div>
+                      <input
+                        ref={ringtoneInputRef}
+                        type="file"
+                        accept="audio/*,.mp3,.wav,.ogg,.m4a,.webm,.aac"
+                        className="hidden"
+                        onChange={(e) => {
+                          void handleRingtoneUpload(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => ringtoneInputRef.current?.click()}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[var(--accent)]/14 px-3 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/24"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        Upload Custom Ringtone
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Choose a built-in ringtone or upload your own MP3, WAV, OGG, or M4A audio file (up to 8 MB) for incoming calls.
+                  </p>
+
+                  {customRingtoneMeta && (
+                    <div
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 ${
+                        ringtoneId === 'custom'
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/12'
+                          : 'border-[var(--border-subtle)] bg-[var(--surface)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRingtoneId('custom');
+                          setSelectedRingtone('custom');
+                          flash(`Ringtone set to ${customRingtoneMeta.name}.`);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <p className="truncate text-xs font-bold text-[var(--accent)]">
+                          Custom: {customRingtoneMeta.name}
+                        </p>
+                        <p className="truncate text-[10px] text-[var(--text-muted)]">
+                          {(customRingtoneMeta.size / 1024).toFixed(0)} KB · Uploaded audio
+                          {ringtoneId === 'custom' ? ' · Active' : ''}
+                        </p>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => previewRingtone('custom')}
+                          aria-label="Preview custom ringtone"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                        >
+                          {previewingRingtone === 'custom' ? (
+                            <Square className="h-3.5 w-3.5 fill-current" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveCustomRingtone()}
+                          aria-label="Remove custom ringtone"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--danger)] hover:text-[var(--danger)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid gap-2 sm:grid-cols-2">
                     {RINGTONE_PRESETS.map((tone) => {
                       const selected = ringtoneId === tone.id;

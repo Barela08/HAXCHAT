@@ -40,7 +40,7 @@ export function ChatAttachmentMenu({
   }> = [
     {
       label: 'Photos',
-      hint: 'JPG, PNG, WEBP',
+      hint: 'JPG, PNG, WEBP, HEIC',
       tone: 'text-[#39E879] bg-[#39E879]/12',
       renderIcon: () => <ImageIcon className="h-4 w-4" aria-hidden="true" />,
       onClick: () => onSelectCategory('photo'),

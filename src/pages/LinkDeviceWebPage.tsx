@@ -1,10 +1,10 @@
-import { CheckCircle2, Clock, Laptop, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Check, CheckCircle2, Clock, Copy, Laptop, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import QRCode from 'qrcode';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
-import { checkClientRateLimit, parseDeviceLabel } from '../lib/rateLimit';
+import { parseDeviceLabel } from '../lib/rateLimit';
 
 interface PairSessionState {
   pairId: string;
@@ -16,59 +16,106 @@ interface PairSessionState {
   approvedDeviceId?: string | null;
 }
 
+async function generateQrImageUrl(payload: string): Promise<string> {
+  // Primary: crisp vector SVG data URL (immune to blank-canvas / DPI issues)
+  try {
+    const svg = await QRCode.toString(payload, {
+      type: 'svg',
+      width: 280,
+      margin: 2,
+      color: { dark: '#04120A', light: '#FFFFFF' },
+    });
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  } catch {
+    // Fallback: PNG data URL
+    return QRCode.toDataURL(payload, {
+      width: 280,
+      margin: 2,
+      color: { dark: '#04120A', light: '#FFFFFF' },
+    });
+  }
+}
+
 export function LinkDeviceWebPage() {
   const [session, setSession] = useState<PairSessionState | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
-  const createSession = useCallback(async () => {
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const createSession = useCallback(async (isRetry = false) => {
+    if (inFlightRef.current && !isRetry) return;
+    inFlightRef.current = true;
     setError(null);
-    const rl = checkClientRateLimit('device_link', 'pair_create');
-    if (!rl.allowed) {
-      setError(rl.message || 'Too many pairing refreshes. Please wait.');
-      setLoading(false);
-      return;
-    }
-
     setLoading(true);
+
     try {
       const label = parseDeviceLabel(navigator.userAgent);
       const res = await fetch('/api/devices/pair/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
         body: JSON.stringify({
           userAgent: navigator.userAgent,
           deviceName: label.deviceName,
         }),
       });
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Pairing server returned an unexpected response. Please tap Retry.');
+      }
+
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Unable to start a device pairing session.');
+        if (!mountedRef.current) return;
+        setError(data?.error || 'Unable to start a device pairing session.');
         return;
       }
 
-      const next: PairSessionState = {
-        pairId: data.pairId,
-        pairingCode: data.pairingCode,
-        qrPayload: data.qrPayload,
-        deviceName: data.deviceName,
-        expiresAt: data.expiresAt,
+      const payload = String(
+        data.qrPayload ||
+          `haxchat://link?pair=${encodeURIComponent(data.pairId)}&code=${encodeURIComponent(data.pairingCode)}`,
+      );
+
+      // Generate QR BEFORE clearing loading state so the image is always ready immediately
+      const qrUrl = await generateQrImageUrl(payload);
+
+      if (!mountedRef.current) return;
+      const expiresAt = Number(data.expiresAt) || Date.now() + 120_000;
+      setSession({
+        pairId: String(data.pairId),
+        pairingCode: String(data.pairingCode),
+        qrPayload: payload,
+        deviceName: String(data.deviceName || label.deviceName),
+        expiresAt,
         status: 'pending',
-      };
-      setSession(next);
-      setSecondsLeft(Math.max(0, Math.round((data.expiresAt - Date.now()) / 1000)));
-      const url = await QRCode.toDataURL(data.qrPayload, {
-        width: 280,
-        margin: 2,
-        color: { dark: '#04120A', light: '#FFFFFF' },
       });
-      setQrDataUrl(url);
-    } catch {
-      setError('Network error while generating pairing QR code.');
+      setQrDataUrl(qrUrl);
+      setSecondsLeft(Math.max(0, Math.round((expiresAt - Date.now()) / 1000)));
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not generate pairing QR code. Check your connection and retry.',
+      );
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -90,13 +137,17 @@ export function LinkDeviceWebPage() {
 
     const poll = setInterval(async () => {
       try {
-        const res = await fetch(`/api/devices/pair/status/${encodeURIComponent(session.pairId)}`);
+        const res = await fetch(`/api/devices/pair/status/${encodeURIComponent(session.pairId)}`, {
+          cache: 'no-store',
+        });
         if (!res.ok) {
           if (res.status === 404) {
             setSession((cur) => (cur ? { ...cur, status: 'expired' } : cur));
           }
           return;
         }
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) return;
         const data = await res.json();
         if (data.status === 'approved') {
           try {
@@ -130,11 +181,22 @@ export function LinkDeviceWebPage() {
     };
   }, [session]);
 
+  const handleCopyCode = async () => {
+    if (!session?.pairingCode) return;
+    try {
+      await navigator.clipboard.writeText(session.pairingCode);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const ss = String(secondsLeft % 60).padStart(2, '0');
 
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--text)]">
+    <div className="flex min-h-[100dvh] flex-col bg-[var(--bg)] text-[var(--text)]">
       <header className="border-b border-[var(--border-subtle)] bg-[var(--bg)]/95">
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
@@ -152,121 +214,134 @@ export function LinkDeviceWebPage() {
                 <Laptop className="h-4 w-4" aria-hidden="true" />
                 HAXCHAT Web · Linked Devices
               </div>
-            <h1 className="font-display text-3xl font-extrabold tracking-tight text-[var(--text)] sm:text-4xl">
-              Link this browser to your HAXCHAT account
-            </h1>
-            <ol className="space-y-3 text-sm text-[var(--text-muted)]">
-              <li className="flex gap-3">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] font-mono-tabular text-xs font-bold text-[var(--text)]">1</span>
-                <span>Open HAXCHAT on your already signed-in phone or device.</span>
-              </li>
-              <li className="flex gap-3">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] font-mono-tabular text-xs font-bold text-[var(--text)]">2</span>
-                <span>Open <strong className="text-[var(--text)]">Profile Menu → Linked Devices</strong>.</span>
-              </li>
-              <li className="flex gap-3">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] font-mono-tabular text-xs font-bold text-[var(--text)]">3</span>
-                <span>Tap <strong className="text-[var(--text)]">Scan QR Code</strong> and point your camera here — or enter the 8-character pairing code manually.</span>
-              </li>
-            </ol>
+              <h1 className="font-display text-3xl font-extrabold tracking-tight text-[var(--text)] sm:text-4xl">
+                Link this browser to your HAXCHAT account
+              </h1>
+              <ol className="space-y-3 text-sm text-[var(--text-muted)]">
+                <li className="flex gap-3">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] font-mono-tabular text-xs font-bold text-[var(--text)]">1</span>
+                  <span>Open HAXCHAT on your already signed-in phone or device.</span>
+                </li>
+                <li className="flex gap-3">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] font-mono-tabular text-xs font-bold text-[var(--text)]">2</span>
+                  <span>Open <strong className="text-[var(--text)]">Profile Menu → Linked Devices</strong>.</span>
+                </li>
+                <li className="flex gap-3">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] font-mono-tabular text-xs font-bold text-[var(--text)]">3</span>
+                  <span>Tap <strong className="text-[var(--text)]">Scan QR Code</strong> and point your camera here — or enter the 8-character pairing code manually.</span>
+                </li>
+              </ol>
 
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4 text-xs leading-relaxed text-[var(--text-muted)]">
-              <p className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
-                <ShieldCheck className="h-4 w-4 text-[var(--accent)]" />
-                Zero raw tokens shared across browsers
-              </p>
-              <p className="mt-1">
-                Pairing registers this browser in your Linked Devices list using a short-lived single-use code. After approving from your phone, sign in on this browser with Google or Email.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap gap-3">
-              <Link
-                to="/login"
-                className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
-              >
-                Sign In Directly
-              </Link>
-            </div>
-          </div>
-
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-6 text-center lg:col-span-5">
-            {loading ? (
-              <div className="flex h-64 flex-col items-center justify-center gap-3 text-sm text-[var(--text-muted)]">
-                <Loader2 className="h-8 w-8 animate-spin text-[var(--accent)]" />
-                <span>Generating secure pairing QR…</span>
-              </div>
-            ) : error ? (
-              <div className="space-y-4 py-8">
-                <p className="text-sm text-[var(--danger)]">{error}</p>
-                <button
-                  type="button"
-                  onClick={() => void createSession()}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
-                >
-                  <RefreshCw className="h-4 w-4" />
-                  Retry
-                </button>
-              </div>
-            ) : session?.status === 'approved' ? (
-              <div className="space-y-4 py-6">
-                <CheckCircle2 className="mx-auto h-14 w-14 text-[var(--accent)]" />
-                <h2 className="font-display text-xl font-bold text-[var(--text)]">Device Linked!</h2>
-                <p className="text-xs text-[var(--text-muted)]">
-                  <strong>{session.deviceName}</strong> has been approved and added to your HAXCHAT Linked Devices list.
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4 text-xs leading-relaxed text-[var(--text-muted)]">
+                <p className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
+                  <ShieldCheck className="h-4 w-4 text-[var(--accent)]" />
+                  Zero raw tokens shared across browsers
                 </p>
+                <p className="mt-1">
+                  Pairing registers this browser in your Linked Devices list using a short-lived single-use code. After approving from your phone, sign in on this browser with Google or Email.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-3">
                 <Link
                   to="/login"
-                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]"
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
                 >
-                  Continue to Sign In
+                  Sign In Directly
                 </Link>
               </div>
-            ) : session?.status === 'expired' ? (
-              <div className="space-y-4 py-8">
-                <Clock className="mx-auto h-12 w-12 text-[var(--text-muted)]" />
-                <h2 className="font-display text-lg font-bold text-[var(--text)]">QR Code Expired</h2>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Pairing codes expire after 2 minutes for your security.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void createSession()}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]"
-                >
-                  <RefreshCw className="h-4 w-4" />
-                  Generate New QR
-                </button>
-              </div>
-            ) : (
-              <>
-                {qrDataUrl && (
-                  <img
-                    src={qrDataUrl}
-                    alt="HAXCHAT linked device pairing QR code"
-                    className="h-60 w-60 rounded-2xl border border-[var(--border)] bg-white p-2.5"
-                  />
-                )}
-                <p className="mt-4 text-xs text-[var(--text-muted)]">Or enter pairing code manually</p>
-                <p className="mt-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2 font-mono-tabular text-lg font-bold tracking-[0.18em] text-[var(--text)]">
-                  {session?.pairingCode}
-                </p>
-                <div className="mt-3 flex items-center gap-2 text-xs text-[var(--text-muted)]">
-                  <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  <span>Expires in <strong className="font-mono-tabular text-[var(--text)]">{mm}:{ss}</strong></span>
+            </div>
+
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-6 text-center lg:col-span-5">
+              {loading ? (
+                <div className="flex h-64 flex-col items-center justify-center gap-3 text-sm text-[var(--text-muted)]">
+                  <Loader2 className="h-8 w-8 animate-spin text-[var(--accent)]" />
+                  <span>Generating secure pairing QR…</span>
                 </div>
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">Requesting browser: {session?.deviceName}</p>
-                <button
-                  type="button"
-                  onClick={() => void createSession()}
-                  className="mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Refresh Code
-                </button>
-              </>
-            )}
-          </div>
+              ) : error ? (
+                <div className="space-y-4 py-8">
+                  <p className="text-sm text-[var(--danger)]">{error}</p>
+                  <button
+                    type="button"
+                    onClick={() => void createSession(true)}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    Retry
+                  </button>
+                </div>
+              ) : session?.status === 'approved' ? (
+                <div className="space-y-4 py-6">
+                  <CheckCircle2 className="mx-auto h-14 w-14 text-[var(--accent)]" />
+                  <h2 className="font-display text-xl font-bold text-[var(--text)]">Device Linked!</h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    <strong>{session.deviceName}</strong> has been approved and added to your HAXCHAT Linked Devices list.
+                  </p>
+                  <Link
+                    to="/login"
+                    className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]"
+                  >
+                    Continue to Sign In
+                  </Link>
+                </div>
+              ) : session?.status === 'expired' ? (
+                <div className="space-y-4 py-8">
+                  <Clock className="mx-auto h-12 w-12 text-[var(--text-muted)]" />
+                  <h2 className="font-display text-lg font-bold text-[var(--text)]">QR Code Expired</h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Pairing codes expire after 2 minutes for your security.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void createSession(true)}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    Generate New QR
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {qrDataUrl && (
+                    <div className="rounded-2xl border border-[var(--border)] bg-white p-3 shadow-sm">
+                      <img
+                        src={qrDataUrl}
+                        alt="HAXCHAT linked device pairing QR code"
+                        width={240}
+                        height={240}
+                        className="block h-56 w-56 sm:h-60 sm:w-60"
+                      />
+                    </div>
+                  )}
+                  <p className="mt-4 text-xs text-[var(--text-muted)]">Or enter pairing code manually</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCode()}
+                    className="mt-1 inline-flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2 font-mono-tabular text-lg font-bold tracking-[0.18em] text-[var(--text)] transition hover:border-[var(--accent)]"
+                  >
+                    <span>{session?.pairingCode}</span>
+                    {copiedCode ? (
+                      <Check className="h-4 w-4 text-[var(--accent)]" aria-label="Copied" />
+                    ) : (
+                      <Copy className="h-4 w-4 text-[var(--text-muted)]" aria-label="Copy code" />
+                    )}
+                  </button>
+                  <div className="mt-3 flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                    <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>Expires in <strong className="font-mono-tabular text-[var(--text)]">{mm}:{ss}</strong></span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">Requesting browser: {session?.deviceName}</p>
+                  <button
+                    type="button"
+                    onClick={() => void createSession(true)}
+                    className="mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Refresh Code
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </section>
       </main>

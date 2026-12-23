@@ -100,6 +100,47 @@ h1, h2, h3, h4, .font-display {
   padding-top: env(safe-area-inset-top, 0px);
 }
 
+/* Smooth animations for built-in animated GIF sticker cards */
+@keyframes hax-wiggle {
+  0%, 100% { transform: rotate(-6deg) scale(1); }
+  50% { transform: rotate(6deg) scale(1.08); }
+}
+@keyframes hax-float {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-5px) scale(1.06); }
+}
+@keyframes hax-pop {
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.18); }
+  65% { transform: scale(0.96); }
+}
+@keyframes hax-shimmer {
+  0% { transform: translateX(-100%) skewX(-18deg); }
+  100% { transform: translateX(220%) skewX(-18deg); }
+}
+
+.hax-anim-wiggle {
+  animation: hax-wiggle 1.4s ease-in-out infinite;
+}
+.hax-anim-float {
+  animation: hax-float 2s ease-in-out infinite;
+}
+.hax-anim-pop {
+  animation: hax-pop 1.6s ease-in-out infinite;
+}
+.hax-anim-spin-slow {
+  animation: spin 6s linear infinite;
+}
+.hax-gif-shine::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
+  animation: hax-shimmer 2.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

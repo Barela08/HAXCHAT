@@ -75,7 +75,12 @@ import { NotificationIcon } from '../components/NotificationIcon';
 import { UserProfileModal } from '../components/UserProfileModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useCall } from '../contexts/CallContext';
-import type { QuickGifCard } from '../lib/emojis';
+import {
+  buildQuickGifText,
+  getGifAnimationClass,
+  parseQuickGifText,
+  type QuickGifCard,
+} from '../lib/emojis';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatDurationSeconds,
@@ -93,9 +98,11 @@ import {
   CHAT_WALLPAPERS,
   getChatWallpaper,
   getWallpaperCss,
+  hasCustomChatWallpaper,
   isGlobalNotificationsEnabled,
   parseCallLogText,
   parseLocationText,
+  resetChatWallpaper,
   setChatWallpaper,
   setGlobalNotificationsEnabled,
   type CallLogMeta,
@@ -199,6 +206,7 @@ export function ChatsPage() {
   const [peerCalls, setPeerCalls] = useState<CallRecord[]>([]);
   const [showPeerProfile, setShowPeerProfile] = useState(false);
   const [wallpaper, setWallpaper] = useState<ChatWallpaperSetting>(() => getChatWallpaper());
+  const [hasPerChatWp, setHasPerChatWp] = useState(false);
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const wallpaperFileRef = useRef<HTMLInputElement>(null);
   const [showLocationModal, setShowLocationModal] = useState(false);
@@ -298,15 +306,21 @@ export function ChatsPage() {
     return unsub;
   }, [uid, user?.emailVerified]);
 
-  // Sync live wallpaper and master notification state from Settings
+  // Sync per-chat wallpaper (with global fallback) and master notification state
+  useEffect(() => {
+    setWallpaper(getChatWallpaper(activeConvId));
+    setHasPerChatWp(activeConvId ? hasCustomChatWallpaper(activeConvId) : false);
+  }, [activeConvId]);
+
   useEffect(() => {
     const onPrefs = () => {
-      setWallpaper(getChatWallpaper());
+      setWallpaper(getChatWallpaper(activeConvId));
+      setHasPerChatWp(activeConvId ? hasCustomChatWallpaper(activeConvId) : false);
       setMasterNotifsOn(isGlobalNotificationsEnabled());
     };
     window.addEventListener('haxchat:prefs-updated', onPrefs);
     return () => window.removeEventListener('haxchat:prefs-updated', onPrefs);
-  }, []);
+  }, [activeConvId]);
 
   // Stop active GPS watcher on unmount
   useEffect(() => {
@@ -842,7 +856,57 @@ export function ChatsPage() {
         unreadCount: increment(1),
         updatedAt: serverTimestamp(),
       });
-      await batch.commit();
+      try {
+        await batch.commit();
+      } catch (batchErr) {
+        const code =
+          typeof batchErr === 'object' && batchErr !== null && 'code' in batchErr
+            ? String((batchErr as { code?: unknown }).code)
+            : '';
+        // If peer/own chat inbox doc was missing, still save the message cleanly
+        if (code === 'not-found') {
+          const fallbackBatch = writeBatch(db);
+          fallbackBatch.set(msgRef, {
+            messageId: msgId,
+            conversationId: activeConvId,
+            senderId: uid,
+            messageType: msgType,
+            text: msgText.slice(0, MESSAGE_TEXT_MAX),
+            replyTo: isFirstInBatch ? replyTo || null : null,
+            attachment,
+            reactions: {},
+            forwarded: false,
+            edited: false,
+            deleted: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          fallbackBatch.update(doc(db, 'conversations', activeConvId), convUpdate);
+          fallbackBatch.set(
+            doc(db, 'users', uid, 'chats', activeConvId),
+            {
+              ownerUid: uid,
+              conversationId: activeConvId,
+              peerUid: activeChat.peerUid,
+              peerUsername: activeChat.peerUsername,
+              peerDisplayName: activeChat.peerDisplayName,
+              ...(activeChat.peerPhotoURL ? { peerPhotoURL: activeChat.peerPhotoURL } : {}),
+              lastMessageText: shortPreview,
+              lastMessageSenderId: uid,
+              lastMessageType: msgType,
+              unreadCount: 0,
+              pinned: activeChat.pinned ?? false,
+              archived: activeChat.archived ?? false,
+              muted: activeChat.muted ?? false,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+          await fallbackBatch.commit();
+        } else {
+          throw batchErr;
+        }
+      }
 
       // Dispatch idempotent real notification to recipient (no private message content leaked in body)
       if (isFirstInBatch) {
@@ -897,9 +961,10 @@ export function ChatsPage() {
         try {
           const { downloadUrl, dataUrl, storagePath } = await handle.promise;
           const mappedType: MessageType = item.category === 'photo' ? 'image' : item.category;
+          const isCompressedPhoto = item.category === 'photo';
           const meta: AttachmentMeta = {
             name: sanitizeFileName(item.name),
-            mimeType: item.category === 'photo' ? 'image/jpeg' : item.mimeType,
+            mimeType: isCompressedPhoto ? 'image/jpeg' : item.mimeType,
             size: item.size,
             category: item.category,
             ...(downloadUrl ? { downloadUrl } : {}),
@@ -931,6 +996,7 @@ export function ChatsPage() {
             prev.map((f) => (f.id === item.id ? { ...f, status: 'error', error: friendly } : f)),
           );
           setComposerError(friendly);
+          notify(friendly);
         } finally {
           uploadHandlesRef.current.delete(item.id);
         }
@@ -969,27 +1035,52 @@ export function ChatsPage() {
 
     const accepted: StagedAttachment[] = [];
     for (const file of arr) {
-      const check = validateAttachmentFile(file, category);
+      const lowerMime = (file.type || '').toLowerCase();
+      // Auto-route animated GIF picked from mobile photo gallery into gif category
+      const effectiveCategory: Exclude<MediaCategory, 'voice'> =
+        category === 'photo' && (lowerMime === 'image/gif' || /\.gif$/i.test(file.name))
+          ? 'gif'
+          : category;
+      const safeOriginalName =
+        file.name && file.name.trim()
+          ? file.name
+          : effectiveCategory === 'photo'
+            ? `photo_${Date.now()}.jpg`
+            : `file_${Date.now()}`;
+      const normalizedFile =
+        safeOriginalName === file.name
+          ? file
+          : new File([file], safeOriginalName, { type: file.type || 'image/jpeg' });
+
+      const check = validateAttachmentFile(normalizedFile, effectiveCategory);
       if (!check.valid) {
         setComposerError(check.error || 'Unsupported file.');
+        notify(check.error || 'Unsupported file.');
         continue;
       }
-      const magic = await verifyFileMagicBytes(file, category);
+      const magic = await verifyFileMagicBytes(normalizedFile, effectiveCategory);
       if (!magic.valid) {
         setComposerError(magic.error || 'File content verification failed.');
+        notify(magic.error || 'File content verification failed.');
         continue;
       }
       const previewUrl =
-        category === 'photo' || category === 'gif' || category === 'video' || category === 'audio'
-          ? URL.createObjectURL(file)
+        effectiveCategory === 'photo' ||
+        effectiveCategory === 'gif' ||
+        effectiveCategory === 'video' ||
+        effectiveCategory === 'audio'
+          ? URL.createObjectURL(normalizedFile)
           : undefined;
       accepted.push({
         id: generateSafeId('stg'),
-        category,
-        file,
-        name: sanitizeFileName(file.name),
-        mimeType: file.type || MEDIA_RULES[category].allowedMimeTypes[0] || 'application/octet-stream',
-        size: file.size,
+        category: effectiveCategory,
+        file: normalizedFile,
+        name: sanitizeFileName(normalizedFile.name),
+        mimeType:
+          normalizedFile.type ||
+          MEDIA_RULES[effectiveCategory].allowedMimeTypes[0] ||
+          'application/octet-stream',
+        size: normalizedFile.size,
         previewUrl,
         progress: 0,
         status: 'pending',
@@ -1451,7 +1542,7 @@ export function ChatsPage() {
         conversationId: activeConvId,
         senderId: uid,
         messageType: 'text',
-        text: `${card.emoji} ${card.caption}`,
+        text: buildQuickGifText(card),
         replyTo: null,
         attachment: null,
         reactions: {},
@@ -1493,7 +1584,7 @@ export function ChatsPage() {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxW = 1080;
+        const maxW = 900;
         const scale = img.width > maxW ? maxW / img.width : 1;
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(img.width * scale);
@@ -1503,11 +1594,16 @@ export function ChatsPage() {
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const next: ChatWallpaperSetting = {
           presetId: 'custom',
-          customDataUrl: canvas.toDataURL('image/jpeg', 0.72),
+          customDataUrl: canvas.toDataURL('image/jpeg', 0.65),
         };
-        setWallpaper(next);
-        setChatWallpaper(next);
-        notify('Chat wallpaper updated!');
+        const saved = setChatWallpaper(next, activeConvId || undefined);
+        if (saved) {
+          setWallpaper(next);
+          if (activeConvId) setHasPerChatWp(true);
+          notify('Wallpaper updated for this chat!');
+        } else {
+          notify('Storage is full — try a smaller photo or a preset wallpaper.');
+        }
       };
       img.src = String(reader.result);
     };
@@ -2064,14 +2160,15 @@ export function ChatsPage() {
                     const status = isMine ? getMessageStatus(m) : 'sent';
                     const reactions = Object.entries(m.reactions || {});
                     const locPayload = !m.deleted ? parseLocationText(m.text) : null;
+                    const quickGifCard = !m.deleted ? parseQuickGifText(m.text) : null;
                     return (
                       <div key={m.messageId} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                         {m.deleted ? (
                           <DeletedMessageBubble timeLabel={createdMs ? formatMessageTime(createdMs) : 'now'} />
                         ) : (
-                        <div className={`group relative flex max-w-[82%] items-start gap-1.5 sm:max-w-[68%] ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
+                        <div className={`group relative flex max-w-[88%] items-start gap-1.5 sm:max-w-[72%] lg:max-w-[65%] ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
                           <div
-                            className={`rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                            className={`min-w-0 max-w-full overflow-hidden rounded-2xl px-3 py-2.5 text-sm leading-relaxed sm:px-3.5 ${
                               isMine
                                 ? 'border border-[#39E879]/35 bg-[#10261D] text-[#F2F7F4]'
                                 : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]'
@@ -2097,38 +2194,39 @@ export function ChatsPage() {
                                     name: m.attachment!.name,
                                   })
                                 }
-                                className="mb-2 block overflow-hidden rounded-xl"
+                                className="mb-2 block w-full max-w-[min(74vw,320px)] overflow-hidden rounded-xl bg-black/15"
                                 aria-label={`View ${m.messageType === 'gif' ? 'GIF' : 'photo'}: ${m.attachment.name}`}
                               >
                                 <img
                                   src={m.attachment.downloadUrl || m.attachment.dataUrl}
                                   alt={m.attachment.name}
-                                  className="max-h-64 w-auto rounded-xl object-cover"
+                                  loading="lazy"
+                                  className="max-h-72 w-full rounded-xl object-cover"
                                 />
                               </button>
                             )}
                             {m.attachment && m.messageType === 'video' && (m.attachment.downloadUrl || m.attachment.dataUrl) && (
-                              <div className="mb-2 overflow-hidden rounded-xl bg-black">
+                              <div className="mb-2 w-full max-w-[min(74vw,320px)] overflow-hidden rounded-xl bg-black">
                                 <video
                                   src={m.attachment.downloadUrl || m.attachment.dataUrl}
                                   controls
                                   preload="metadata"
-                                  className="max-h-64 w-full max-w-xs"
+                                  className="max-h-72 w-full"
                                 />
                               </div>
                             )}
                             {m.attachment && (m.messageType === 'audio' || m.messageType === 'voice') && (m.attachment.downloadUrl || m.attachment.dataUrl) && (
                               <div className={`mb-1.5 rounded-xl p-2 ${isMine ? 'bg-black/25' : 'bg-[var(--surface-2)]'}`}>
                                 <div className="mb-1 flex items-center justify-between gap-2 text-[11px] opacity-85">
-                                  <span className="inline-flex items-center gap-1 font-medium">
-                                    {m.messageType === 'voice' ? <Mic className="h-3.5 w-3.5 text-[#39E879]" /> : <Music className="h-3.5 w-3.5 text-[#00C8D7]" />}
-                                    {m.messageType === 'voice' ? 'Voice message' : m.attachment.name}
+                                  <span className="inline-flex items-center gap-1 font-medium truncate">
+                                    {m.messageType === 'voice' ? <Mic className="h-3.5 w-3.5 shrink-0 text-[#39E879]" /> : <Music className="h-3.5 w-3.5 shrink-0 text-[#00C8D7]" />}
+                                    <span className="truncate">{m.messageType === 'voice' ? 'Voice message' : m.attachment.name}</span>
                                   </span>
                                   {m.attachment.durationSeconds ? (
-                                    <span className="font-mono-tabular">{formatDurationSeconds(m.attachment.durationSeconds)}</span>
+                                    <span className="shrink-0 font-mono-tabular">{formatDurationSeconds(m.attachment.durationSeconds)}</span>
                                   ) : null}
                                 </div>
-                                <audio src={m.attachment.downloadUrl || m.attachment.dataUrl} controls preload="metadata" className="h-9 w-56 max-w-full" />
+                                <audio src={m.attachment.downloadUrl || m.attachment.dataUrl} controls preload="metadata" className="h-9 w-full min-w-[200px] max-w-[280px]" />
                               </div>
                             )}
                             {m.attachment && m.messageType === 'document' && (
@@ -2160,11 +2258,35 @@ export function ChatsPage() {
                                 isMine={isMine}
                                 onStopLive={() => void stopLiveLocation(m.messageId)}
                               />
+                            ) : quickGifCard ? (
+                              <div
+                                className={`hax-gif-shine relative flex w-[min(62vw,210px)] flex-col items-center justify-center gap-1 overflow-hidden rounded-xl bg-gradient-to-br ${quickGifCard.gradient} px-4 py-4 text-center text-white shadow-lg`}
+                              >
+                                <span className="absolute right-1.5 top-1.5 rounded bg-black/30 px-1.5 py-[1px] text-[9px] font-extrabold uppercase tracking-wider text-white/95">
+                                  GIF
+                                </span>
+                                <span className="relative flex items-center justify-center">
+                                  <span className={`inline-block text-4xl leading-none drop-shadow ${getGifAnimationClass(quickGifCard.animation)}`}>
+                                    {quickGifCard.emoji}
+                                  </span>
+                                  {quickGifCard.subEmoji && (
+                                    <span className="absolute -right-4 -top-1 text-base drop-shadow">
+                                      {quickGifCard.subEmoji}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="mt-1 font-display text-sm font-extrabold tracking-wide drop-shadow">
+                                  {quickGifCard.label}
+                                </span>
+                                <span className="text-[11px] font-medium text-white/90">
+                                  {quickGifCard.caption}
+                                </span>
+                              </div>
                             ) : (
                               m.text && <p className="whitespace-pre-wrap break-words">{m.text}</p>
                             )}
                             <div className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${isMine ? 'text-white/65' : 'text-[var(--text-muted)]'}`}>
-                              {m.edited && !locPayload && <span>edited</span>}
+                              {m.edited && !locPayload && !quickGifCard && <span>edited</span>}
                               <span className="font-mono-tabular">{createdMs ? formatMessageTime(createdMs) : 'now'}</span>
                               {isMine && <MessageStatusIcon status={status} size={14} />}
                             </div>
@@ -2302,7 +2424,7 @@ export function ChatsPage() {
                     {stagedFiles.map((sf) => (
                       <div
                         key={sf.id}
-                        className="relative flex w-44 shrink-0 flex-col gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-2 text-xs"
+                        className="relative flex w-36 shrink-0 flex-col gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-2 text-xs sm:w-44"
                       >
                         <button
                           type="button"
@@ -2313,7 +2435,7 @@ export function ChatsPage() {
                           <X className="h-3 w-3" />
                         </button>
                         {(sf.category === 'photo' || sf.category === 'gif') && sf.previewUrl ? (
-                          <img src={sf.previewUrl} alt={sf.name} className="h-20 w-full rounded-lg object-cover" />
+                          <img src={sf.previewUrl} alt={sf.name} className="h-20 w-full rounded-lg object-cover bg-black/10" />
                         ) : sf.category === 'video' ? (
                           <div className="flex h-20 items-center justify-center rounded-lg bg-[var(--surface-2)] text-[#00C8D7]">
                             <Film className="h-7 w-7" />
@@ -2333,17 +2455,25 @@ export function ChatsPage() {
                           {sf.durationSeconds ? ` · ${formatDurationSeconds(sf.durationSeconds)}` : ''}
                         </p>
                         {sf.status === 'uploading' && (
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-                            <div
-                              className="h-full bg-[var(--accent)] transition-all"
-                              style={{ width: `${sf.progress}%` }}
-                            />
+                          <div className="space-y-0.5">
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+                              <div
+                                className="h-full bg-[var(--accent)] transition-all"
+                                style={{ width: `${sf.progress}%` }}
+                              />
+                            </div>
+                            <p className="text-[10px] font-medium text-[var(--accent)]">
+                              Sending {sf.progress}%…
+                            </p>
                           </div>
                         )}
                         {sf.status === 'error' && (
-                          <div className="flex items-center gap-1 text-[10px] text-[var(--danger)]">
+                          <div
+                            title={sf.error || 'Failed to send'}
+                            className="flex items-center gap-1 text-[10px] text-[var(--danger)]"
+                          >
                             <RotateCcw className="h-3 w-3 shrink-0" />
-                            <span className="truncate">Failed — Send to retry</span>
+                            <span className="truncate">{sf.error ? sf.error : 'Failed — Send to retry'}</span>
                           </div>
                         )}
                       </div>
@@ -2378,7 +2508,7 @@ export function ChatsPage() {
                 onSendQuickGif={(card) => void handleSendQuickGif(card)}
               />
 
-              <form onSubmit={handleSend} className="flex items-end gap-1 sm:gap-2">
+              <form onSubmit={handleSend} className="flex items-end gap-1 sm:gap-1.5">
                 <input ref={photoInputRef} type="file" accept={MEDIA_RULES.photo.accept} multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'photo'); e.target.value = ''; }} />
                 <input ref={videoInputRef} type="file" accept={MEDIA_RULES.video.accept} multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'video'); e.target.value = ''; }} />
                 <input ref={gifInputRef} type="file" accept={MEDIA_RULES.gif.accept} className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'gif'); e.target.value = ''; }} />
@@ -2397,13 +2527,13 @@ export function ChatsPage() {
                     }
                   }}
                   aria-label="Toggle emoji picker"
-                  className={`flex h-11 w-9 shrink-0 items-center justify-center rounded-xl transition sm:w-10 ${
+                  className={`flex h-10 w-8 shrink-0 items-center justify-center rounded-xl transition sm:h-11 sm:w-10 ${
                     showEmojiPicker && pickerInitialTab === 'emoji'
                       ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
                       : 'text-[var(--text-muted)] hover:bg-[var(--surface-2)]'
                   }`}
                 >
-                  <Smile className="h-5 w-5" />
+                  <Smile className="h-[19px] w-[19px] sm:h-5 sm:w-5" />
                 </button>
                 <button
                   type="button"
@@ -2418,9 +2548,19 @@ export function ChatsPage() {
                   }}
                   disabled={composerLocked}
                   aria-label="Open GIF picker"
-                  className="flex h-11 w-9 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--surface-2)] disabled:opacity-40 sm:w-10"
+                  className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--surface-2)] disabled:opacity-40 sm:h-11 sm:w-10"
                 >
-                  <GifLogoIcon size={24} active={showEmojiPicker && pickerInitialTab === 'gif'} />
+                  <GifLogoIcon size={22} active={showEmojiPicker && pickerInitialTab === 'gif'} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  disabled={composerLocked}
+                  aria-label="Send photo"
+                  title="Send photo"
+                  className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--accent)] disabled:opacity-40 sm:h-11 sm:w-10"
+                >
+                  <ImageIcon className="h-[19px] w-[19px] sm:h-5 sm:w-5" />
                 </button>
                 <button
                   type="button"
@@ -2428,11 +2568,11 @@ export function ChatsPage() {
                   disabled={composerLocked}
                   aria-label="Open attachment menu"
                   aria-expanded={showAttachMenu}
-                  className={`flex h-11 w-9 shrink-0 items-center justify-center rounded-xl transition disabled:opacity-40 sm:w-10 ${
+                  className={`flex h-10 w-8 shrink-0 items-center justify-center rounded-xl transition disabled:opacity-40 sm:h-11 sm:w-10 ${
                     showAttachMenu ? 'bg-[var(--accent)]/15 text-[var(--accent)]' : 'text-[var(--text-muted)] hover:bg-[var(--surface-2)]'
                   }`}
                 >
-                  <Paperclip className="h-5 w-5" />
+                  <Paperclip className="h-[19px] w-[19px] sm:h-5 sm:w-5" />
                 </button>
                 <input
                   type="text"
@@ -2448,17 +2588,17 @@ export function ChatsPage() {
                           ? 'Waiting for request acceptance…'
                           : isDeclined
                             ? 'Request declined'
-                            : 'Write a message…'
+                            : 'Message…'
                   }
                   aria-label="Message input"
                   maxLength={MESSAGE_TEXT_MAX}
-                  className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
+                  className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50 sm:min-h-[44px] sm:px-3.5"
                 />
                 <button
                   type="submit"
                   disabled={sending || composerLocked || (!draft.trim() && stagedFiles.length === 0)}
                   aria-label={editingMsg ? 'Save edited message' : 'Send message'}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-40"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-40 sm:h-11 sm:w-11"
                 >
                   <Send className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -2742,7 +2882,7 @@ export function ChatsPage() {
         </div>
       )}
 
-      {/* Quick Chat Wallpaper Picker Modal */}
+      {/* Per-Chat Wallpaper Picker Modal */}
       {showWallpaperModal && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
@@ -2755,11 +2895,20 @@ export function ChatsPage() {
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md space-y-4 rounded-t-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl sm:rounded-3xl"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="flex items-center gap-2 font-display text-lg font-bold">
-                <Palette className="h-5 w-5 text-[var(--accent)]" />
-                Chat Wallpaper
-              </h3>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="flex items-center gap-2 font-display text-lg font-bold">
+                  <Palette className="h-5 w-5 shrink-0 text-[var(--accent)]" />
+                  <span className="truncate">
+                    {activeChat ? `Wallpaper: ${activeChat.peerDisplayName}` : 'Chat Wallpaper'}
+                  </span>
+                </h3>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  {hasPerChatWp
+                    ? 'Custom wallpaper applied only to this chat.'
+                    : 'Using global default wallpaper. Changes here apply only to this chat.'}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowWallpaperModal(false)}
@@ -2778,9 +2927,10 @@ export function ChatsPage() {
                     type="button"
                     onClick={() => {
                       const next: ChatWallpaperSetting = { presetId: wp.id };
+                      setChatWallpaper(next, activeConvId || undefined);
                       setWallpaper(next);
-                      setChatWallpaper(next);
-                      notify(`Wallpaper: ${wp.name}`);
+                      if (activeConvId) setHasPerChatWp(true);
+                      notify(`Set ${wp.name} for this chat`);
                     }}
                     className={`overflow-hidden rounded-xl border text-left transition ${
                       active ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/40' : 'border-[var(--border)]'
@@ -2810,8 +2960,35 @@ export function ChatsPage() {
               className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs font-semibold hover:border-[var(--accent)]"
             >
               <ImageIcon className="h-4 w-4" />
-              Upload Custom Wallpaper Photo
+              Upload Photo for This Chat
             </button>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const ok = setChatWallpaper(wallpaper);
+                  notify(ok ? 'Applied this wallpaper to all default chats!' : 'Could not save global wallpaper.');
+                }}
+                className="min-h-[38px] flex-1 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/18"
+              >
+                Apply to All Chats
+              </button>
+              {hasPerChatWp && activeConvId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetChatWallpaper(activeConvId);
+                    setHasPerChatWp(false);
+                    setWallpaper(getChatWallpaper());
+                    notify('Reset this chat to default wallpaper.');
+                  }}
+                  className="min-h-[38px] rounded-xl border border-[var(--border)] px-3 text-[11px] font-semibold text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                >
+                  Reset to Default
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

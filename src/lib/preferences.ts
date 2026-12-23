@@ -10,13 +10,16 @@ export type RingtoneId =
   | 'soft_harp'
   | 'digital_ring'
   | 'retro_phone'
+  | 'custom'
   | 'silent';
 
 export interface RingtonePreset {
-  id: RingtoneId;
+  id: Exclude<RingtoneId, 'custom'>;
   name: string;
   description: string;
 }
+
+export const DEFAULT_MESSAGE_TUNE_NAME = 'HAXCHAT Signature Chime';
 
 export const RINGTONE_PRESETS: RingtonePreset[] = [
   { id: 'classic_chime', name: 'Classic Chime', description: 'Warm ascending 3-note chime' },
@@ -142,14 +145,127 @@ export const CHAT_WALLPAPERS: WallpaperPreset[] = [
 ];
 
 const KEY_RINGTONE = 'haxchat_ringtone';
+const KEY_CUSTOM_RINGTONE_META = 'haxchat_custom_ringtone_meta';
 const KEY_WALLPAPER = 'haxchat_chat_wallpaper';
 const KEY_WALLPAPER_CUSTOM = 'haxchat_chat_wallpaper_custom';
+const KEY_WALLPAPER_PER_CHAT = 'haxchat_chat_wallpaper_map_v1';
 const KEY_NOTIF_MASTER = 'haxchat_notifications_master';
 const KEY_RECENT_EMOJIS = 'haxchat_recent_emojis';
+
+const CUSTOM_AUDIO_DB = 'haxchat_media_prefs_db';
+const CUSTOM_AUDIO_STORE = 'ringtones';
+const CUSTOM_AUDIO_KEY = 'call_ringtone_custom';
+
+export interface CustomRingtoneMeta {
+  name: string;
+  size: number;
+  mimeType: string;
+}
+
+function openAudioDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(CUSTOM_AUDIO_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(CUSTOM_AUDIO_STORE)) {
+        db.createObjectStore(CUSTOM_AUDIO_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB unavailable'));
+  });
+}
+
+export async function saveCustomRingtone(file: File): Promise<CustomRingtoneMeta> {
+  const maxBytes = 8 * 1024 * 1024; // 8 MB max audio file
+  if (file.size > maxBytes) {
+    throw new Error('Ringtone file must be 8 MB or smaller.');
+  }
+  const db = await openAudioDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(CUSTOM_AUDIO_STORE, 'readwrite');
+    tx.objectStore(CUSTOM_AUDIO_STORE).put(file, CUSTOM_AUDIO_KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Failed to save ringtone'));
+  });
+  db.close();
+  const meta: CustomRingtoneMeta = {
+    name: file.name || 'Custom Ringtone',
+    size: file.size,
+    mimeType: file.type || 'audio/mpeg',
+  };
+  try {
+    localStorage.setItem(KEY_CUSTOM_RINGTONE_META, JSON.stringify(meta));
+    localStorage.setItem(KEY_RINGTONE, 'custom');
+    window.dispatchEvent(
+      new CustomEvent('haxchat:prefs-updated', { detail: { ringtone: 'custom', customRingtoneMeta: meta } }),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+  return meta;
+}
+
+export function getCustomRingtoneMeta(): CustomRingtoneMeta | null {
+  try {
+    const raw = localStorage.getItem(KEY_CUSTOM_RINGTONE_META);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CustomRingtoneMeta;
+    if (parsed && typeof parsed.name === 'string') return parsed;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function getCustomRingtoneBlobUrl(): Promise<string | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  try {
+    const db = await openAudioDb();
+    const blob = await new Promise<Blob | undefined>((resolve, reject) => {
+      const tx = db.transaction(CUSTOM_AUDIO_STORE, 'readonly');
+      const req = tx.objectStore(CUSTOM_AUDIO_STORE).get(CUSTOM_AUDIO_KEY);
+      req.onsuccess = () => resolve(req.result as Blob | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (!blob) return null;
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+export async function removeCustomRingtone(): Promise<void> {
+  try {
+    const db = await openAudioDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CUSTOM_AUDIO_STORE, 'readwrite');
+      tx.objectStore(CUSTOM_AUDIO_STORE).delete(CUSTOM_AUDIO_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.removeItem(KEY_CUSTOM_RINGTONE_META);
+    if (localStorage.getItem(KEY_RINGTONE) === 'custom') {
+      localStorage.setItem(KEY_RINGTONE, 'emerald_pulse');
+    }
+    window.dispatchEvent(
+      new CustomEvent('haxchat:prefs-updated', { detail: { ringtone: getSelectedRingtone(), customRingtoneMeta: null } }),
+    );
+  } catch {
+    // ignore
+  }
+}
 
 export function getSelectedRingtone(): RingtoneId {
   try {
     const val = localStorage.getItem(KEY_RINGTONE) as RingtoneId | null;
+    if (val === 'custom' && getCustomRingtoneMeta()) return 'custom';
     if (val && RINGTONE_PRESETS.some((r) => r.id === val)) return val;
   } catch {
     // ignore storage errors
@@ -171,8 +287,34 @@ export interface ChatWallpaperSetting {
   customDataUrl?: string;
 }
 
-export function getChatWallpaper(): ChatWallpaperSetting {
+function readPerChatWallpaperMap(): Record<string, ChatWallpaperSetting> {
   try {
+    const raw = localStorage.getItem(KEY_WALLPAPER_PER_CHAT);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, ChatWallpaperSetting>;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export function hasCustomChatWallpaper(conversationId: string): boolean {
+  if (!conversationId) return false;
+  const map = readPerChatWallpaperMap();
+  return Boolean(map[conversationId]);
+}
+
+export function getChatWallpaper(conversationId?: string): ChatWallpaperSetting {
+  try {
+    if (conversationId) {
+      const perChat = readPerChatWallpaperMap()[conversationId];
+      if (perChat) {
+        if (perChat.presetId === 'custom' && perChat.customDataUrl) return perChat;
+        if (CHAT_WALLPAPERS.some((w) => w.id === perChat.presetId)) return perChat;
+      }
+    }
     const presetId = (localStorage.getItem(KEY_WALLPAPER) as WallpaperPresetId | null) || 'default';
     const customDataUrl = localStorage.getItem(KEY_WALLPAPER_CUSTOM) || undefined;
     if (presetId === 'custom' && customDataUrl) {
@@ -187,19 +329,44 @@ export function getChatWallpaper(): ChatWallpaperSetting {
   return { presetId: 'default' };
 }
 
-export function setChatWallpaper(setting: ChatWallpaperSetting): void {
+export function setChatWallpaper(setting: ChatWallpaperSetting, conversationId?: string): boolean {
   try {
-    localStorage.setItem(KEY_WALLPAPER, setting.presetId);
-    if (setting.customDataUrl !== undefined) {
-      if (setting.customDataUrl) {
-        localStorage.setItem(KEY_WALLPAPER_CUSTOM, setting.customDataUrl);
-      } else {
-        localStorage.removeItem(KEY_WALLPAPER_CUSTOM);
+    if (conversationId) {
+      const map = readPerChatWallpaperMap();
+      map[conversationId] = setting;
+      localStorage.setItem(KEY_WALLPAPER_PER_CHAT, JSON.stringify(map));
+    } else {
+      localStorage.setItem(KEY_WALLPAPER, setting.presetId);
+      if (setting.customDataUrl !== undefined) {
+        if (setting.customDataUrl) {
+          localStorage.setItem(KEY_WALLPAPER_CUSTOM, setting.customDataUrl);
+        } else {
+          localStorage.removeItem(KEY_WALLPAPER_CUSTOM);
+        }
       }
     }
-    window.dispatchEvent(new CustomEvent('haxchat:prefs-updated', { detail: { wallpaper: setting } }));
+    window.dispatchEvent(
+      new CustomEvent('haxchat:prefs-updated', { detail: { wallpaper: setting, conversationId } }),
+    );
+    return true;
   } catch {
-    // ignore quota errors
+    return false;
+  }
+}
+
+export function resetChatWallpaper(conversationId: string): void {
+  if (!conversationId) return;
+  try {
+    const map = readPerChatWallpaperMap();
+    if (map[conversationId]) {
+      delete map[conversationId];
+      localStorage.setItem(KEY_WALLPAPER_PER_CHAT, JSON.stringify(map));
+      window.dispatchEvent(
+        new CustomEvent('haxchat:prefs-updated', { detail: { conversationId, reset: true } }),
+      );
+    }
+  } catch {
+    // ignore
   }
 }
 
