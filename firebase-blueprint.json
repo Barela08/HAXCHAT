@@ -28,6 +28,10 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "maxLength": 254 },
+        "phoneCountryCode": { "type": "string", "maxLength": 8 },
+        "phoneNumber": { "type": "string", "maxLength": 20 },
+        "phoneHash": { "type": "string", "maxLength": 80 },
+        "phoneVisibility": { "type": "string", "enum": ["nobody", "contacts"] },
         "notificationSettings": { "type": "object" },
         "e2eeStatus": { "type": "string", "enum": ["pending"] },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -264,7 +268,7 @@
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorEmail": { "type": "string", "maxLength": 254 },
         "action": { "type": "string", "maxLength": 64 },
-        "targetType": { "type": "string", "enum": ["user", "report", "community", "pwa", "platform", "admin"] },
+        "targetType": { "type": "string", "enum": ["user", "report", "community", "pwa", "platform", "admin", "privacy", "grievance"] },
         "targetId": { "type": "string", "maxLength": 128 },
         "summary": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -355,6 +359,77 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["messageId", "senderUid", "senderRole", "senderName", "text", "createdAt"]
+    },
+    "ConsentRecord": {
+      "title": "ConsentRecord",
+      "description": "Immutable append-only DPDP Act 2023 consent audit record.",
+      "type": "object",
+      "properties": {
+        "consentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "purposeId": { "type": "string", "enum": ["core_service_notice", "age_policy_ack", "promotional_comms", "contact_discovery", "optional_analytics", "personalized_recommendations"] },
+        "noticeVersion": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["granted", "withdrawn", "not_granted"] },
+        "action": { "type": "string", "enum": ["grant", "withdraw", "decline"] },
+        "method": { "type": "string", "enum": ["registration_form", "google_setup", "privacy_settings", "contacts_prompt", "data_rights"] },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "withdrawnAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["consentId", "uid", "purposeId", "noticeVersion", "status", "action", "method", "timestamp"]
+    },
+    "DataRightsRequest": {
+      "title": "DataRightsRequest",
+      "description": "DPDP Data Principal rights request tracked per user.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "email": { "type": "string", "maxLength": 254 },
+        "requestType": { "type": "string", "enum": ["access_export", "correction", "completion", "erasure", "consent_withdrawal", "nomination"] },
+        "details": { "type": "string", "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["submitted", "in_review", "completed", "rejected"] },
+        "adminNotes": { "type": "string", "maxLength": 1000 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "uid", "username", "requestType", "details", "status", "createdAt", "updatedAt"]
+    },
+    "GrievanceRecord": {
+      "title": "GrievanceRecord",
+      "description": "DPDP grievance complaint with reference ID and response history.",
+      "type": "object",
+      "properties": {
+        "grievanceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "referenceId": { "type": "string", "maxLength": 40 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "contactEmail": { "type": "string", "maxLength": 254 },
+        "category": { "type": "string", "enum": ["privacy_issue", "incorrect_data", "consent_problem", "deletion_request", "security_incident", "other"] },
+        "subject": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "acknowledged", "in_review", "resolved", "closed"] },
+        "responses": { "type": "array" },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["grievanceId", "referenceId", "uid", "username", "category", "subject", "description", "status", "createdAt", "updatedAt"]
+    },
+    "PhoneIndexEntry": {
+      "title": "PhoneIndexEntry",
+      "description": "Opt-in SHA-256 phone hash lookup entry (get-only, list denied).",
+      "type": "object",
+      "properties": {
+        "phoneHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoURL": { "type": "string", "maxLength": 120000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["phoneHash", "uid", "username", "displayName", "updatedAt"]
     }
   },
   "firestore": {
@@ -363,6 +438,10 @@
     "/users/{uid}/chats/{conversationId}": { "schema": { "$ref": "#/entities/UserChatMeta" }, "description": "Per-user inbox metadata" },
     "/users/{uid}/blocks/{blockedUid}": { "schema": { "$ref": "#/entities/BlockEntry" }, "description": "Blocked users" },
     "/users/{uid}/linkedDevices/{deviceId}": { "schema": { "$ref": "#/entities/LinkedDevice" }, "description": "Owner-only linked companion devices" },
+    "/userConsent/{uid}/records/{consentId}": { "schema": { "$ref": "#/entities/ConsentRecord" }, "description": "Immutable DPDP consent audit records" },
+    "/dataRightsRequests/{requestId}": { "schema": { "$ref": "#/entities/DataRightsRequest" }, "description": "DPDP data rights requests" },
+    "/grievances/{grievanceId}": { "schema": { "$ref": "#/entities/GrievanceRecord" }, "description": "DPDP grievance complaints" },
+    "/phoneIndex/{phoneHash}": { "schema": { "$ref": "#/entities/PhoneIndexEntry" }, "description": "Opt-in SHA-256 phone discovery lookup" },
     "/supportChats/{ownerUid}": { "schema": { "$ref": "#/entities/SupportThread" }, "description": "User to admin help chat thread" },
     "/supportChats/{ownerUid}/messages/{messageId}": { "schema": { "$ref": "#/entities/SupportMessage" }, "description": "Help chat messages" },
     "/usernames/{usernameLowercase}": { "schema": { "$ref": "#/entities/UsernameReservation" }, "description": "Unique username registry" },

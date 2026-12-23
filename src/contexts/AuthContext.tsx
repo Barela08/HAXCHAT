@@ -26,8 +26,10 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { recordRegistrationConsents, removePhoneIndex, syncPhoneIndex } from '../lib/consentService';
 import { mapAuthError } from '../lib/errors';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import type { ConsentPurposeId } from '../lib/privacy';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   DEFAULT_PRIVACY_SETTINGS,
@@ -47,6 +49,7 @@ interface RegisterParams {
   username: string;
   email: string;
   password: string;
+  consents?: Record<ConsentPurposeId, boolean>;
 }
 
 interface AuthContextValue {
@@ -63,7 +66,11 @@ interface AuthContextValue {
   registerWithEmail: (params: RegisterParams) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<{ needsSetup: boolean }>;
-  completeGoogleProfile: (displayName: string, username: string) => Promise<void>;
+  completeGoogleProfile: (
+    displayName: string,
+    username: string,
+    consents?: Record<ConsentPurposeId, boolean>,
+  ) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
   refreshUser: () => Promise<boolean>;
   sendResetEmail: (email: string) => Promise<void>;
@@ -76,6 +83,13 @@ interface AuthContextValue {
     onboardingCompleted?: boolean;
     searchable?: boolean;
   }) => Promise<void>;
+  updatePhoneInfo: (params: {
+    countryCode: string;
+    phoneNumber: string;
+    phoneVisibility: 'nobody' | 'contacts';
+    indexForDiscovery?: boolean;
+  }) => Promise<void>;
+  removePhoneInfo: () => Promise<void>;
   updateNotifications: (settings: NotificationSettings) => Promise<void>;
   changeUsername: (newUsername: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -309,7 +323,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const registerWithEmail = useCallback(
-    async ({ displayName, username, email, password }: RegisterParams) => {
+    async ({ displayName, username, email, password, consents }: RegisterParams) => {
       const nameErr = validateDisplayName(displayName);
       if (nameErr) throw new Error(nameErr);
       const userErr = validateUsername(username);
@@ -329,6 +343,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       try {
         await createProfileDocuments(cred.user, displayName, username);
+        if (consents) {
+          await recordRegistrationConsents({
+            uid: cred.user.uid,
+            selections: consents,
+            method: 'registration_form',
+          });
+        }
         await sendEmailVerification(cred.user);
       } catch (err) {
         // Attempt rollback of orphan Auth account if profile creation fails
@@ -368,7 +389,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadProfileForUser]);
 
   const completeGoogleProfile = useCallback(
-    async (displayName: string, username: string) => {
+    async (
+      displayName: string,
+      username: string,
+      consents?: Record<ConsentPurposeId, boolean>,
+    ) => {
       const current = auth.currentUser;
       if (!current) throw new Error('Please sign in first.');
       const nameErr = validateDisplayName(displayName);
@@ -379,6 +404,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const available = await checkUsernameAvailable(username);
       if (!available) throw new Error('That username is already taken.');
       await createProfileDocuments(current, displayName, username);
+      if (consents) {
+        await recordRegistrationConsents({
+          uid: current.uid,
+          selections: consents,
+          method: 'google_setup',
+        });
+      }
     },
     [checkUsernameAvailable, createProfileDocuments],
   );
@@ -522,6 +554,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [loadProfileForUser]);
 
+  const updatePhoneInfo = useCallback(
+    async (params: {
+      countryCode: string;
+      phoneNumber: string;
+      phoneVisibility: 'nobody' | 'contacts';
+      indexForDiscovery?: boolean;
+    }) => {
+      const current = auth.currentUser;
+      if (!current || !profile) throw new Error('Not signed in.');
+      const digits = params.phoneNumber.replace(/\D/g, '');
+      const path = `users/${current.uid}/private/info`;
+      try {
+        const nextHash = await syncPhoneIndex({
+          uid: current.uid,
+          username: profile.username,
+          displayName: profile.displayName,
+          photoURL: profile.photoURL,
+          countryCode: params.countryCode,
+          localDigits: digits,
+          previousHash: privateInfo?.phoneHash,
+          enabled: Boolean(params.indexForDiscovery && digits),
+        });
+        await updateDoc(doc(db, 'users', current.uid, 'private', 'info'), {
+          phoneCountryCode: params.countryCode,
+          phoneNumber: digits,
+          phoneHash: nextHash || '',
+          phoneVisibility: params.phoneVisibility,
+          updatedAt: serverTimestamp(),
+        });
+        await loadProfileForUser(current);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [profile, privateInfo?.phoneHash, loadProfileForUser],
+  );
+
+  const removePhoneInfo = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current) throw new Error('Not signed in.');
+    const path = `users/${current.uid}/private/info`;
+    try {
+      await removePhoneIndex(privateInfo?.phoneHash);
+      await updateDoc(doc(db, 'users', current.uid, 'private', 'info'), {
+        phoneCountryCode: '',
+        phoneNumber: '',
+        phoneHash: '',
+        phoneVisibility: 'nobody',
+        updatedAt: serverTimestamp(),
+      });
+      await loadProfileForUser(current);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  }, [privateInfo?.phoneHash, loadProfileForUser]);
+
   const changeUsername = useCallback(
     async (newUsername: string) => {
       const current = auth.currentUser;
@@ -594,6 +682,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const usernameLower = profile?.usernameLowercase;
 
       try {
+        if (privateInfo?.phoneHash) {
+          await removePhoneIndex(privateInfo.phoneHash);
+        }
         if (usernameLower) {
           await deleteDoc(doc(db, 'usernames', usernameLower));
         }
@@ -645,6 +736,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         sendResetEmail,
         logout,
         updateProfileData,
+        updatePhoneInfo,
+        removePhoneInfo,
         updateNotifications,
         changeUsername,
         changePassword,

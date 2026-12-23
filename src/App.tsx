@@ -10,6 +10,7 @@ import { AdminAuditLogsPage } from './pages/admin/AdminAuditLogsPage';
 import { AdminCommunitiesPage } from './pages/admin/AdminCommunitiesPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
+import { AdminPrivacyPage } from './pages/admin/AdminPrivacyPage';
 import { AdminPwaPage } from './pages/admin/AdminPwaPage';
 import { AdminReportsPage } from './pages/admin/AdminReportsPage';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage';
@@ -22,18 +23,24 @@ import { CallsPage } from './pages/CallsPage';
 import { ChatsPage } from './pages/ChatsPage';
 import { CommunitiesPage } from './pages/CommunitiesPage';
 import { ContactsPage } from './pages/ContactsPage';
+import { DataRightsPage } from './pages/DataRightsPage';
+import { FindContactsPage } from './pages/FindContactsPage';
+import { GrievancePage } from './pages/GrievancePage';
 import { HelpSupportPage } from './pages/HelpSupportPage';
 import { InstallCenterPage } from './pages/InstallCenterPage';
 import { LandingPage } from './pages/LandingPage';
 import { AboutPage, PrivacyPage, TermsPage } from './pages/LegalPages';
 import { LinkDeviceWebPage } from './pages/LinkDeviceWebPage';
 import { LinkedDevicesPage } from './pages/LinkedDevicesPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { PublicProfilePage } from './pages/PublicProfilePage';
 import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { ShareLinkPage } from './pages/ShareLinkPage';
+import { ShareQrPage } from './pages/ShareQrPage';
 import { UpdatesPage } from './pages/UpdatesPage';
 import { VerifyOtpPage } from './pages/VerifyOtpPage';
 
@@ -52,17 +59,20 @@ export default function App() {
                 <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                 <Route path="/verify-email" element={<VerifyEmailPage />} />
                 <Route path="/verify-otp" element={<VerifyOtpPage />} />
-                <Route path="/link-device" element={<LinkDeviceWebPage />} />
                 <Route path="/help" element={<HelpSupportPage publicMode />} />
                 <Route path="/about" element={<AboutPage />} />
                 <Route path="/privacy" element={<PrivacyPage />} />
                 <Route path="/terms" element={<TermsPage />} />
                 <Route path="/u/:username" element={<PublicProfilePage />} />
 
-                {/* Unlisted direct App Download / PWA link */}
-                <Route path="/app" element={<InstallCenterPage />} />
-                <Route path="/install" element={<Navigate to="/app" replace />} />
-                <Route path="/app/install" element={<Navigate to="/app" replace />} />
+                {/* Standalone direct-only Linked Device QR pairing page (no public links) */}
+                <Route path="/webhaxchat" element={<LinkDeviceWebPage />} />
+
+                {/* Standalone public App Download page (direct-only URL, no back button or links) */}
+                <Route path="/haxchatinstall" element={<InstallCenterPage />} />
+
+                {/* Default /app entry redirects into protected chats */}
+                <Route path="/app" element={<Navigate to="/app/chats" replace />} />
 
                 {/* Protected authenticated user application (exact 5 primary tabs) */}
                 <Route element={<AppShell />}>
@@ -73,18 +83,27 @@ export default function App() {
                   <Route path="/app/updates/create" element={<UpdatesPage />} />
                   <Route path="/app/updates/:storyId" element={<UpdatesPage />} />
                   <Route path="/app/calls" element={<CallsPage />} />
+                  <Route path="/app/calls/history" element={<CallsPage />} />
                   <Route path="/app/calls/:callId" element={<CallsPage />} />
                   <Route path="/app/communities" element={<CommunitiesPage />} />
+                  <Route path="/app/communities/create" element={<CommunitiesPage />} />
                   <Route path="/app/communities/:communityId" element={<CommunitiesPage />} />
+                  <Route path="/app/communities/:communityId/members" element={<CommunitiesPage />} />
                   <Route path="/app/communities/:communityId/channels/:channelId" element={<CommunitiesPage />} />
                   <Route path="/app/profile" element={<ProfilePage />} />
+                  <Route path="/app/profile/edit" element={<ProfilePage />} />
                   <Route path="/app/profile/:username" element={<ProfilePage />} />
+                  <Route path="/app/share/link" element={<ShareLinkPage />} />
+                  <Route path="/app/share/qr" element={<ShareQrPage />} />
                   <Route path="/app/search" element={<SearchPage />} />
                   <Route path="/app/notifications" element={<NotificationsPage />} />
                   <Route path="/app/contacts" element={<ContactsPage />} />
+                  <Route path="/app/contacts/find" element={<FindContactsPage />} />
                   <Route path="/app/blocked" element={<BlockedUsersPage />} />
                   <Route path="/app/linked-devices" element={<LinkedDevicesPage />} />
                   <Route path="/app/help" element={<HelpSupportPage />} />
+                  <Route path="/app/settings/data-rights" element={<DataRightsPage />} />
+                  <Route path="/app/settings/privacy/grievance" element={<GrievancePage />} />
                   <Route path="/app/settings" element={<SettingsPage />} />
                   <Route path="/app/settings/:section" element={<SettingsPage />} />
                 </Route>
@@ -97,6 +116,7 @@ export default function App() {
                   <Route path="users" element={<AdminUsersPage />} />
                   <Route path="support" element={<AdminSupportPage />} />
                   <Route path="reports" element={<AdminReportsPage />} />
+                  <Route path="privacy" element={<AdminPrivacyPage />} />
                   <Route path="communities" element={<AdminCommunitiesPage />} />
                   <Route path="verification" element={<AdminVerificationPage />} />
                   <Route path="pwa" element={<AdminPwaPage />} />
@@ -104,8 +124,8 @@ export default function App() {
                   <Route path="audit-logs" element={<AdminAuditLogsPage />} />
                 </Route>
 
-                {/* Fallback */}
-                <Route path="*" element={<Navigate to="/" replace />} />
+                {/* Real 404 Fallback */}
+                <Route path="*" element={<NotFoundPage />} />
               </Routes>
               <OfflineBanner />
             </BrowserRouter>

@@ -9,6 +9,7 @@ import {
   Flag,
   MessageSquare,
   Phone,
+  QrCode,
   Share2,
   UserX,
   Video,
@@ -119,7 +120,7 @@ export function ProfilePage() {
     }
   };
 
-  const handleShare = async () => {
+  const handleShareProfileLink = async () => {
     try {
       if (navigator.share) {
         await navigator.share({ title: `${targetUsername} on HAXCHAT`, url: shareUrl });
@@ -135,6 +136,30 @@ export function ProfilePage() {
         showToast('Could not copy link.', 'error');
       }
     }
+  };
+
+  const handleShareQrCode = async () => {
+    if (!qrUrl) return;
+    try {
+      const res = await fetch(qrUrl);
+      const blob = await res.blob();
+      const file = new File([blob], `haxchat-qr-${targetUsername || 'profile'}.png`, {
+        type: 'image/png',
+      });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: `@${targetUsername} QR Code` });
+        return;
+      }
+    } catch {
+      // Fallback to direct PNG download below
+    }
+    const a = document.createElement('a');
+    a.href = qrUrl;
+    a.download = `haxchat-qr-${targetUsername || 'profile'}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast('QR code PNG saved for sharing.', 'success');
   };
 
   const handleBlock = async () => {
@@ -245,10 +270,10 @@ export function ProfilePage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleShare()}
+                  onClick={() => void handleShareProfileLink()}
                   className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] px-3 text-xs font-semibold hover:bg-[var(--surface-2)]"
                 >
-                  <Share2 className="h-4 w-4" /> Share
+                  <Share2 className="h-4 w-4" /> Share Link
                 </button>
               </div>
 
@@ -358,21 +383,26 @@ export function ProfilePage() {
                 />
               )}
               <p className="mt-3 font-mono-tabular text-xs text-[var(--accent)]">@{profile?.username}</p>
-              <div className="mt-4 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleShare()}
-                  className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] text-xs font-semibold"
+              <div className="mt-4 flex flex-col gap-2">
+                <Link
+                  to="/app/share/qr"
+                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] text-xs font-semibold text-[var(--accent-fg)]"
                 >
-                  <Copy className="h-3.5 w-3.5" /> Share
-                </button>
+                  <QrCode className="h-3.5 w-3.5" /> Share QR Code
+                </Link>
                 <a
                   href={qrUrl}
-                  download={`haxchat-${profile?.username || 'profile'}.png`}
-                  className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] text-xs font-semibold text-[var(--accent-fg)]"
+                  download={`haxchat-qr-${profile?.username || 'profile'}.png`}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] text-xs font-semibold hover:bg-[var(--surface-2)]"
                 >
-                  <Download className="h-3.5 w-3.5" /> Save PNG
+                  <Download className="h-3.5 w-3.5" /> Save QR PNG
                 </a>
+                <Link
+                  to="/app/share/link"
+                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] text-xs font-semibold hover:bg-[var(--surface-2)]"
+                >
+                  <Copy className="h-3.5 w-3.5" /> Share Profile Link
+                </Link>
               </div>
             </aside>
           </div>

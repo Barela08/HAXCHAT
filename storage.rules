@@ -1,0 +1,63 @@
+rules_version = '2';
+
+// HAXCHAT Firebase Storage Security Rules (project: haxchat-855fb)
+// Strict authenticated access, participant/owner boundaries, safe MIME types, and size limits.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isSafeMediaType() {
+      return request.resource.contentType.matches('^(image/(jpeg|png|webp|gif)|video/(mp4|webm|quicktime)|audio/(mpeg|mp3|mp4|x-m4a|wav|x-wav|ogg|webm)|application/(pdf|msword|vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet|presentationml\\.presentation)|vnd\\.ms-excel|vnd\\.ms-powerpoint|zip|x-zip-compressed)|text/(plain|csv))$');
+    }
+
+    // User profile media (owner writes, signed-in reads)
+    match /users/{uid}/profile/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isVerified()
+        && request.auth.uid == uid
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('^image/(jpeg|png|webp)$');
+    }
+
+    // User stories media (owner writes, signed-in reads)
+    match /users/{uid}/stories/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isVerified()
+        && request.auth.uid == uid
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('^(image/(jpeg|png|webp|gif)|video/(mp4|webm))$');
+    }
+
+    // Conversation attachments (strictly conversation participants)
+    match /conversations/{conversationId}/attachments/{fileName} {
+      allow read: if isVerified()
+        && request.auth.uid in firestore.get(/databases/ai-studio-c4230425-3c8e-43a3-bf07-1a9a984fdd4b/documents/conversations/$(conversationId)).data.participants;
+      allow write: if isVerified()
+        && request.auth.uid in firestore.get(/databases/ai-studio-c4230425-3c8e-43a3-bf07-1a9a984fdd4b/documents/conversations/$(conversationId)).data.participants
+        && request.resource.size <= 25 * 1024 * 1024
+        && isSafeMediaType();
+    }
+
+    // Community media (strictly community members)
+    match /communities/{communityId}/media/{fileName} {
+      allow read: if isVerified()
+        && firestore.exists(/databases/ai-studio-c4230425-3c8e-43a3-bf07-1a9a984fdd4b/documents/communities/$(communityId)/members/$(request.auth.uid));
+      allow write: if isVerified()
+        && firestore.exists(/databases/ai-studio-c4230425-3c8e-43a3-bf07-1a9a984fdd4b/documents/communities/$(communityId)/members/$(request.auth.uid))
+        && request.resource.size <= 25 * 1024 * 1024
+        && isSafeMediaType();
+    }
+  }
+}

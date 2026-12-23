@@ -11,20 +11,18 @@ import {
   CheckCircle2,
   Laptop,
   Loader2,
-  Plus,
   QrCode,
   ScanLine,
-  ShieldCheck,
   Smartphone,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { QrScannerModal } from '../components/QrScannerModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { db } from '../lib/firebase';
-import { checkClientRateLimit, parseDeviceLabel, parseHaxchatQrPayload } from '../lib/rateLimit';
+import { checkClientRateLimit, parseHaxchatQrPayload } from '../lib/rateLimit';
 import type { LinkedDevice } from '../lib/types';
 import { formatRelativeTime, generateSafeId } from '../lib/validation';
 
@@ -172,33 +170,6 @@ export function LinkedDevicesPage() {
     }
   };
 
-  const handleLinkThisBrowser = async () => {
-    if (!uid) return;
-    const rl = checkClientRateLimit('device_link', `${uid}_self`);
-    if (!rl.allowed) {
-      setError(rl.message || 'Please wait before adding another device.');
-      return;
-    }
-    try {
-      const label = parseDeviceLabel(navigator.userAgent);
-      const deviceId = generateSafeId('dev');
-      await setDoc(doc(db, 'users', uid, 'linkedDevices', deviceId), {
-        deviceId,
-        ownerUid: uid,
-        deviceName: label.deviceName,
-        browser: label.browser,
-        platform: label.platform,
-        status: 'active',
-        pairedVia: 'web',
-        lastActiveAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-      });
-      showToast(`Registered ${label.deviceName}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not register this browser.');
-    }
-  };
-
   const handleRevoke = async (device: LinkedDevice) => {
     if (!uid) return;
     try {
@@ -230,7 +201,7 @@ export function LinkedDevicesPage() {
             Linked Devices &amp; QR Scanner
           </h1>
           <p className="text-sm text-[var(--text-muted)]">
-            Pair another browser using the live camera scanner or an 8-character code from <Link to="/link-device" className="text-[var(--accent)] hover:underline">/link-device</Link>.
+            Pair another browser using the live camera scanner or an 8-character pairing code.
           </p>
         </div>
         <button
@@ -250,64 +221,34 @@ export function LinkedDevicesPage() {
       )}
 
       {/* Link controls */}
-      <div className="grid gap-4 md:grid-cols-2">
-        <form onSubmit={handleManualSubmit} className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-          <div className="flex items-center gap-2">
-            <QrCode className="h-5 w-5 text-[var(--accent)]" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold">Enter Pairing Code</h2>
-          </div>
-          <p className="text-xs text-[var(--text-muted)]">
-            Open <span className="font-mono-tabular text-[var(--text)]">/link-device</span> on your laptop or desktop and type the code shown there.
-          </p>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={manualCode}
-              onChange={(e) => setManualCode(e.target.value.toUpperCase())}
-              placeholder="XXXX-XXXX"
-              maxLength={9}
-              aria-label="8-character pairing code"
-              className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 font-mono-tabular text-sm uppercase tracking-wider focus:border-[var(--accent)] focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={lookingUp}
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 text-sm font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50"
-            >
-              {lookingUp && <Loader2 className="h-4 w-4 animate-spin" />}
-              Verify
-            </button>
-          </div>
-        </form>
-
-        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-          <div>
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-[var(--accent-2)]" aria-hidden="true" />
-              <h2 className="font-display text-base font-bold">This Browser</h2>
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-              Record this current browser session in your linked devices registry so you can monitor all authorized devices in one place.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => void handleLinkThisBrowser()}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Register Current Device
-            </button>
-            <Link
-              to="/link-device"
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[var(--border)] px-4 text-xs font-semibold text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-            >
-              Open Web QR Page
-            </Link>
-          </div>
+      <form onSubmit={handleManualSubmit} className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <div className="flex items-center gap-2">
+          <QrCode className="h-5 w-5 text-[var(--accent)]" aria-hidden="true" />
+          <h2 className="font-display text-base font-bold">Enter Pairing Code</h2>
         </div>
-      </div>
+        <p className="text-xs text-[var(--text-muted)]">
+          Enter the 8-character pairing code displayed on your other browser to approve it.
+        </p>
+        <div className="flex max-w-md gap-2">
+          <input
+            type="text"
+            value={manualCode}
+            onChange={(e) => setManualCode(e.target.value.toUpperCase())}
+            placeholder="XXXX-XXXX"
+            maxLength={9}
+            aria-label="8-character pairing code"
+            className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 font-mono-tabular text-sm uppercase tracking-wider focus:border-[var(--accent)] focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={lookingUp}
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 text-sm font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50"
+          >
+            {lookingUp && <Loader2 className="h-4 w-4 animate-spin" />}
+            Verify
+          </button>
+        </div>
+      </form>
 
       {/* Linked Devices List */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
@@ -323,7 +264,7 @@ export function LinkedDevicesPage() {
           </div>
         ) : devices.length === 0 ? (
           <div className="py-10 text-center text-sm text-[var(--text-muted)]">
-            No linked devices recorded yet. Scan a QR code from <Link to="/link-device" className="text-[var(--accent)] hover:underline">/link-device</Link> or register this browser above.
+            No linked devices recorded yet. Scan a pairing QR code or enter a pairing code above.
           </div>
         ) : (
           <ul className="mt-4 divide-y divide-[var(--border-subtle)]">
@@ -418,7 +359,7 @@ export function LinkedDevicesPage() {
       <QrScannerModal
         open={scannerOpen}
         title="Scan Device or Profile QR"
-        subtitle="Scan a HAXCHAT /link-device QR to pair a browser, or scan a user's profile QR to open their handle."
+        subtitle="Scan a HAXCHAT device pairing QR to link a browser, or scan a user's profile QR to open their handle."
         onClose={() => setScannerOpen(false)}
         onDetect={handleQrDetect}
       />

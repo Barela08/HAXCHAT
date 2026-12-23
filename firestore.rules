@@ -100,11 +100,78 @@ service cloud.firestore {
 
     function isValidUserPrivate(data, uid) {
       return data.keys().hasAll(['uid', 'email', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'notificationSettings', 'e2eeStatus', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phoneCountryCode', 'phoneNumber', 'phoneHash', 'phoneVisibility', 'notificationSettings', 'e2eeStatus', 'updatedAt'])
         && data.uid == uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && isOptionalString(data, 'phoneCountryCode', 8)
+        && isOptionalString(data, 'phoneNumber', 20)
+        && isOptionalString(data, 'phoneHash', 80)
+        && (!('phoneVisibility' in data) || data.phoneVisibility in ['nobody', 'contacts'])
         && isOptionalMap(data, 'notificationSettings')
         && (!( 'e2eeStatus' in data) || data.e2eeStatus == 'pending')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPhoneHash(h) {
+      return h is string && h.size() == 64 && h.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidConsentRecord(data, uid, consentId) {
+      return data.keys().hasAll(['consentId', 'uid', 'purposeId', 'noticeVersion', 'status', 'action', 'method', 'timestamp'])
+        && data.keys().hasOnly(['consentId', 'uid', 'purposeId', 'noticeVersion', 'status', 'action', 'method', 'timestamp', 'withdrawnAt'])
+        && data.consentId == consentId
+        && data.uid == uid
+        && data.purposeId in ['core_service_notice', 'age_policy_ack', 'promotional_comms', 'contact_discovery', 'optional_analytics', 'personalized_recommendations']
+        && data.noticeVersion is string && data.noticeVersion.size() >= 2 && data.noticeVersion.size() <= 32
+        && data.status in ['granted', 'withdrawn', 'not_granted']
+        && data.action in ['grant', 'withdraw', 'decline']
+        && data.method in ['registration_form', 'google_setup', 'privacy_settings', 'contacts_prompt', 'data_rights']
+        && data.timestamp is timestamp
+        && (!('withdrawnAt' in data) || data.withdrawnAt is timestamp);
+    }
+
+    function isValidDataRightsRequest(data, requestId) {
+      return data.keys().hasAll(['requestId', 'uid', 'username', 'requestType', 'details', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['requestId', 'uid', 'username', 'email', 'requestType', 'details', 'status', 'adminNotes', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && data.requestId == requestId
+        && data.uid == request.auth.uid
+        && isValidUsername(data.username)
+        && isOptionalString(data, 'email', 254)
+        && data.requestType in ['access_export', 'correction', 'completion', 'erasure', 'consent_withdrawal', 'nomination']
+        && data.details is string && data.details.size() >= 5 && data.details.size() <= 1500
+        && data.status in ['submitted', 'completed']
+        && !('adminNotes' in data)
+        && !('reviewedBy' in data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGrievance(data, grievanceId) {
+      return data.keys().hasAll(['grievanceId', 'referenceId', 'uid', 'username', 'category', 'subject', 'description', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['grievanceId', 'referenceId', 'uid', 'username', 'contactEmail', 'category', 'subject', 'description', 'status', 'responses', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && data.grievanceId == grievanceId
+        && data.referenceId is string && data.referenceId.size() >= 5 && data.referenceId.size() <= 40
+        && data.uid == request.auth.uid
+        && isValidUsername(data.username)
+        && isOptionalString(data, 'contactEmail', 254)
+        && data.category in ['privacy_issue', 'incorrect_data', 'consent_problem', 'deletion_request', 'security_incident', 'other']
+        && data.subject is string && data.subject.size() >= 4 && data.subject.size() <= 120
+        && data.description is string && data.description.size() >= 15 && data.description.size() <= 2000
+        && data.status == 'open'
+        && (!('responses' in data) || (data.responses is list && data.responses.size() == 0))
+        && !('reviewedBy' in data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPhoneIndex(data, phoneHash) {
+      return data.keys().hasAll(['phoneHash', 'uid', 'username', 'displayName', 'updatedAt'])
+        && data.keys().hasOnly(['phoneHash', 'uid', 'username', 'displayName', 'photoURL', 'updatedAt'])
+        && data.phoneHash == phoneHash
+        && data.uid == request.auth.uid
+        && isValidUsername(data.username)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isValidPhotoUrl(data, 'photoURL')
         && data.updatedAt is timestamp;
     }
 
@@ -125,7 +192,7 @@ service cloud.firestore {
 
     function isValidUserChatMeta(data, ownerUid, conversationId) {
       return data.keys().hasAll(['ownerUid', 'conversationId', 'peerUid', 'peerUsername', 'peerDisplayName', 'pinned', 'archived', 'muted', 'unreadCount', 'updatedAt'])
-        && data.keys().hasOnly(['ownerUid', 'conversationId', 'peerUid', 'peerUsername', 'peerDisplayName', 'peerPhotoURL', 'lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'unreadCount', 'pinned', 'archived', 'muted', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'conversationId', 'peerUid', 'peerUsername', 'peerDisplayName', 'peerPhotoURL', 'lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'unreadCount', 'pinned', 'archived', 'muted', 'clearedAt', 'hiddenMessageIds', 'updatedAt'])
         && data.ownerUid == ownerUid
         && data.conversationId == conversationId
         && isValidId(data.peerUid)
@@ -134,11 +201,13 @@ service cloud.firestore {
         && isValidPhotoUrl(data, 'peerPhotoURL')
         && isOptionalString(data, 'lastMessageText', 200)
         && isOptionalString(data, 'lastMessageSenderId', 128)
-        && (!( 'lastMessageType' in data) || data.lastMessageType in ['text', 'image', 'document', 'voice', 'system'])
+        && (!( 'lastMessageType' in data) || data.lastMessageType in ['text', 'image', 'video', 'gif', 'audio', 'document', 'voice', 'system'])
         && data.unreadCount is int && data.unreadCount >= 0 && data.unreadCount <= 9999
         && data.pinned is bool
         && data.archived is bool
         && data.muted is bool
+        && (!( 'clearedAt' in data) || data.clearedAt == null || data.clearedAt is timestamp)
+        && (!( 'hiddenMessageIds' in data) || (data.hiddenMessageIds is list && data.hiddenMessageIds.size() <= 500))
         && data.updatedAt is timestamp;
     }
 
@@ -153,16 +222,21 @@ service cloud.firestore {
 
     function isValidNotification(data, recipientUid, notificationId) {
       return data.keys().hasAll(['notificationId', 'recipientUid', 'type', 'title', 'body', 'read', 'createdAt'])
-        && data.keys().hasOnly(['notificationId', 'recipientUid', 'actorUid', 'actorUsername', 'type', 'title', 'body', 'link', 'read', 'createdAt'])
+        && data.keys().hasOnly(['notificationId', 'recipientUid', 'actorUid', 'actorUsername', 'type', 'eventType', 'eventId', 'targetType', 'targetId', 'title', 'body', 'link', 'read', 'readAt', 'createdAt'])
         && data.notificationId == notificationId
         && data.recipientUid == recipientUid
         && isOptionalString(data, 'actorUid', 128)
         && isOptionalString(data, 'actorUsername', 24)
-        && data.type in ['message', 'call', 'community', 'story', 'system']
+        && data.type in ['message', 'call', 'community', 'story', 'security', 'system']
+        && isOptionalString(data, 'eventType', 40)
+        && isOptionalString(data, 'eventId', 128)
+        && isOptionalString(data, 'targetType', 32)
+        && isOptionalString(data, 'targetId', 160)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 200
         && isOptionalString(data, 'link', 160)
         && data.read is bool
+        && (!('readAt' in data) || data.readAt == null || data.readAt is timestamp)
         && data.createdAt is timestamp;
     }
 
@@ -222,7 +296,7 @@ service cloud.firestore {
         && (!('initiatorMessageCount' in data) || (data.initiatorMessageCount is int && data.initiatorMessageCount >= 0 && data.initiatorMessageCount <= 10))
         && isOptionalString(data, 'lastMessageText', 200)
         && isOptionalString(data, 'lastMessageSenderId', 128)
-        && (!( 'lastMessageType' in data) || data.lastMessageType in ['text', 'image', 'document', 'voice', 'system'])
+        && (!( 'lastMessageType' in data) || data.lastMessageType in ['text', 'image', 'video', 'gif', 'audio', 'document', 'voice', 'system'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -253,7 +327,7 @@ service cloud.firestore {
         && data.messageId == messageId
         && data.conversationId == conversationId
         && isValidId(data.senderId)
-        && data.messageType in ['text', 'image', 'document', 'voice', 'system']
+        && data.messageType in ['text', 'image', 'video', 'gif', 'audio', 'document', 'voice', 'system']
         && data.text is string && data.text.size() <= 4000
         && isOptionalMap(data, 'replyTo')
         && isOptionalMap(data, 'attachment')
@@ -284,7 +358,7 @@ service cloud.firestore {
 
     function isValidCall(data, callId) {
       return data.keys().hasAll(['callId', 'callerUid', 'callerUsername', 'calleeUid', 'calleeUsername', 'callType', 'status', 'durationSeconds', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['callId', 'callerUid', 'callerUsername', 'callerDisplayName', 'calleeUid', 'calleeUsername', 'calleeDisplayName', 'callType', 'status', 'offer', 'answer', 'durationSeconds', 'createdAt', 'updatedAt', 'endedAt'])
+        && data.keys().hasOnly(['callId', 'callerUid', 'callerUsername', 'callerDisplayName', 'calleeUid', 'calleeUsername', 'calleeDisplayName', 'callType', 'status', 'offer', 'answer', 'durationSeconds', 'deletedBy', 'createdAt', 'updatedAt', 'endedAt'])
         && data.callId == callId
         && isValidId(data.callerUid)
         && isValidUsername(data.callerUsername)
@@ -298,6 +372,7 @@ service cloud.firestore {
         && isOptionalMap(data, 'offer')
         && isOptionalMap(data, 'answer')
         && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && (!( 'deletedBy' in data) || (data.deletedBy is list && data.deletedBy.size() <= 2))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && (!( 'endedAt' in data) || data.endedAt == null || data.endedAt is timestamp);
@@ -392,7 +467,7 @@ service cloud.firestore {
         && isValidId(data.actorUid)
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 254
         && data.action is string && data.action.size() >= 2 && data.action.size() <= 64
-        && data.targetType in ['user', 'report', 'community', 'pwa', 'platform', 'admin']
+        && data.targetType in ['user', 'report', 'community', 'pwa', 'platform', 'admin', 'privacy', 'grievance']
         && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
         && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300
         && data.createdAt is timestamp;
@@ -490,7 +565,7 @@ service cloud.firestore {
           && isValidUserPrivate(incoming(), uid)
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'notificationSettings', 'e2eeStatus', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phoneCountryCode', 'phoneNumber', 'phoneHash', 'phoneVisibility', 'notificationSettings', 'e2eeStatus', 'updatedAt']);
         allow delete: if isOwner(uid) && isValidId(uid);
       }
 
@@ -509,7 +584,7 @@ service cloud.firestore {
           && incoming().peerUid == existing().peerUid
           && incoming().updatedAt == request.time
           && (
-            (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'archived', 'muted', 'unreadCount', 'lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'peerDisplayName', 'peerPhotoURL', 'updatedAt'])) ||
+            (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'archived', 'muted', 'unreadCount', 'lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'peerDisplayName', 'peerPhotoURL', 'clearedAt', 'hiddenMessageIds', 'updatedAt'])) ||
             (isConversationParticipant(conversationId) && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'unreadCount', 'peerDisplayName', 'peerPhotoURL', 'updatedAt']))
           );
         allow delete: if isOwner(uid) && isValidConversationId(conversationId);
@@ -526,7 +601,7 @@ service cloud.firestore {
         allow delete: if isOwner(uid) && isValidId(blockedUid);
       }
 
-      // User notifications inbox
+      // User notifications inbox (prevents clients from spoofing security alerts or admin announcements to others)
       match /notifications/{notificationId} {
         allow get: if isOwner(uid) && isValidId(notificationId);
         allow list: if isOwner(uid);
@@ -534,13 +609,18 @@ service cloud.firestore {
           && isValidNotification(incoming(), uid, notificationId)
           && incoming().read == false
           && incoming().createdAt == request.time
-          && (isOwner(uid) || (incoming().actorUid == request.auth.uid));
+          && (
+            (isAdmin())
+            || (isOwner(uid) && incoming().type in ['message', 'call', 'community', 'story', 'security'])
+            || (incoming().actorUid == request.auth.uid && incoming().type in ['message', 'call', 'community', 'story'])
+          );
         allow update: if isOwner(uid) && isValidId(notificationId)
           && incoming().notificationId == existing().notificationId
           && incoming().recipientUid == existing().recipientUid
           && incoming().createdAt == existing().createdAt
           && incoming().read is bool
-          && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+          && (!('readAt' in incoming()) || incoming().readAt == null || incoming().readAt is timestamp)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'readAt']);
         allow delete: if isOwner(uid) && isValidId(notificationId);
       }
 
@@ -733,7 +813,6 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(callId)
         && (existing().callerUid == request.auth.uid || existing().calleeUid == request.auth.uid)
-        && !(existing().status in ['ended', 'rejected', 'missed'])
         && isValidCall(incoming(), callId)
         && incoming().callId == existing().callId
         && incoming().callerUid == existing().callerUid
@@ -742,8 +821,18 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (existing().calleeUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'durationSeconds', 'endedAt', 'updatedAt'])) ||
-          (existing().callerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offer', 'durationSeconds', 'endedAt', 'updatedAt']))
+          (
+            !(existing().status in ['ended', 'rejected', 'missed'])
+            && (
+              (existing().calleeUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'durationSeconds', 'endedAt', 'updatedAt'])) ||
+              (existing().callerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offer', 'durationSeconds', 'endedAt', 'updatedAt']))
+            )
+          ) || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['deletedBy', 'updatedAt'])
+            && request.auth.uid in incoming().deletedBy
+            && (!('deletedBy' in existing()) || incoming().deletedBy.hasAll(existing().deletedBy))
+            && incoming().deletedBy.hasOnly([existing().callerUid, existing().calleeUid])
+          )
         );
 
       match /candidates/{candidateId} {
@@ -928,6 +1017,67 @@ service cloud.firestore {
             || (isAdmin() && incoming().senderRole == 'admin')
           );
       }
+    }
+
+    // ---------- DPDP Immutable Consent Records (Append-Only) ----------
+    match /userConsent/{uid}/records/{consentId} {
+      allow get, list: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow create: if isOwner(uid) && isValidId(uid) && isValidId(consentId)
+        && isValidConsentRecord(incoming(), uid, consentId)
+        && incoming().timestamp == request.time
+        && (!('withdrawnAt' in incoming()) || incoming().withdrawnAt == request.time);
+      allow update, delete: if false;
+    }
+
+    // ---------- DPDP Data Rights Requests ----------
+    match /dataRightsRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isVerified() && isValidId(requestId)
+        && isValidDataRightsRequest(incoming(), requestId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(requestId)
+        && incoming().requestId == existing().requestId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['submitted', 'in_review', 'completed', 'rejected']
+        && isOptionalString(incoming(), 'adminNotes', 1000)
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'reviewedBy', 'updatedAt']);
+    }
+
+    // ---------- DPDP Grievance Redressal ----------
+    match /grievances/{grievanceId} {
+      allow get: if isValidId(grievanceId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isVerified() && isValidId(grievanceId)
+        && isValidGrievance(incoming(), grievanceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(grievanceId)
+        && incoming().grievanceId == existing().grievanceId
+        && incoming().referenceId == existing().referenceId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['open', 'acknowledged', 'in_review', 'resolved', 'closed']
+        && (!( 'responses' in incoming()) || (incoming().responses is list && incoming().responses.size() <= 50))
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responses', 'reviewedBy', 'updatedAt']);
+    }
+
+    // ---------- Opt-In SHA-256 Phone Discovery Index (No List / No Scraping) ----------
+    match /phoneIndex/{phoneHash} {
+      allow get: if isVerified() && isValidPhoneHash(phoneHash);
+      allow list: if false;
+      allow create, update: if isVerified() && isValidPhoneHash(phoneHash)
+        && isValidPhoneIndex(incoming(), phoneHash)
+        && incoming().updatedAt == request.time
+        && (resource == null || existing().uid == request.auth.uid);
+      allow delete: if isSignedIn() && isValidPhoneHash(phoneHash)
+        && existing().uid == request.auth.uid;
     }
   }
 }

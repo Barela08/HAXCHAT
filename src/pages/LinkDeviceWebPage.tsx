@@ -2,7 +2,8 @@ import { CheckCircle2, Clock, Laptop, Loader2, RefreshCw, ShieldCheck } from 'lu
 import QRCode from 'qrcode';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { PublicLayout } from '../components/PublicLayout';
+import { HaxchatLogo } from '../components/HaxchatLogo';
+import { ThemeToggle } from '../components/ThemeToggle';
 import { checkClientRateLimit, parseDeviceLabel } from '../lib/rateLimit';
 
 interface PairSessionState {
@@ -125,14 +126,24 @@ export function LinkDeviceWebPage() {
   const ss = String(secondsLeft % 60).padStart(2, '0');
 
   return (
-    <PublicLayout>
-      <section className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
-        <div className="grid gap-8 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-10 lg:grid-cols-12 lg:items-center">
-          <div className="space-y-5 lg:col-span-7">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--accent)]">
-              <Laptop className="h-4 w-4" aria-hidden="true" />
-              HAXCHAT Web · Linked Devices
-            </div>
+    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--text)]">
+      <header className="border-b border-[var(--border-subtle)] bg-[var(--bg)]/95">
+        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3">
+            <HaxchatLogo size={30} showWordmark showCredit />
+          </div>
+          <ThemeToggle />
+        </div>
+      </header>
+
+      <main className="flex flex-1 items-center">
+        <section className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
+          <div className="grid gap-8 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-10 lg:grid-cols-12 lg:items-center">
+            <div className="space-y-5 lg:col-span-7">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--accent)]">
+                <Laptop className="h-4 w-4" aria-hidden="true" />
+                HAXCHAT Web · Linked Devices
+              </div>
             <h1 className="font-display text-3xl font-extrabold tracking-tight text-[var(--text)] sm:text-4xl">
               Link this browser to your HAXCHAT account
             </h1>
@@ -248,8 +259,13 @@ export function LinkDeviceWebPage() {
               </>
             )}
           </div>
-        </div>
-      </section>
-    </PublicLayout>
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-[var(--border-subtle)] bg-[var(--surface)]/60 py-5 text-center text-xs text-[var(--text-muted)]">
+        © {new Date().getFullYear()} HAXCHAT · A product of HackifyPro
+      </footer>
+    </div>
   );
 }

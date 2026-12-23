@@ -1,4 +1,4 @@
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import {
   Ban,
   Bell,
@@ -19,8 +19,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/firebase';
+import { formatUnreadBadge } from '../lib/notifications';
+import type { CallRecord, UserChatMeta } from '../lib/types';
+import { getConversationId } from '../lib/validation';
 import { Avatar } from './Avatar';
 import { HaxchatLogo } from './HaxchatLogo';
+import { IncomingCallOverlay } from './IncomingCallOverlay';
 import { ThemeToggle } from './ThemeToggle';
 
 const NAV_ITEMS = [
@@ -32,13 +36,18 @@ const NAV_ITEMS = [
 ] as const;
 
 export function AppShell() {
-  const { user, profile, authReady, needsProfileSetup, logout } = useAuth();
+  const { user, profile, privateInfo, authReady, needsProfileSetup, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
   const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [incomingCall, setIncomingCall] = useState<CallRecord | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const seenNotifEventsRef = useRef<Set<string>>(new Set());
+  const handledCallIdsRef = useRef<Set<string>>(new Set());
+  const initialChatsLoadedRef = useRef(false);
+  const initialCallsLoadedRef = useRef(false);
 
   const uid = user?.uid || '';
 
@@ -58,6 +67,123 @@ export function AppShell() {
     );
     return unsub;
   }, [uid, user?.emailVerified]);
+
+  // Low-latency foreground notification dispatch (never requests permission automatically)
+  useEffect(() => {
+    if (!uid || !user?.emailVerified) return;
+    initialChatsLoadedRef.current = false;
+    initialCallsLoadedRef.current = false;
+    seenNotifEventsRef.current.clear();
+
+    const messageAlertsEnabled = privateInfo?.notificationSettings?.messages !== false;
+    const callAlertsEnabled = privateInfo?.notificationSettings?.calls !== false;
+    const showPreview = privateInfo?.notificationSettings?.messagePreview === true;
+    const vibrationEnabled = privateInfo?.notificationSettings?.vibration !== false;
+
+    const dispatchBrowserAlert = (dedupeKey: string, title: string, body: string, targetPath: string, isMessage = false) => {
+      if (seenNotifEventsRef.current.has(dedupeKey)) return;
+      seenNotifEventsRef.current.add(dedupeKey);
+      if (seenNotifEventsRef.current.size > 200) {
+        const first = seenNotifEventsRef.current.values().next().value;
+        if (first) seenNotifEventsRef.current.delete(first);
+      }
+      if (vibrationEnabled && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(120);
+        } catch {
+          // ignore blocked vibration API
+        }
+      }
+      const safeBody = isMessage && !showPreview ? 'New message on HAXCHAT' : body.slice(0, 120);
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          const n = new Notification(title, {
+            body: safeBody,
+            tag: dedupeKey,
+            icon: '/pwa-192x192.png',
+          });
+          n.onclick = () => {
+            window.focus();
+            navigate(targetPath);
+            n.close();
+          };
+        } catch {
+          // Ignore environments blocking Notification constructor directly
+        }
+      }
+    };
+
+    const unsubChats = onSnapshot(
+      collection(db, 'users', uid, 'chats'),
+      (snap) => {
+        if (!initialChatsLoadedRef.current) {
+          initialChatsLoadedRef.current = true;
+          return;
+        }
+        if (!messageAlertsEnabled) return;
+        for (const change of snap.docChanges()) {
+          if (change.type !== 'added' && change.type !== 'modified') continue;
+          const chat = change.doc.data() as UserChatMeta;
+          if (chat.muted) continue;
+          if (!chat.lastMessageSenderId || chat.lastMessageSenderId === uid) continue;
+          if (location.pathname === `/app/chats/${chat.conversationId}` && document.visibilityState === 'visible') {
+            continue;
+          }
+          const tsKey = chat.updatedAt?.toMillis?.() ?? 0;
+          dispatchBrowserAlert(
+            `msg_${chat.conversationId}_${tsKey}`,
+            chat.peerDisplayName || `@${chat.peerUsername}`,
+            chat.lastMessageText || 'New message',
+            `/app/chats/${chat.conversationId}`,
+            true,
+          );
+        }
+      },
+      () => {},
+    );
+
+    const unsubCalls = onSnapshot(
+      query(collection(db, 'calls'), where('calleeUid', '==', uid), where('status', '==', 'ringing')),
+      (snap) => {
+        const ringingDocs = snap.docs
+          .map((d) => d.data() as CallRecord)
+          .filter((c) => !handledCallIdsRef.current.has(c.callId))
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setIncomingCall(ringingDocs[0] ?? null);
+
+        if (!initialCallsLoadedRef.current) {
+          initialCallsLoadedRef.current = true;
+          return;
+        }
+        if (!callAlertsEnabled) return;
+        for (const change of snap.docChanges()) {
+          if (change.type !== 'added') continue;
+          const call = change.doc.data() as CallRecord;
+          dispatchBrowserAlert(
+            `call_${call.callId}`,
+            `Incoming ${call.callType} call`,
+            `${call.callerDisplayName || `@${call.callerUsername}`} is calling you…`,
+            '/app/calls',
+          );
+        }
+      },
+      () => {},
+    );
+
+    return () => {
+      unsubChats();
+      unsubCalls();
+    };
+  }, [
+    uid,
+    user?.emailVerified,
+    privateInfo?.notificationSettings?.messages,
+    privateInfo?.notificationSettings?.calls,
+    privateInfo?.notificationSettings?.messagePreview,
+    privateInfo?.notificationSettings?.vibration,
+    location.pathname,
+    navigate,
+  ]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -230,10 +356,13 @@ export function AppShell() {
                 aria-label={`Notifications${unreadNotifs > 0 ? ` (${unreadNotifs} unread)` : ''}`}
                 className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--text)]"
               >
-                <Bell className="h-4 w-4" />
-                {unreadNotifs > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono-tabular text-[10px] font-bold text-[var(--accent-fg)]">
-                    {unreadNotifs > 9 ? '9+' : unreadNotifs}
+                <Bell className="h-4 w-4" aria-hidden="true" />
+                {formatUnreadBadge(unreadNotifs) && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono-tabular text-[10px] font-bold text-[var(--accent-fg)]"
+                  >
+                    {formatUnreadBadge(unreadNotifs)}
                   </span>
                 )}
               </Link>
@@ -262,7 +391,7 @@ export function AppShell() {
                     <MenuLink to="/app/profile" icon={User} label="My Profile" onClick={() => setMenuOpen(false)} />
                     <MenuLink to="/app/contacts" icon={Users} label="Contacts" onClick={() => setMenuOpen(false)} />
                     <MenuLink to="/app/blocked" icon={Ban} label="Blocked Users" onClick={() => setMenuOpen(false)} />
-                    <MenuLink to="/app/linked-devices" icon={Laptop} label="Linked Devices & QR" onClick={() => setMenuOpen(false)} />
+                    <MenuLink to="/app/linked-devices" icon={Laptop} label="Linked Devices" onClick={() => setMenuOpen(false)} />
                     <MenuLink to="/app/help" icon={LifeBuoy} label="Help & Support" onClick={() => setMenuOpen(false)} />
                     <MenuLink to="/app/settings" icon={Settings} label="Settings" onClick={() => setMenuOpen(false)} />
                     <button
@@ -310,6 +439,38 @@ export function AppShell() {
             </NavLink>
           ))}
         </nav>
+      )}
+      {/* Global Real-Call Incoming Call Popup */}
+      {incomingCall && (
+        <IncomingCallOverlay
+          call={incomingCall}
+          soundEnabled={privateInfo?.notificationSettings?.sound !== false}
+          vibrationEnabled={privateInfo?.notificationSettings?.vibration !== false}
+          onAccept={(call) => {
+            handledCallIdsRef.current.add(call.callId);
+            setIncomingCall(null);
+            navigate(`/app/calls?answer=${encodeURIComponent(call.callId)}`);
+          }}
+          onDecline={(call) => {
+            handledCallIdsRef.current.add(call.callId);
+            setIncomingCall(null);
+            void updateDoc(doc(db, 'calls', call.callId), {
+              status: 'rejected',
+              endedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }}
+          onMessage={(call) => {
+            handledCallIdsRef.current.add(call.callId);
+            setIncomingCall(null);
+            void updateDoc(doc(db, 'calls', call.callId), {
+              status: 'rejected',
+              endedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+            navigate(`/app/chats/${getConversationId(uid, call.callerUid)}`);
+          }}
+        />
       )}
     </div>
   );

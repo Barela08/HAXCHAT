@@ -13,6 +13,12 @@ import { AuthErrorAlert } from '../components/AuthErrorAlert';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  CONSENT_PURPOSES,
+  PRIVACY_NOTICE_VERSION,
+  createEmptyConsentSelection,
+  type ConsentPurposeId,
+} from '../lib/privacy';
 import { checkClientRateLimit } from '../lib/rateLimit';
 import {
   getPasswordStrength,
@@ -213,7 +219,9 @@ export function RegisterPage() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
-  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [consents, setConsents] = useState<Record<ConsentPurposeId, boolean>>(() =>
+    createEmptyConsentSelection(),
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -260,12 +268,17 @@ export function RegisterPage() {
     if (nErr) return setError(nErr);
     const uErr = validateUsername(username);
     if (uErr) return setError(uErr);
-    if (!acceptedTerms) return setError('Please accept the Terms of Service and Privacy Policy.');
+    if (!consents.core_service_notice) {
+      return setError('Please acknowledge the Privacy Notice and Terms of Service to continue.');
+    }
+    if (!consents.age_policy_ack) {
+      return setError('Please confirm the Age & Children’s Data Policy statement to continue.');
+    }
 
     if (isGoogleSetup) {
       setSubmitting(true);
       try {
-        await completeGoogleProfile(displayName, username);
+        await completeGoogleProfile(displayName, username, consents);
         navigate(user?.emailVerified ? '/app/chats' : '/verify-email', { replace: true });
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to finish profile setup.');
@@ -283,7 +296,7 @@ export function RegisterPage() {
 
     setSubmitting(true);
     try {
-      await registerWithEmail({ displayName, username, email, password });
+      await registerWithEmail({ displayName, username, email, password, consents });
       navigate('/verify-otp', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed.');
@@ -441,20 +454,78 @@ export function RegisterPage() {
           </>
         )}
 
-        <label className="flex items-start gap-2.5 text-xs leading-relaxed text-[var(--text-muted)]">
-          <input
-            type="checkbox"
-            checked={acceptedTerms}
-            onChange={(e) => setAcceptedTerms(e.target.checked)}
-            className="mt-0.5 h-4 w-4 rounded border-[var(--border)] accent-[var(--accent)]"
-          />
-          <span>
-            I agree to the{' '}
-            <Link to="/terms" className="text-[var(--accent)] hover:underline">Terms of Service</Link>
-            {' '}and{' '}
-            <Link to="/privacy" className="text-[var(--accent)] hover:underline">Privacy Policy</Link>.
-          </span>
-        </label>
+        {/* Zero-preselected DPDP Act 2023 Consent Section */}
+        <fieldset className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5">
+          <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-[var(--text)]">
+            Privacy &amp; Consent Choices
+          </legend>
+          <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+            Notice version <span className="font-mono-tabular text-[var(--text)]">{PRIVACY_NOTICE_VERSION}</span>. Every box starts unchecked. Core account features work without optional consents.
+          </p>
+
+          <div className="space-y-2.5 border-b border-[var(--border-subtle)] pb-3">
+            <p className="text-[11px] font-semibold text-[var(--text)]">Required to create an account</p>
+            {CONSENT_PURPOSES.filter((p) => p.required).map((purpose) => (
+              <label
+                key={purpose.id}
+                className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] p-2.5 text-xs leading-relaxed text-[var(--text-muted)]"
+              >
+                <input
+                  type="checkbox"
+                  id={`consent-${purpose.id}`}
+                  checked={consents[purpose.id]}
+                  onChange={(e) =>
+                    setConsents((prev) => ({ ...prev, [purpose.id]: e.target.checked }))
+                  }
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--border)] accent-[var(--accent)]"
+                />
+                <span>
+                  <strong className="block text-[var(--text)]">{purpose.title}</strong>
+                  {purpose.description}{' '}
+                  {purpose.id === 'core_service_notice' && (
+                    <>
+                      Read the{' '}
+                      <Link to="/privacy" className="text-[var(--accent)] hover:underline">
+                        Privacy Notice
+                      </Link>{' '}
+                      and{' '}
+                      <Link to="/terms" className="text-[var(--accent)] hover:underline">
+                        Terms of Service
+                      </Link>
+                      .
+                    </>
+                  )}
+                </span>
+              </label>
+            ))}
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[11px] font-semibold text-[var(--text)]">
+              Optional permissions (you can skip all of these)
+            </p>
+            {CONSENT_PURPOSES.filter((p) => !p.required).map((purpose) => (
+              <label
+                key={purpose.id}
+                className="flex cursor-pointer items-start gap-2.5 text-[11px] leading-relaxed text-[var(--text-muted)]"
+              >
+                <input
+                  type="checkbox"
+                  id={`consent-${purpose.id}`}
+                  checked={consents[purpose.id]}
+                  onChange={(e) =>
+                    setConsents((prev) => ({ ...prev, [purpose.id]: e.target.checked }))
+                  }
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--border)] accent-[var(--accent)]"
+                />
+                <span>
+                  <strong className="text-[var(--text)]">{purpose.title}:</strong>{' '}
+                  {purpose.description}
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
 
         <button
           type="submit"

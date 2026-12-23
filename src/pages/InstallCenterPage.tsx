@@ -1,7 +1,6 @@
 import { doc, onSnapshot } from 'firebase/firestore';
 import {
   AlertTriangle,
-  ArrowLeft,
   CheckCircle2,
   Download,
   HelpCircle,
@@ -11,9 +10,8 @@ import {
   TabletSmartphone,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
-import { useAuth } from '../contexts/AuthContext';
+import { ThemeToggle } from '../components/ThemeToggle';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { db } from '../lib/firebase';
 import { DEFAULT_PWA_CONFIG, type PwaConfig } from '../lib/types';
@@ -29,7 +27,6 @@ function detectInitialPlatform(): PlatformTab {
 }
 
 export function InstallCenterPage() {
-  const { user } = useAuth();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [config, setConfig] = useState<PwaConfig>(DEFAULT_PWA_CONFIG);
   const [activeTab, setActiveTab] = useState<PlatformTab>(() => detectInitialPlatform());
@@ -81,24 +78,21 @@ export function InstallCenterPage() {
   ];
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg)] text-[var(--text)]">
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
-        <div className="flex items-center gap-3">
-          <Link
-            to={user ? '/app/chats' : '/'}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-            aria-label={user ? 'Back to Chats' : 'Back to Home'}
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Link>
-          <div>
-            <h1 className="font-display text-lg font-bold tracking-tight sm:text-xl">
-              Download {config.appName}
-            </h1>
-            <p className="text-xs text-[var(--text-muted)]">
-              Version {config.version} · Powered by HackifyPro
-            </p>
+    <div className="flex min-h-screen flex-col overflow-y-auto bg-[var(--bg)] text-[var(--text)]">
+      <header className="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[var(--surface)]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-4xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <HaxchatLogo size={30} />
+            <div>
+              <h1 className="font-display text-lg font-bold tracking-tight sm:text-xl">
+                Download {config.appName}
+              </h1>
+              <p className="text-xs text-[var(--text-muted)]">
+                Version {config.version} · Powered by HackifyPro
+              </p>
+            </div>
           </div>
+          <ThemeToggle />
         </div>
       </header>
 
@@ -144,7 +138,7 @@ export function InstallCenterPage() {
                   className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-6 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
                   <Download className="h-4 w-4" aria-hidden="true" />
-                  {isInstallable ? 'Install App Now' : 'How to Install'}
+                  Install HAXCHAT
                 </button>
               )}
               <span className="text-[11px] text-[var(--text-muted)]">
@@ -228,7 +222,7 @@ export function InstallCenterPage() {
         </div>
 
         <p className="pb-4 text-center text-xs text-[var(--text-muted)]">
-          {config.appName} is a product of HackifyPro · https://haxchat.nileshbarela.site
+          © {new Date().getFullYear()} {config.appName} · A product of HackifyPro
         </p>
       </div>
     </div>

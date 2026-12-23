@@ -63,7 +63,7 @@ test('parseHaxchatQrPayload supports profile URLs, device link URIs, and manual 
     pairId: 'pair_123',
     code: 'ABCD-2345',
   });
-  assert.deepEqual(parseHaxchatQrPayload('https://haxchat.nileshbarela.site/link-device?pair=pair_9&code=WXYZ-5678'), {
+  assert.deepEqual(parseHaxchatQrPayload('https://haxchat.nileshbarela.site/webhaxchat?pair=pair_9&code=WXYZ-5678'), {
     kind: 'link_device',
     pairId: 'pair_9',
     code: 'WXYZ-5678',

@@ -9,14 +9,24 @@ export interface PrivacySettings {
   lastSeenVisibility: VisibilityOption;
   photoVisibility: VisibilityOption;
   bioVisibility: VisibilityOption;
+  phoneVisibility?: 'nobody' | 'contacts';
   storyAudience: 'everyone' | 'private';
 }
 
 export interface NotificationSettings {
   messages: boolean;
+  groupMessages?: boolean;
   calls: boolean;
   communities: boolean;
   stories: boolean;
+  contactActivity?: boolean;
+  securityAlerts?: boolean;
+  promotional?: boolean;
+  inApp?: boolean;
+  push?: boolean;
+  sound?: boolean;
+  vibration?: boolean;
+  messagePreview?: boolean;
 }
 
 export type AccountStatus = 'active' | 'disabled' | 'suspended' | 'banned';
@@ -42,8 +52,96 @@ export interface UserPublicProfile {
 export interface UserPrivateInfo {
   uid: string;
   email: string;
+  phoneCountryCode?: string;
+  phoneNumber?: string;
+  phoneHash?: string;
+  phoneVisibility?: 'nobody' | 'contacts';
   notificationSettings?: NotificationSettings;
   e2eeStatus?: 'pending';
+  updatedAt: Timestamp | null;
+}
+
+export interface ConsentRecord {
+  consentId: string;
+  uid: string;
+  purposeId:
+    | 'core_service_notice'
+    | 'age_policy_ack'
+    | 'promotional_comms'
+    | 'contact_discovery'
+    | 'optional_analytics'
+    | 'personalized_recommendations';
+  noticeVersion: string;
+  status: 'granted' | 'withdrawn' | 'not_granted';
+  action: 'grant' | 'withdraw' | 'decline';
+  method: 'registration_form' | 'google_setup' | 'privacy_settings' | 'contacts_prompt' | 'data_rights';
+  timestamp: Timestamp | null;
+  withdrawnAt?: Timestamp | null;
+}
+
+export type DataRightsRequestType =
+  | 'access_export'
+  | 'correction'
+  | 'completion'
+  | 'erasure'
+  | 'consent_withdrawal'
+  | 'nomination';
+
+export type DataRightsStatus = 'submitted' | 'in_review' | 'completed' | 'rejected';
+
+export interface DataRightsRequest {
+  requestId: string;
+  uid: string;
+  username: string;
+  email?: string;
+  requestType: DataRightsRequestType;
+  details: string;
+  status: DataRightsStatus;
+  adminNotes?: string;
+  reviewedBy?: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export type GrievanceCategory =
+  | 'privacy_issue'
+  | 'incorrect_data'
+  | 'consent_problem'
+  | 'deletion_request'
+  | 'security_incident'
+  | 'other';
+
+export type GrievanceStatus = 'open' | 'acknowledged' | 'in_review' | 'resolved' | 'closed';
+
+export interface GrievanceResponseEntry {
+  authorRole: 'user' | 'admin';
+  authorName: string;
+  message: string;
+  createdAtIso: string;
+}
+
+export interface GrievanceRecord {
+  grievanceId: string;
+  referenceId: string;
+  uid: string;
+  username: string;
+  contactEmail?: string;
+  category: GrievanceCategory;
+  subject: string;
+  description: string;
+  status: GrievanceStatus;
+  responses?: GrievanceResponseEntry[];
+  reviewedBy?: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface PhoneIndexEntry {
+  phoneHash: string;
+  uid: string;
+  username: string;
+  displayName: string;
+  photoURL?: string;
   updatedAt: Timestamp | null;
 }
 
@@ -58,7 +156,7 @@ export interface UsernameReservation {
   updatedAt: Timestamp | null;
 }
 
-export type MessageType = 'text' | 'image' | 'document' | 'voice' | 'system';
+export type MessageType = 'text' | 'image' | 'video' | 'gif' | 'audio' | 'document' | 'voice' | 'system';
 
 export interface UserChatMeta {
   ownerUid: string;
@@ -74,6 +172,8 @@ export interface UserChatMeta {
   pinned: boolean;
   archived: boolean;
   muted: boolean;
+  clearedAt?: Timestamp | null;
+  hiddenMessageIds?: string[];
   updatedAt: Timestamp | null;
 }
 
@@ -119,7 +219,10 @@ export interface AttachmentMeta {
   name: string;
   mimeType: string;
   size: number;
+  category?: 'photo' | 'video' | 'gif' | 'audio' | 'document' | 'voice';
   dataUrl?: string;
+  downloadUrl?: string;
+  storagePath?: string;
   durationSeconds?: number;
 }
 
@@ -186,6 +289,7 @@ export interface CallRecord {
   offer?: { type: string; sdp: string } | null;
   answer?: { type: string; sdp: string } | null;
   durationSeconds: number;
+  deletedBy?: string[];
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
   endedAt?: Timestamp | null;
@@ -248,9 +352,36 @@ export interface ReportRecord {
   createdAt: Timestamp | null;
 }
 
-export type AuditTargetType = 'user' | 'report' | 'community' | 'pwa' | 'platform' | 'admin';
+export type AuditTargetType = 'user' | 'report' | 'community' | 'pwa' | 'platform' | 'admin' | 'privacy' | 'grievance';
 
-export type NotificationType = 'message' | 'call' | 'community' | 'story' | 'system';
+export type NotificationType = 'message' | 'call' | 'community' | 'story' | 'security' | 'system';
+
+export type NotificationEventType =
+  | 'new_message'
+  | 'group_message'
+  | 'reply'
+  | 'reaction'
+  | 'mention'
+  | 'delivery_read'
+  | 'incoming_call'
+  | 'video_call'
+  | 'missed_call'
+  | 'call_ended'
+  | 'contact_request'
+  | 'accepted_contact'
+  | 'community_invite'
+  | 'community_announcement'
+  | 'community_update'
+  | 'new_story'
+  | 'story_mention'
+  | 'security_alert'
+  | 'new_login'
+  | 'password_update'
+  | 'email_verification'
+  | 'account_protection'
+  | 'admin_announcement'
+  | 'report_update'
+  | 'account_warning';
 
 export interface NotificationRecord {
   notificationId: string;
@@ -258,10 +389,15 @@ export interface NotificationRecord {
   actorUid?: string;
   actorUsername?: string;
   type: NotificationType;
+  eventType?: NotificationEventType;
+  eventId?: string;
+  targetType?: string;
+  targetId?: string;
   title: string;
   body: string;
   link?: string;
   read: boolean;
+  readAt?: Timestamp | null;
   createdAt: Timestamp | null;
 }
 
@@ -368,16 +504,26 @@ export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
 };
 
 export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
-  onlineVisibility: 'everyone',
-  lastSeenVisibility: 'everyone',
-  photoVisibility: 'everyone',
+  onlineVisibility: 'contacts',
+  lastSeenVisibility: 'nobody',
+  photoVisibility: 'contacts',
   bioVisibility: 'everyone',
+  phoneVisibility: 'nobody',
   storyAudience: 'everyone',
 };
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   messages: true,
+  groupMessages: true,
   calls: true,
   communities: true,
   stories: true,
+  contactActivity: true,
+  securityAlerts: true,
+  promotional: false, // DPDP: optional promotional consent ALWAYS starts OFF
+  inApp: true,
+  push: false,
+  sound: true,
+  vibration: true,
+  messagePreview: false, // Privacy-by-default: hide private content on lock-screen alerts
 };

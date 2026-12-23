@@ -6,6 +6,12 @@ import { HaxchatLogo } from '../components/HaxchatLogo';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
+import { recordConsentEvent } from '../lib/consentService';
+import {
+  SUPPORTED_COUNTRY_CODES,
+  sanitizeLocalPhoneDigits,
+  validatePhoneNumber,
+} from '../lib/privacy';
 import {
   DEFAULT_PRIVACY_SETTINGS,
   type PrivacySettings,
@@ -14,10 +20,10 @@ import {
 } from '../lib/types';
 import { validateDisplayName, validateUsername } from '../lib/validation';
 
-const TOTAL_STEPS = 7;
+const TOTAL_STEPS = 8;
 
 export function OnboardingPage() {
-  const { profile, updateProfileData, changeUsername } = useAuth();
+  const { user, profile, privateInfo, updateProfileData, updatePhoneInfo, changeUsername } = useAuth();
   const { preference, setPreference } = useTheme();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -25,9 +31,12 @@ export function OnboardingPage() {
   const [step, setStep] = useState(0);
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [username, setUsername] = useState(profile?.username || '');
+  const [phoneCountryCode, setPhoneCountryCode] = useState(privateInfo?.phoneCountryCode || '+91');
+  const [phoneLocal, setPhoneLocal] = useState(privateInfo?.phoneNumber || '');
+  const [allowPhoneDiscovery, setAllowPhoneDiscovery] = useState(false); // Zero preselected consent
   const [photoURL, setPhotoURL] = useState(profile?.photoURL || '');
   const [bio, setBio] = useState(profile?.bio || '');
-  const [searchable, setSearchable] = useState(profile?.searchable !== false);
+  const [searchable, setSearchable] = useState(profile?.searchable ?? true);
   const [privacy, setPrivacy] = useState<PrivacySettings>(
     profile?.privacySettings || DEFAULT_PRIVACY_SETTINGS,
   );
@@ -57,9 +66,30 @@ export function OnboardingPage() {
         photoURL,
         bio,
         searchable,
-        privacySettings: privacy,
+        privacySettings: {
+          ...privacy,
+          phoneVisibility: 'nobody',
+        },
         onboardingCompleted: true,
       });
+      const digits = sanitizeLocalPhoneDigits(phoneLocal);
+      if (digits && !validatePhoneNumber(phoneCountryCode, digits)) {
+        await updatePhoneInfo({
+          countryCode: phoneCountryCode,
+          phoneNumber: digits,
+          phoneVisibility: 'nobody',
+          indexForDiscovery: allowPhoneDiscovery,
+        });
+        if (user?.uid && allowPhoneDiscovery) {
+          await recordConsentEvent({
+            uid: user.uid,
+            purposeId: 'contact_discovery',
+            status: 'granted',
+            action: 'grant',
+            method: 'contacts_prompt',
+          });
+        }
+      }
       showToast('Welcome to HAXCHAT! Your profile is ready.', 'success');
       navigate('/app/chats', { replace: true });
     } catch (err) {
@@ -78,6 +108,10 @@ export function OnboardingPage() {
     if (step === 2) {
       const err = validateUsername(username);
       if (err) return setError(err);
+    }
+    if (step === 3 && phoneLocal.trim()) {
+      const pErr = validatePhoneNumber(phoneCountryCode, phoneLocal);
+      if (pErr) return setError(pErr);
     }
     setStep((s) => Math.min(TOTAL_STEPS - 1, s + 1));
   };
@@ -167,6 +201,61 @@ export function OnboardingPage() {
 
           {step === 3 && (
             <div className="space-y-4">
+              <h2 className="font-display text-xl font-bold">Connect with your contacts (optional)</h2>
+              <p className="text-sm text-[var(--text-muted)]">
+                Optionally add your mobile number so you can manage contact matching later. Your number is kept private and <strong className="text-[var(--text)]">never shown publicly</strong>. No SMS verification is required.
+              </p>
+              <div className="flex gap-2">
+                <select
+                  aria-label="Country code"
+                  value={phoneCountryCode}
+                  onChange={(e) => setPhoneCountryCode(e.target.value)}
+                  className="min-h-[46px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2.5 text-sm"
+                >
+                  {SUPPORTED_COUNTRY_CODES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  value={phoneLocal}
+                  onChange={(e) => setPhoneLocal(sanitizeLocalPhoneDigits(e.target.value))}
+                  placeholder={phoneCountryCode === '+91' ? '10-digit mobile number' : 'Phone number'}
+                  maxLength={15}
+                  className="min-h-[46px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 font-mono-tabular text-sm focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3 text-xs leading-relaxed text-[var(--text-muted)]">
+                <input
+                  type="checkbox"
+                  checked={allowPhoneDiscovery}
+                  onChange={(e) => setAllowPhoneDiscovery(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                />
+                <span>
+                  <strong className="text-[var(--text)]">Optional:</strong> Store a one-way SHA-256 hash of this number so opted-in contacts can find my @username. Leaving this unchecked keeps your number completely unsearchable.
+                </span>
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setPhoneLocal('');
+                  setAllowPhoneDiscovery(false);
+                  setError(null);
+                  setStep(4);
+                }}
+                className="text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)] hover:underline"
+              >
+                Skip for now
+              </button>
+            </div>
+          )}
+
+          {step === 4 && (
+            <div className="space-y-4">
               <h2 className="font-display text-xl font-bold">Profile photo (optional)</h2>
               <p className="text-sm text-[var(--text-muted)]">
                 Upload a picture from your device, or skip to use your clean initials avatar.
@@ -180,7 +269,7 @@ export function OnboardingPage() {
             </div>
           )}
 
-          {step === 4 && (
+          {step === 5 && (
             <div className="space-y-4">
               <h2 className="font-display text-xl font-bold">Add a short bio (optional)</h2>
               <p className="text-sm text-[var(--text-muted)]">
@@ -198,11 +287,11 @@ export function OnboardingPage() {
             </div>
           )}
 
-          {step === 5 && (
+          {step === 6 && (
             <div className="space-y-4">
               <h2 className="font-display text-xl font-bold">Basic privacy preferences</h2>
               <label className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3.5 text-sm">
-                <span>Allow others to find me by search</span>
+                <span>Allow others to find me by @username search</span>
                 <input
                   type="checkbox"
                   checked={searchable}
@@ -217,9 +306,21 @@ export function OnboardingPage() {
                   onChange={(e) => setPrivacy({ ...privacy, onlineVisibility: e.target.value as VisibilityOption })}
                   className="min-h-[40px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs"
                 >
-                  <option value="everyone">Everyone</option>
-                  <option value="contacts">Contacts</option>
+                  <option value="contacts">Contacts (default)</option>
                   <option value="nobody">Nobody</option>
+                  <option value="everyone">Everyone</option>
+                </select>
+              </div>
+              <div className="flex items-center justify-between gap-4 text-sm">
+                <span>Last seen visibility</span>
+                <select
+                  value={privacy.lastSeenVisibility}
+                  onChange={(e) => setPrivacy({ ...privacy, lastSeenVisibility: e.target.value as VisibilityOption })}
+                  className="min-h-[40px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs"
+                >
+                  <option value="nobody">Nobody (default)</option>
+                  <option value="contacts">Contacts</option>
+                  <option value="everyone">Everyone</option>
                 </select>
               </div>
               <div className="flex items-center justify-between gap-4 text-sm">
@@ -236,7 +337,7 @@ export function OnboardingPage() {
             </div>
           )}
 
-          {step === 6 && (
+          {step === 7 && (
             <div className="space-y-4">
               <h2 className="font-display text-xl font-bold">Choose your theme</h2>
               <p className="text-sm text-[var(--text-muted)]">Pick how HAXCHAT looks on this device.</p>
@@ -290,7 +391,7 @@ export function OnboardingPage() {
           )}
 
           <div className="flex items-center gap-2">
-            {step >= 3 && step <= 5 && (
+            {step >= 4 && step <= 6 && (
               <button
                 type="button"
                 onClick={next}

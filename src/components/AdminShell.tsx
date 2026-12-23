@@ -1,5 +1,6 @@
 import {
   Download,
+  FileCheck2,
   Flag,
   LayoutDashboard,
   LifeBuoy,
@@ -23,6 +24,7 @@ const ADMIN_NAV = [
   { to: '/admin/users', label: 'Users', icon: Users },
   { to: '/admin/support', label: 'Support Chats', icon: LifeBuoy },
   { to: '/admin/reports', label: 'Reports', icon: Flag },
+  { to: '/admin/privacy', label: 'Privacy & Grievances', icon: FileCheck2 },
   { to: '/admin/communities', label: 'Communities', icon: UsersRound },
   { to: '/admin/verification', label: 'Verification', icon: ShieldCheck },
   { to: '/admin/pwa', label: 'PWA Center', icon: Download },

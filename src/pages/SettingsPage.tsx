@@ -1,15 +1,19 @@
-import { collection, deleteDoc, doc, onSnapshot, query } from 'firebase/firestore';
+import { collection, deleteDoc, doc, onSnapshot, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
   Bell,
   Copy,
   Download,
+  FileText,
   HardDrive,
+  Laptop,
   Lock,
   LogOut,
+  MessageSquareWarning,
   Monitor,
   Moon,
+  Phone,
   QrCode,
   ScanLine,
   Shield,
@@ -20,19 +24,45 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AvatarUpload } from '../components/AvatarUpload';
+import { ChatEventLegend } from '../components/ChatEventIndicators';
 import { MessageStatusLegend } from '../components/MessageStatusIcon';
 import { QrScannerModal } from '../components/QrScannerModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
+import {
+  fetchConsentHistory,
+  getLatestConsentMap,
+  recordConsentEvent,
+  removePhoneIndex,
+  syncPhoneIndex,
+} from '../lib/consentService';
 import { db } from '../lib/firebase';
+import {
+  PERMISSION_CATALOG,
+  formatPermissionStateLabel,
+  getBrowserPermissionRecoveryGuide,
+  queryAllPermissions,
+  type AppPermissionName,
+  type AppPermissionState,
+} from '../lib/permissions';
+import {
+  CONSENT_PURPOSES,
+  PRIVACY_NOTICE_VERSION,
+  SUPPORTED_COUNTRY_CODES,
+  sanitizeLocalPhoneDigits,
+  validatePhoneNumber,
+  type ConsentPurposeId,
+} from '../lib/privacy';
 import { checkClientRateLimit, parseHaxchatQrPayload } from '../lib/rateLimit';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   DEFAULT_PRIVACY_SETTINGS,
   type BlockEntry,
+  type ConsentRecord,
   type NotificationSettings,
   type PrivacySettings,
   type ThemePreference,
+  type UserChatMeta,
   type VisibilityOption,
 } from '../lib/types';
 import { validatePassword } from '../lib/validation';
@@ -43,6 +73,8 @@ export function SettingsPage() {
     profile,
     privateInfo,
     updateProfileData,
+    updatePhoneInfo,
+    removePhoneInfo,
     updateNotifications,
     changeUsername,
     changePassword,
@@ -86,17 +118,33 @@ export function SettingsPage() {
   const [bio, setBio] = useState(profile?.bio || '');
   const [photoURL, setPhotoURL] = useState(profile?.photoURL || '');
   const [newUsername, setNewUsername] = useState(profile?.username || '');
+  const [phoneCountryCode, setPhoneCountryCode] = useState(privateInfo?.phoneCountryCode || '+91');
+  const [phoneLocal, setPhoneLocal] = useState(privateInfo?.phoneNumber || '');
+  const [phoneVisibility, setPhoneVisibility] = useState<'nobody' | 'contacts'>(
+    privateInfo?.phoneVisibility || 'nobody',
+  );
   const [curPass, setCurPass] = useState('');
   const [newPass, setNewPass] = useState('');
 
-  // Privacy & Blocked
+  // Privacy, Consent Dashboard, Permissions & Blocked
   const [privacy, setPrivacy] = useState<PrivacySettings>(profile?.privacySettings || DEFAULT_PRIVACY_SETTINGS);
   const [blocked, setBlocked] = useState<BlockEntry[]>([]);
+  const [consentHistory, setConsentHistory] = useState<ConsentRecord[]>([]);
+  const [loadingConsents, setLoadingConsents] = useState(false);
+  const [pendingWithdraw, setPendingWithdraw] = useState<ConsentPurposeId | null>(null);
+  const [permStates, setPermStates] = useState<Record<AppPermissionName, AppPermissionState>>({
+    notifications: 'not_requested',
+    camera: 'not_requested',
+    microphone: 'not_requested',
+    contacts: 'not_requested',
+  });
 
   // Notifications
-  const [notifs, setNotifs] = useState<NotificationSettings>(
-    privateInfo?.notificationSettings || DEFAULT_NOTIFICATION_SETTINGS,
-  );
+  const [notifs, setNotifs] = useState<NotificationSettings>({
+    ...DEFAULT_NOTIFICATION_SETTINGS,
+    ...(privateInfo?.notificationSettings || {}),
+  });
+  const [mutedChats, setMutedChats] = useState<UserChatMeta[]>([]);
   const [browserNotifState, setBrowserNotifState] = useState<string>(
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
@@ -109,6 +157,7 @@ export function SettingsPage() {
 
   // Delete account modal
   const [showDelete, setShowDelete] = useState(false);
+  const [deleteAck, setDeleteAck] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletePass, setDeletePass] = useState('');
 
@@ -127,6 +176,9 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (privateInfo?.notificationSettings) setNotifs(privateInfo.notificationSettings);
+    setPhoneCountryCode(privateInfo?.phoneCountryCode || '+91');
+    setPhoneLocal(privateInfo?.phoneNumber || '');
+    setPhoneVisibility(privateInfo?.phoneVisibility || 'nobody');
   }, [privateInfo]);
 
   useEffect(() => {
@@ -136,6 +188,27 @@ export function SettingsPage() {
     });
     return unsub;
   }, [uid]);
+
+  useEffect(() => {
+    if (!uid || (section !== 'privacy' && section !== 'notifications')) return;
+    void queryAllPermissions().then(setPermStates);
+    if (section === 'privacy') {
+      setLoadingConsents(true);
+      void fetchConsentHistory(uid)
+        .then(setConsentHistory)
+        .catch(() => {})
+        .finally(() => setLoadingConsents(false));
+    }
+    if (section === 'notifications') {
+      const qMuted = query(collection(db, 'users', uid, 'chats'), where('muted', '==', true));
+      const unsubMuted = onSnapshot(
+        qMuted,
+        (snap) => setMutedChats(snap.docs.map((d) => d.data() as UserChatMeta)),
+        () => setMutedChats([]),
+      );
+      return unsubMuted;
+    }
+  }, [uid, section]);
 
   useEffect(() => {
     if (!profile?.username) return;
@@ -227,6 +300,129 @@ export function SettingsPage() {
     }
   };
 
+  const latestConsents = getLatestConsentMap(consentHistory);
+
+  const handleSavePhone = async (e: FormEvent) => {
+    e.preventDefault();
+    const digits = sanitizeLocalPhoneDigits(phoneLocal);
+    if (!digits) {
+      await removePhoneInfo();
+      flash('Optional phone number removed and discovery index deleted.');
+      return;
+    }
+    const pErr = validatePhoneNumber(phoneCountryCode, digits);
+    if (pErr) return flash(pErr, true);
+    const hasDiscoveryConsent = latestConsents.contact_discovery?.status === 'granted';
+    try {
+      await updatePhoneInfo({
+        countryCode: phoneCountryCode,
+        phoneNumber: digits,
+        phoneVisibility,
+        indexForDiscovery: hasDiscoveryConsent,
+      });
+      flash('Private phone settings saved. Your raw number is never shown publicly.');
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Unable to save phone number.', true);
+    }
+  };
+
+  const handleConsentToggle = async (purposeId: ConsentPurposeId, nextEnabled: boolean) => {
+    if (!uid || !profile) return;
+    if (!nextEnabled) {
+      setPendingWithdraw(purposeId);
+      return;
+    }
+    try {
+      await recordConsentEvent({
+        uid,
+        purposeId,
+        status: 'granted',
+        action: 'grant',
+        method: 'privacy_settings',
+      });
+      if (purposeId === 'contact_discovery' && privateInfo?.phoneNumber) {
+        await syncPhoneIndex({
+          uid,
+          username: profile.username,
+          displayName: profile.displayName,
+          photoURL: profile.photoURL,
+          countryCode: privateInfo.phoneCountryCode || '+91',
+          localDigits: privateInfo.phoneNumber,
+          previousHash: privateInfo.phoneHash,
+          enabled: true,
+        });
+      }
+      setConsentHistory(await fetchConsentHistory(uid));
+      flash('Consent recorded with timestamp.');
+    } catch {
+      flash('Could not record consent update.', true);
+    }
+  };
+
+  const confirmWithdrawConsent = async () => {
+    if (!uid || !pendingWithdraw) return;
+    const targetPurpose = pendingWithdraw;
+    setPendingWithdraw(null);
+    try {
+      await recordConsentEvent({
+        uid,
+        purposeId: targetPurpose,
+        status: 'withdrawn',
+        action: 'withdraw',
+        method: 'privacy_settings',
+      });
+      if (targetPurpose === 'contact_discovery' && privateInfo?.phoneHash) {
+        await removePhoneIndex(privateInfo.phoneHash);
+      }
+      setConsentHistory(await fetchConsentHistory(uid));
+      flash('Consent withdrawn and logged. It will never be reactivated automatically.');
+    } catch {
+      flash('Could not withdraw consent right now.', true);
+    }
+  };
+
+  const handleShareQrCode = async () => {
+    if (!qrDataUrl) return;
+    try {
+      const res = await fetch(qrDataUrl);
+      const blob = await res.blob();
+      const file = new File([blob], `haxchat-qr-${profile?.username || 'profile'}.png`, {
+        type: 'image/png',
+      });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: `@${profile?.username} QR Code` });
+        return;
+      }
+    } catch {
+      // Fallback to direct download below
+    }
+    const a = document.createElement('a');
+    a.href = qrDataUrl;
+    a.download = `haxchat-qr-${profile?.username || 'profile'}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    flash('QR code PNG saved for sharing.');
+  };
+
+  const handleShareProfileLink = async () => {
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: `@${profile?.username} on HAXCHAT`, url: profileShareUrl });
+      } else {
+        await navigator.clipboard.writeText(profileShareUrl);
+        flash('Profile link copied.');
+      }
+    } catch {
+      try {
+        await navigator.clipboard.writeText(profileShareUrl);
+        flash('Profile link copied.');
+      } catch {
+        flash('Could not copy link.', true);
+      }
+    }
+  };
+
   const requestBrowserNotifications = async () => {
     if (typeof Notification === 'undefined') {
       flash('Browser notifications are not supported on this device.', true);
@@ -234,7 +430,15 @@ export function SettingsPage() {
     }
     const perm = await Notification.requestPermission();
     setBrowserNotifState(perm);
-    flash(perm === 'granted' ? 'Browser notifications enabled.' : `Permission status: ${perm}`);
+    setPermStates(await queryAllPermissions());
+    flash(
+      perm === 'granted'
+        ? 'Browser notifications enabled.'
+        : perm === 'denied'
+          ? getBrowserPermissionRecoveryGuide('notifications')
+          : `Permission status: ${perm}`,
+      perm === 'denied',
+    );
   };
 
   const handleQrImageScan = async (file: File | undefined) => {
@@ -294,6 +498,9 @@ export function SettingsPage() {
 
   const handleDeleteAccount = async (e: FormEvent) => {
     e.preventDefault();
+    if (!deleteAck) {
+      return flash('Tick the confirmation checkbox after reviewing what will be deleted.', true);
+    }
     if (deleteConfirmText !== 'DELETE') {
       return flash('Type DELETE to confirm permanent account deletion.', true);
     }
@@ -345,6 +552,13 @@ export function SettingsPage() {
               {label}
             </button>
           ))}
+          <Link
+            to="/app/linked-devices"
+            className="flex min-h-[42px] shrink-0 items-center gap-2.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--text)]"
+          >
+            <Laptop className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Linked Devices
+          </Link>
         </nav>
 
         {/* Settings panel */}
@@ -408,19 +622,90 @@ export function SettingsPage() {
                 </form>
               )}
 
+              <form onSubmit={handleSavePhone} className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <div className="flex items-center gap-2">
+                  <Phone className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  <h2 className="font-display text-base font-bold">Optional Private Phone Number</h2>
+                </div>
+                <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                  Stored privately in owner-only settings and never displayed publicly. Phone matching uses a one-way SHA-256 hash only when you opt in to Contact Discovery inside Privacy Settings.
+                </p>
+                <div className="flex gap-2">
+                  <select
+                    aria-label="Country code"
+                    value={phoneCountryCode}
+                    onChange={(e) => setPhoneCountryCode(e.target.value)}
+                    className="min-h-[42px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2.5 text-sm"
+                  >
+                    {SUPPORTED_COUNTRY_CODES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    value={phoneLocal}
+                    onChange={(e) => setPhoneLocal(sanitizeLocalPhoneDigits(e.target.value))}
+                    placeholder={phoneCountryCode === '+91' ? '10-digit mobile number' : 'Phone number'}
+                    className="min-h-[42px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 font-mono-tabular text-sm"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-4 text-xs">
+                  <label htmlFor="phone-vis" className="text-[var(--text-muted)]">Phone visibility</label>
+                  <select
+                    id="phone-vis"
+                    value={phoneVisibility}
+                    onChange={(e) => setPhoneVisibility(e.target.value as 'nobody' | 'contacts')}
+                    className="min-h-[38px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs"
+                  >
+                    <option value="nobody">Hidden (Recommended default)</option>
+                    <option value="contacts">Opted-in contacts only</option>
+                  </select>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="submit" className="min-h-[40px] rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]">
+                    Save Phone
+                  </button>
+                  {privateInfo?.phoneNumber && (
+                    <button
+                      type="button"
+                      onClick={() => void removePhoneInfo().then(() => flash('Phone number removed.'))}
+                      className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-bg)]"
+                    >
+                      Remove Phone
+                    </button>
+                  )}
+                </div>
+              </form>
+
               <div className="rounded-2xl border border-[var(--danger)]/40 bg-[var(--surface)] p-6">
                 <h2 className="font-display text-base font-bold text-[var(--danger)]">Account Deletion</h2>
                 <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                  Permanently removes your username reservation, private info, public profile, and Firebase Authentication login. This cannot be undone.
+                  Permanently removes your username reservation, private info, phone discovery hash, public profile, and Firebase Authentication login.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setShowDelete(true)}
-                  className="mt-4 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--danger-bg)] px-4 text-sm font-semibold text-[var(--danger)]"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  Delete My Account
-                </button>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteAck(false);
+                      setDeleteConfirmText('');
+                      setDeletePass('');
+                      setShowDelete(true);
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--danger-bg)] px-4 text-sm font-semibold text-[var(--danger)]"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Delete My Account
+                  </button>
+                  <Link
+                    to="/app/settings/data-rights"
+                    className="inline-flex min-h-[42px] items-center rounded-xl border border-[var(--border)] px-4 text-xs font-semibold hover:bg-[var(--surface-2)]"
+                  >
+                    Open Data Rights Centre →
+                  </Link>
+                </div>
               </div>
             </div>
           )}
@@ -463,6 +748,118 @@ export function SettingsPage() {
                 <button type="button" onClick={() => void handleSavePrivacy()} className="min-h-[44px] rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]">
                   Save Privacy Settings
                 </button>
+              </div>
+
+              {/* DPDP Consent Dashboard */}
+              <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-lg font-bold">Consent Dashboard (DPDP Act, 2023)</h2>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Active Notice Version:{' '}
+                      <span className="font-mono-tabular text-[var(--text)]">{PRIVACY_NOTICE_VERSION}</span>. Every change is appended to your immutable audit trail.
+                    </p>
+                  </div>
+                  <Link to="/privacy" className="text-xs font-semibold text-[var(--accent)] hover:underline">
+                    Read Full Notice
+                  </Link>
+                </div>
+
+                {loadingConsents ? (
+                  <p className="text-xs text-[var(--text-muted)]">Loading consent history…</p>
+                ) : (
+                  <div className="space-y-3">
+                    {CONSENT_PURPOSES.filter((p) => !p.required).map((purpose) => {
+                      const latest = latestConsents[purpose.id];
+                      const isGranted = latest?.status === 'granted';
+                      const tsLabel = latest?.timestamp?.toDate?.()?.toLocaleString() || 'Not recorded yet';
+                      return (
+                        <div
+                          key={purpose.id}
+                          className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4 sm:flex-row sm:items-start sm:justify-between"
+                        >
+                          <div className="space-y-1">
+                            <p className="text-sm font-semibold text-[var(--text)]">{purpose.title}</p>
+                            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                              {purpose.description}
+                            </p>
+                            <p className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                              Status:{' '}
+                              <strong className={isGranted ? 'text-[var(--accent)]' : 'text-[var(--text)]'}>
+                                {latest?.status ? latest.status.replace('_', ' ') : 'off (default)'}
+                              </strong>{' '}
+                              · Updated: {tsLabel}
+                              {latest?.method ? ` · via ${latest.method.replace('_', ' ')}` : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleConsentToggle(purpose.id, !isGranted)}
+                            className={`min-h-[38px] shrink-0 rounded-xl border px-3.5 text-xs font-semibold transition ${
+                              isGranted
+                                ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                            }`}
+                          >
+                            {isGranted ? 'ON — Withdraw' : 'OFF — Enable'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 border-t border-[var(--border-subtle)] pt-4">
+                  <Link
+                    to="/app/settings/data-rights"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
+                  >
+                    <FileText className="h-3.5 w-3.5" /> Data Rights Centre
+                  </Link>
+                  <Link
+                    to="/app/settings/privacy/grievance"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--border)] px-4 text-xs font-semibold hover:border-[var(--accent)]"
+                  >
+                    <MessageSquareWarning className="h-3.5 w-3.5" /> Grievance Redressal
+                  </Link>
+                </div>
+              </div>
+
+              {/* Contextual Browser Permissions Overview */}
+              <div className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <h2 className="font-display text-base font-bold">Browser Permissions Status</h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  HAXCHAT never requests camera, microphone, contacts, or notification permissions on startup.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {PERMISSION_CATALOG.map((meta) => {
+                    const st = permStates[meta.name];
+                    return (
+                      <div key={meta.name} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[var(--text)]">{meta.label}</span>
+                          <span
+                            className={`font-mono-tabular font-semibold ${
+                              st === 'granted'
+                                ? 'text-[var(--accent)]'
+                                : st === 'denied'
+                                  ? 'text-[var(--danger)]'
+                                  : 'text-[var(--text-muted)]'
+                            }`}
+                          >
+                            {formatPermissionStateLabel(st)}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[var(--text-muted)]">{meta.whenRequested}</p>
+                        {st === 'denied' && (
+                          <p className="mt-2 rounded-lg bg-[var(--danger-bg)] p-2 text-[11px] text-[var(--danger)]">
+                            {getBrowserPermissionRecoveryGuide(meta.name)}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
@@ -563,45 +960,167 @@ export function SettingsPage() {
                 </p>
                 <MessageStatusLegend />
               </div>
+
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <h2 className="font-display text-lg font-bold">Chat Events &amp; Security Banners</h2>
+                <p className="mt-1 mb-4 text-xs text-[var(--text-muted)]">
+                  Visual indicators for deleted messages and blocked/unblocked contact states.
+                </p>
+                <ChatEventLegend />
+              </div>
             </div>
           )}
 
           {section === 'notifications' && (
-            <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-              <h2 className="font-display text-lg font-bold">Notifications</h2>
-              <p className="text-xs text-[var(--text-muted)]">
-                Browser permission status: <strong className="text-[var(--text)]">{browserNotifState}</strong>. Push delivery via FCM background service tokens is pending Firebase Web Push certificate setup.
-              </p>
-              <button
-                type="button"
-                onClick={() => void requestBrowserNotifications()}
-                className="min-h-[42px] rounded-xl border border-[var(--border)] px-4 text-sm font-semibold hover:bg-[var(--surface-2)]"
-              >
-                Enable Browser Notifications
-              </button>
-              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
-                {(
-                  [
-                    ['messages', 'Message alerts'],
-                    ['calls', 'Incoming call alerts'],
-                    ['communities', 'Community activity'],
-                    ['stories', 'New updates'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <label key={key} className="flex items-center justify-between text-sm">
-                    <span>{label}</span>
+            <div className="space-y-6">
+              <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-lg font-bold">Notification Preferences</h2>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Browser permission: <strong className="text-[var(--text)]">{browserNotifState}</strong>. Background push tokens require Firebase Web Push VAPID setup; live foreground alerts are active.
+                    </p>
+                  </div>
+                  <Link
+                    to="/app/notifications"
+                    className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                  >
+                    Open Notification Centre →
+                  </Link>
+                </div>
+
+                {browserNotifState === 'denied' && (
+                  <p role="alert" className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] p-3 text-xs leading-relaxed text-[var(--danger)]">
+                    {getBrowserPermissionRecoveryGuide('notifications')}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={browserNotifState === 'denied' || browserNotifState === 'unsupported'}
+                    onClick={() => void requestBrowserNotifications()}
+                    className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-xs font-semibold hover:bg-[var(--surface-2)] disabled:opacity-50"
+                  >
+                    {browserNotifState === 'granted' ? 'Browser Notifications Active' : 'Enable Browser Notifications'}
+                  </button>
+                </div>
+
+                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Delivery Controls
+                  </h3>
+                  {(
+                    [
+                      ['inApp', 'In-app notifications', 'Show real-time alerts while using HAXCHAT'],
+                      ['push', 'Push notifications', 'Display browser alerts when granted by your device'],
+                      ['sound', 'Alert sound', 'Play notification chime when supported'],
+                      ['vibration', 'Vibration', 'Subtle vibration on supported mobile browsers'],
+                      ['messagePreview', 'Show message preview', 'Keep OFF to hide private message text on lock-screen alerts'],
+                    ] as const
+                  ).map(([key, label, hint]) => (
+                    <label key={key} className="flex items-start justify-between gap-4 text-sm">
+                      <div>
+                        <span className="block font-medium text-[var(--text)]">{label}</span>
+                        <span className="block text-[11px] text-[var(--text-muted)]">{hint}</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={key === 'messagePreview' ? Boolean(notifs.messagePreview) : notifs[key] !== false}
+                        onChange={(e) => setNotifs({ ...notifs, [key]: e.target.checked })}
+                        className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Notification Categories
+                  </h3>
+                  {(
+                    [
+                      ['messages', 'Messages', 'Direct 1:1 chat alerts'],
+                      ['groupMessages', 'Group messages', 'Relevant community room & subgroup messages'],
+                      ['calls', 'Calls', 'Incoming voice, video, and missed call alerts'],
+                      ['communities', 'Communities', 'Invitations and community announcements'],
+                      ['stories', 'Stories / Updates', 'New 24-hour updates and mentions'],
+                      ['contactActivity', 'Contact activity', 'Message requests and accepted requests'],
+                    ] as const
+                  ).map(([key, label, hint]) => (
+                    <label key={key} className="flex items-start justify-between gap-4 text-sm">
+                      <div>
+                        <span className="block font-medium text-[var(--text)]">{label}</span>
+                        <span className="block text-[11px] text-[var(--text-muted)]">{hint}</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={notifs[key] !== false}
+                        onChange={(e) => setNotifs({ ...notifs, [key]: e.target.checked })}
+                        className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                      />
+                    </label>
+                  ))}
+
+                  <div className="flex items-start justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3 text-sm">
+                    <div>
+                      <span className="block font-medium text-[var(--text)]">Security alerts (Protected)</span>
+                      <span className="block text-[11px] text-[var(--text-muted)]">
+                        Essential account protection, login, and password alerts cannot be silently disabled.
+                      </span>
+                    </div>
+                    <span className="font-mono-tabular shrink-0 text-[11px] font-semibold text-[var(--accent)]">ALWAYS ON</span>
+                  </div>
+
+                  <label className="flex items-start justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3 text-sm">
+                    <div>
+                      <span className="block font-medium text-[var(--text)]">Promotional communications (Optional)</span>
+                      <span className="block text-[11px] text-[var(--text-muted)]">
+                        Starts OFF by default under DPDP Act, 2023. Optional product updates only when explicitly enabled.
+                      </span>
+                    </div>
                     <input
                       type="checkbox"
-                      checked={notifs[key]}
-                      onChange={(e) => setNotifs({ ...notifs, [key]: e.target.checked })}
-                      className="h-4 w-4 accent-[var(--accent)]"
+                      checked={Boolean(notifs.promotional)}
+                      onChange={(e) => setNotifs({ ...notifs, promotional: e.target.checked })}
+                      className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
                     />
                   </label>
-                ))}
+                </div>
+
+                <button type="button" onClick={() => void handleSaveNotifs()} className="min-h-[44px] rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]">
+                  Save Preferences
+                </button>
               </div>
-              <button type="button" onClick={() => void handleSaveNotifs()} className="min-h-[44px] rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]">
-                Save Preferences
-              </button>
+
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <h3 className="font-display text-base font-bold">Muted Conversations ({mutedChats.length})</h3>
+                {mutedChats.length === 0 ? (
+                  <p className="mt-2 text-xs text-[var(--text-muted)]">No muted conversations.</p>
+                ) : (
+                  <ul className="mt-3 divide-y divide-[var(--border-subtle)]">
+                    {mutedChats.map((chat) => (
+                      <li key={chat.conversationId} className="flex items-center justify-between py-2.5 text-sm">
+                        <span className="truncate font-medium">
+                          {chat.peerDisplayName} <span className="text-xs text-[var(--text-muted)]">@{chat.peerUsername}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateDoc(doc(db, 'users', uid, 'chats', chat.conversationId), {
+                              muted: false,
+                              updatedAt: serverTimestamp(),
+                            }).then(() => flash(`Unmuted @${chat.peerUsername}.`))
+                          }
+                          className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                        >
+                          Unmute
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </div>
           )}
 
@@ -647,32 +1166,36 @@ export function SettingsPage() {
                   <img src={qrDataUrl} alt={`QR code for @${profile?.username}`} className="mx-auto mt-4 h-52 w-52 rounded-xl border border-[var(--border)] bg-white p-2" />
                 )}
                 <p className="mt-3 font-mono-tabular text-xs text-[var(--text-muted)]">@{profile?.username}</p>
-                <div className="mt-4 flex gap-2">
+                <div className="mt-4 flex flex-col gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(profileShareUrl);
-                      flash('Profile link copied.');
-                    }}
-                    className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--border)] text-xs font-semibold"
+                    onClick={() => void handleShareQrCode()}
+                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] text-xs font-semibold text-[var(--accent-fg)]"
                   >
-                    <Copy className="h-3.5 w-3.5" /> Copy Link
+                    <QrCode className="h-3.5 w-3.5" /> Share QR Code
                   </button>
                   <a
                     href={qrDataUrl}
-                    download={`haxchat-${profile?.username || 'profile'}.png`}
-                    className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] text-xs font-semibold text-[var(--accent-fg)]"
+                    download={`haxchat-qr-${profile?.username || 'profile'}.png`}
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] text-xs font-semibold hover:bg-[var(--surface-2)]"
                   >
-                    <Download className="h-3.5 w-3.5" /> Save PNG
+                    <Download className="h-3.5 w-3.5" /> Save QR PNG
                   </a>
+                  <button
+                    type="button"
+                    onClick={() => void handleShareProfileLink()}
+                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] text-xs font-semibold hover:bg-[var(--surface-2)]"
+                  >
+                    <Copy className="h-3.5 w-3.5" /> Share Profile Link
+                  </button>
                 </div>
               </div>
 
               <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center">
                 <ScanLine className="h-10 w-10 text-[var(--accent-2)]" aria-hidden="true" />
                 <h2 className="mt-3 font-display text-lg font-bold">Scan a QR Code</h2>
-                <p className="mt-1 text-xs text-[var(--text-muted)]">
-                  Scan a friend&apos;s profile QR with your camera or upload a screenshot. For linking a web browser, open Linked Devices.
+                <p className="mt-2 max-w-sm text-xs text-[var(--text-muted)]">
+                  Scan a friend&apos;s profile QR with your camera or upload a screenshot.
                 </p>
                 <div className="mt-5 flex w-full max-w-xs flex-col gap-2.5">
                   <button
@@ -693,12 +1216,6 @@ export function SettingsPage() {
                   >
                     Choose QR Image
                   </button>
-                  <Link
-                    to="/app/linked-devices"
-                    className="inline-flex min-h-[40px] items-center justify-center rounded-xl text-xs font-semibold text-[var(--accent)] hover:underline"
-                  >
-                    Open Linked Devices &amp; Pairing →
-                  </Link>
                 </div>
                 {scanResult && <p className="mt-3 text-xs text-[var(--danger)]">{scanResult}</p>}
               </div>
@@ -731,14 +1248,51 @@ export function SettingsPage() {
         </div>
       </div>
 
+      {/* Consent Withdrawal Confirmation Modal */}
+      {pendingWithdraw && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+            <h2 className="font-display text-lg font-bold">Withdraw Optional Consent?</h2>
+            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+              {CONSENT_PURPOSES.find((p) => p.id === pendingWithdraw)?.consequenceIfWithdrawn}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingWithdraw(null)}
+                className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-xs font-medium"
+              >
+                Keep Enabled
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmWithdrawConsent()}
+                className="min-h-[40px] rounded-xl bg-[var(--danger)] px-4 text-xs font-semibold text-white"
+              >
+                Withdraw Consent
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Delete Account Confirmation Modal */}
       {showDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <form onSubmit={handleDeleteAccount} role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--danger)]/40 bg-[var(--surface)] p-6">
             <h2 className="font-display text-lg font-bold text-[var(--danger)]">Confirm Permanent Deletion</h2>
             <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-              Your username reservation, profile, private settings, and authentication account will be deleted. Type <strong className="text-[var(--text)]">DELETE</strong> below to confirm.
+              Your username reservation, profile, private settings, phone hash index, and authentication account will be deleted. Messages inside others&apos; conversations and compliance audit logs may remain. Type <strong className="text-[var(--text)]">DELETE</strong> below to confirm.
             </p>
+            <label className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-[var(--text-muted)]">
+              <input
+                type="checkbox"
+                checked={deleteAck}
+                onChange={(e) => setDeleteAck(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--danger)]"
+              />
+              <span>I understand this permanent action cannot be undone.</span>
+            </label>
             {hasPasswordProvider && (
               <input
                 type="password"
@@ -759,7 +1313,7 @@ export function SettingsPage() {
             />
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowDelete(false)} className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-sm font-medium">Cancel</button>
-              <button type="submit" className="min-h-[40px] rounded-xl bg-[var(--danger)] px-4 text-sm font-semibold text-white">Permanently Delete</button>
+              <button type="submit" disabled={!deleteAck || deleteConfirmText !== 'DELETE'} className="min-h-[40px] rounded-xl bg-[var(--danger)] px-4 text-sm font-semibold text-white disabled:opacity-50">Permanently Delete</button>
             </div>
           </form>
         </div>

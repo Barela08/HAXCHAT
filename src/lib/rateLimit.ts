@@ -181,10 +181,10 @@ export function parseHaxchatQrPayload(raw: string):
     return { kind: 'link_device', code: trimmed.toUpperCase() };
   }
 
-  // Full URL: https://.../link-device?pair=...&code=... or https://.../u/<username>
+  // Full URL: https://.../webhaxchat?pair=...&code=... or https://.../u/<username>
   try {
     const url = new URL(trimmed);
-    if (url.pathname.toLowerCase().startsWith('/link-device')) {
+    if (url.pathname.toLowerCase().startsWith('/webhaxchat')) {
       const pairId = url.searchParams.get('pair')?.trim() || undefined;
       const code = url.searchParams.get('code')?.trim().toUpperCase() || undefined;
       if (pairId || code) {

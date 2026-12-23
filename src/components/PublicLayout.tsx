@@ -136,7 +136,6 @@ export function PublicLayout({ children }: { children: ReactNode }) {
                 <h3 className="text-sm font-semibold text-[var(--text)]">Platform</h3>
                 <ul className="mt-3 space-y-2 text-sm text-[var(--text-muted)]">
                   <li><Link to="/help" className="hover:text-[var(--text)]">Help &amp; Support</Link></li>
-                  <li><Link to="/link-device" className="hover:text-[var(--text)]">Link Device (Web)</Link></li>
                   <li><Link to="/about" className="hover:text-[var(--text)]">About HAXCHAT</Link></li>
                   <li><Link to="/privacy" className="hover:text-[var(--text)]">Privacy Policy</Link></li>
                   <li><Link to="/terms" className="hover:text-[var(--text)]">Terms of Service</Link></li>
