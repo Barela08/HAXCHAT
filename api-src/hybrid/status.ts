@@ -84,7 +84,8 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
           try {
             const { count, error } = await supabase
               .from(table)
-              .select('*', { count: 'exact', head: true });
+              .select('*', { count: 'exact', head: false })
+              .limit(0);
             if (error) {
               counts[table] = null;
               const rawErr = [error.message, error.details, error.hint, error.code]

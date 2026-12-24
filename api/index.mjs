@@ -2028,7 +2028,7 @@ async function handler10(req, res) {
       await Promise.all(
         MIRRORED_TABLES.map(async (table) => {
           try {
-            const { count, error } = await supabase.from(table).select("*", { count: "exact", head: true });
+            const { count, error } = await supabase.from(table).select("*", { count: "exact", head: false }).limit(0);
             if (error) {
               counts[table] = null;
               const rawErr = [error.message, error.details, error.hint, error.code].filter((v) => typeof v === "string" && v.trim().length > 0).join(" \u2014 ");
