@@ -19,6 +19,7 @@ import { AdminUsersPage } from './pages/admin/AdminUsersPage';
 import { AdminVerificationPage } from './pages/admin/AdminVerificationPage';
 import { ForgotPasswordPage, LoginPage, RegisterPage, VerifyEmailPage } from './pages/AuthPages';
 import { BlockedUsersPage } from './pages/BlockedUsersPage';
+import { BrandIdentityPage } from './pages/BrandIdentityPage';
 import { CallsPage } from './pages/CallsPage';
 import { ChatsPage } from './pages/ChatsPage';
 import { CommunitiesPage } from './pages/CommunitiesPage';
@@ -60,6 +61,8 @@ export default function App() {
                 <Route path="/verify-otp" element={<VerifyOtpPage />} />
                 <Route path="/help" element={<HelpSupportPage publicMode />} />
                 <Route path="/about" element={<AboutPage />} />
+                <Route path="/brand" element={<BrandIdentityPage />} />
+                <Route path="/design-system" element={<Navigate to="/brand" replace />} />
                 <Route path="/privacy" element={<PrivacyPage />} />
                 <Route path="/terms" element={<TermsPage />} />
                 <Route path="/u/:username" element={<PublicProfilePage />} />

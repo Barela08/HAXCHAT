@@ -16,8 +16,14 @@ export function AboutPage() {
   return (
     <PublicLayout>
       <article className="mx-auto max-w-3xl px-4 py-16 sm:px-6 lg:px-8">
-        <div className="mb-8 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
           <AboutLogo size="lg" />
+          <Link
+            to="/brand"
+            className="inline-flex items-center gap-2 rounded-xl border border-[#00C8D7]/35 bg-[#080C0B] px-4 py-2 text-xs font-semibold text-[#7AEFF8] transition hover:border-[#39E879]/60 hover:text-[#39E879]"
+          >
+            Brand &amp; Design System
+          </Link>
         </div>
         <p className="text-xs font-medium text-[var(--text-muted)]">About · A product of HackifyPro</p>
         <h1 className="mt-3 font-display text-3xl font-bold tracking-tight sm:text-4xl">
