@@ -806,7 +806,7 @@ service cloud.firestore {
     // ---------- Unique Username Registry (No PII) ----------
     match /usernames/{usernameLowercase} {
       allow get: if isValidUsernameLower(usernameLowercase);
-      allow list: if isSignedIn() && existing().searchable == true;
+      allow list: if isAdmin() || (isSignedIn() && existing().searchable == true);
       allow create: if isSignedIn() && isValidUsernameLower(usernameLowercase)
         && isValidUsernameDoc(incoming(), usernameLowercase)
         && incoming().createdAt == request.time

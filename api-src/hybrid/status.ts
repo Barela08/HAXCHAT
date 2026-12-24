@@ -9,6 +9,7 @@ import {
 } from '../_shared.js';
 import {
   ensureStorageBucketExists,
+  formatSupabaseStorageError,
   getSupabaseAdminClient,
   getSupabaseServerConfig,
   hybridSyncLimiter,
@@ -85,7 +86,10 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
               .select('*', { count: 'exact', head: true });
             if (error) {
               counts[table] = null;
-              tableErrors[table] = error.message || error.code || 'Table query failed';
+              const rawErr = [error.message, error.details, error.hint, error.code]
+                .filter((v) => typeof v === 'string' && v.trim().length > 0)
+                .join(' — ');
+              tableErrors[table] = formatSupabaseStorageError(rawErr, 'Table query failed');
             } else {
               counts[table] = count ?? 0;
             }

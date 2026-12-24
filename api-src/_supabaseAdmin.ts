@@ -24,8 +24,8 @@ function cleanEnvValue(raw: string | undefined): string {
 
 export function formatSupabaseStorageError(rawMessage: string | undefined, fallback: string): string {
   const msg = (rawMessage || '').trim();
-  if (/invalid compact jws|invalid jwt|jws|signature verification failed/i.test(msg)) {
-    return "Supabase rejected SUPABASE_SECRET_KEY ('Invalid Compact JWS'). In Vercel → Environment Variables, set SUPABASE_SECRET_KEY to your full legacy service_role JWT key (starts with eyJ...) from Supabase Dashboard → Project Settings → API (no quotes or spaces), then redeploy.";
+  if (/invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key/i.test(msg)) {
+    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). In Vercel → Environment Variables, set SUPABASE_SECRET_KEY to the legacy service_role JWT key (starts with eyJ...) from the matching Supabase project's Settings → API Keys → Legacy tab (no quotes/spaces), then redeploy.`;
   }
   return msg || fallback;
 }

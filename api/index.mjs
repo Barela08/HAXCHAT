@@ -84,8 +84,8 @@ function cleanEnvValue(raw) {
 }
 function formatSupabaseStorageError(rawMessage, fallback) {
   const msg = (rawMessage || "").trim();
-  if (/invalid compact jws|invalid jwt|jws|signature verification failed/i.test(msg)) {
-    return "Supabase rejected SUPABASE_SECRET_KEY ('Invalid Compact JWS'). In Vercel \u2192 Environment Variables, set SUPABASE_SECRET_KEY to your full legacy service_role JWT key (starts with eyJ...) from Supabase Dashboard \u2192 Project Settings \u2192 API (no quotes or spaces), then redeploy.";
+  if (/invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key/i.test(msg)) {
+    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). In Vercel \u2192 Environment Variables, set SUPABASE_SECRET_KEY to the legacy service_role JWT key (starts with eyJ...) from the matching Supabase project's Settings \u2192 API Keys \u2192 Legacy tab (no quotes/spaces), then redeploy.`;
   }
   return msg || fallback;
 }
@@ -2017,7 +2017,8 @@ async function handler10(req, res) {
             const { count, error } = await supabase.from(table).select("*", { count: "exact", head: true });
             if (error) {
               counts[table] = null;
-              tableErrors[table] = error.message || error.code || "Table query failed";
+              const rawErr = [error.message, error.details, error.hint, error.code].filter((v) => typeof v === "string" && v.trim().length > 0).join(" \u2014 ");
+              tableErrors[table] = formatSupabaseStorageError(rawErr, "Table query failed");
             } else {
               counts[table] = count ?? 0;
             }
