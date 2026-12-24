@@ -80,6 +80,158 @@ function readBlobAsDataUrl(file: Blob, mimeType: string): Promise<string> {
   });
 }
 
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatClipDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const total = Math.round(seconds);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function isStorageUnavailableError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    code === 'storage/unknown' ||
+    code === 'storage/bucket-not-found' ||
+    code === 'storage/project-not-found' ||
+    code === 'storage/unauthorized' ||
+    code === 'storage/unauthenticated' ||
+    code === 'storage/retry-limit-exceeded' ||
+    /cors|storage\/unknown|bucket|network|failed to fetch|server response/i.test(msg)
+  );
+}
+
+/**
+ * Best-effort client-side compression for short clips when cloud Storage is unavailable.
+ * Scales down to <= 360px and low bitrate WebM/MP4 so clips under ~15s fit inside Firestore (<= 620 KB).
+ */
+async function tryCompressShortVideo(
+  file: File,
+  maxBytes: number,
+  onProgress?: (pct: number) => void,
+): Promise<{ blob: Blob; mimeType: 'video/mp4' | 'video/webm' } | null> {
+  if (
+    typeof document === 'undefined' ||
+    typeof MediaRecorder === 'undefined' ||
+    typeof HTMLCanvasElement === 'undefined'
+  ) {
+    return null;
+  }
+
+  const preferredMime = ['video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((m) => {
+    try {
+      return MediaRecorder.isTypeSupported(m);
+    } catch {
+      return false;
+    }
+  });
+  if (!preferredMime) return null;
+
+  const url = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = url;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => reject(new Error('timeout')), 8000);
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timeout);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timeout);
+        reject(new Error('decode_error'));
+      };
+    });
+
+    const duration = video.duration;
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 16) {
+      return null;
+    }
+
+    const srcW = video.videoWidth || 360;
+    const srcH = video.videoHeight || 640;
+    const scale = Math.min(1, 360 / Math.max(srcW, srcH));
+    const width = Math.max(2, Math.round((srcW * scale) / 2) * 2);
+    const height = Math.max(2, Math.round((srcH * scale) / 2) * 2);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx || typeof canvas.captureStream !== 'function') return null;
+
+    const targetBitsPerSec = Math.max(
+      120_000,
+      Math.min(450_000, Math.floor(((maxBytes * 0.85 * 8) / duration))),
+    );
+
+    const stream = canvas.captureStream(15);
+    const recorder = new MediaRecorder(stream, {
+      mimeType: preferredMime,
+      videoBitsPerSecond: targetBitsPerSec,
+    });
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    const done = new Promise<Blob>((resolve, reject) => {
+      recorder.onstop = () => resolve(new Blob(chunks, { type: preferredMime.split(';')[0] }));
+      recorder.onerror = () => reject(new Error('record_error'));
+    });
+
+    recorder.start(200);
+    await video.play();
+
+    let rafId = 0;
+    const drawFrame = () => {
+      if (!video.paused && !video.ended) {
+        ctx.drawImage(video, 0, 0, width, height);
+        if (onProgress && duration > 0) {
+          onProgress(Math.min(90, Math.round((video.currentTime / duration) * 90)));
+        }
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
+    };
+    drawFrame();
+
+    await new Promise<void>((resolve) => {
+      const safety = window.setTimeout(() => resolve(), Math.ceil((duration + 2) * 1000));
+      video.onended = () => {
+        window.clearTimeout(safety);
+        resolve();
+      };
+    });
+    window.cancelAnimationFrame(rafId);
+    if (recorder.state !== 'inactive') recorder.stop();
+
+    const compressed = await done;
+    if (compressed.size === 0 || compressed.size > maxBytes) return null;
+    const baseMime = preferredMime.split(';')[0] === 'video/mp4' ? 'video/mp4' : 'video/webm';
+    return { blob: compressed, mimeType: baseMime };
+  } catch {
+    return null;
+  } finally {
+    video.pause();
+    video.src = '';
+    URL.revokeObjectURL(url);
+  }
+}
+
 export function UpdatesPage() {
   const { user, profile } = useAuth();
   const location = useLocation();
@@ -103,6 +255,9 @@ export function UpdatesPage() {
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
+  const [videoPreviewError, setVideoPreviewError] = useState(false);
+  const [videoDurationSec, setVideoDurationSec] = useState(0);
+  const [uploadStatusLabel, setUploadStatusLabel] = useState('');
 
   const [uploadPct, setUploadPct] = useState<number>(0);
   const [creating, setCreating] = useState(false);
@@ -339,6 +494,8 @@ export function UpdatesPage() {
     if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
     setVideoFile(null);
     setVideoPreviewUrl(null);
+    setVideoPreviewError(false);
+    setVideoDurationSec(0);
   };
 
   const resetCreateForm = () => {
@@ -348,6 +505,7 @@ export function UpdatesPage() {
     setImageDataUrl(null);
     clearVideoSelection();
     setUploadPct(0);
+    setUploadStatusLabel('');
     setCreateError(null);
     if (mediaInputRef.current) mediaInputRef.current.value = '';
   };
@@ -378,6 +536,8 @@ export function UpdatesPage() {
   const handleVideoPick = async (file: File | undefined) => {
     if (!file) return;
     setCreateError(null);
+    setVideoPreviewError(false);
+    setVideoDurationSec(0);
     const check = validateAttachmentFile(file, 'video');
     if (!check.valid) {
       setCreateError(check.error || 'Unsupported video file.');
@@ -433,22 +593,6 @@ export function UpdatesPage() {
           }
         },
         (err) => {
-          const code =
-            typeof err === 'object' && err !== null && 'code' in err
-              ? String((err as { code?: unknown }).code)
-              : '';
-          if (
-            code === 'storage/bucket-not-found' ||
-            code === 'storage/project-not-found' ||
-            code === 'storage/unauthorized'
-          ) {
-            reject(
-              new Error(
-                'Large videos need cloud storage rules enabled. Select a short clip under 620 KB to publish immediately.',
-              ),
-            );
-            return;
-          }
           reject(err);
         },
         async () => {
@@ -515,16 +659,42 @@ export function UpdatesPage() {
         const vMime = normalizeStoryVideoMime(videoFile);
         payload.mediaMimeType = vMime;
         if (videoFile.size <= MAX_INLINE_FILE_BYTES) {
+          setUploadStatusLabel('Uploading…');
           setUploadPct(70);
           payload.videoUrl = await readBlobAsDataUrl(videoFile, vMime);
           setUploadPct(100);
         } else {
-          const uploadedVideo = await uploadMediaToStorage(storyId, videoFile, vMime);
-          payload.videoUrl = uploadedVideo.downloadUrl;
-          payload.storagePath = uploadedVideo.storagePath;
+          setUploadStatusLabel('Uploading video…');
+          try {
+            const uploadedVideo = await uploadMediaToStorage(storyId, videoFile, vMime);
+            payload.videoUrl = uploadedVideo.downloadUrl;
+            payload.storagePath = uploadedVideo.storagePath;
+          } catch (storageErr) {
+            if (!isStorageUnavailableError(storageErr)) {
+              throw storageErr;
+            }
+            // Storage is not enabled/configured on this project yet: try auto-compressing short clips so they still publish!
+            setUploadStatusLabel('Compressing video…');
+            setUploadPct(10);
+            const compressed = await tryCompressShortVideo(
+              videoFile,
+              MAX_INLINE_FILE_BYTES,
+              (pct) => setUploadPct(pct),
+            );
+            if (compressed) {
+              payload.mediaMimeType = compressed.mimeType;
+              payload.videoUrl = await readBlobAsDataUrl(compressed.blob, compressed.mimeType);
+              setUploadPct(100);
+            } else {
+              throw new Error(
+                `This video (${formatFileSize(videoFile.size)}) couldn't be uploaded because cloud video storage is not enabled yet. Please pick a shorter clip (under 620 KB) or a photo — it will publish right away.`,
+              );
+            }
+          }
         }
       }
 
+      setUploadStatusLabel('Publishing…');
       await setDoc(doc(db, 'stories', storyId), payload);
       setShowCreate(false);
       resetCreateForm();
@@ -537,12 +707,17 @@ export function UpdatesPage() {
         setCreateError(
           'Publishing video updates requires the latest database rules to be published in Firebase Console.',
         );
+      } else if (isStorageUnavailableError(err)) {
+        setCreateError(
+          'Cloud video storage is not active yet. Please pick a shorter video clip (under 620 KB) or a photo to publish immediately.',
+        );
       } else {
         setCreateError(err instanceof Error ? err.message : 'Unable to publish update.');
       }
     } finally {
       setCreating(false);
       setUploadPct(0);
+      setUploadStatusLabel('');
     }
   };
 
@@ -958,14 +1133,41 @@ export function UpdatesPage() {
 
             {storyType === 'video' && (
               <div className="space-y-2.5">
-                {videoPreviewUrl ? (
+                {videoPreviewUrl && !videoPreviewError ? (
                   <div className="relative overflow-hidden rounded-2xl border border-[var(--border)] bg-black">
                     <video
+                      key={videoPreviewUrl}
                       src={videoPreviewUrl}
                       controls
+                      muted
                       playsInline
-                      className="max-h-72 w-full object-contain"
+                      preload="metadata"
+                      onLoadedMetadata={(e) => {
+                        const vid = e.currentTarget;
+                        if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                          setVideoDurationSec(vid.duration);
+                          try {
+                            if (vid.currentTime === 0) vid.currentTime = Math.min(0.1, vid.duration / 10);
+                          } catch {
+                            // ignore seek errors on streaming blobs
+                          }
+                        }
+                      }}
+                      onError={() => setVideoPreviewError(true)}
+                      className="max-h-72 w-full bg-black object-contain"
                     />
+                  </div>
+                ) : videoPreviewUrl && videoPreviewError ? (
+                  <div className="flex h-40 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-4 text-center">
+                    <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--accent)]">
+                      <Video className="h-5 w-5" />
+                    </span>
+                    <p className="max-w-full truncate text-xs font-semibold text-[var(--text)]">
+                      {videoFile?.name || 'Selected video'}
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      Preview isn&apos;t supported for this video format on your browser. Use a standard MP4/WebM clip for best playback.
+                    </p>
                   </div>
                 ) : (
                   <button
@@ -977,6 +1179,21 @@ export function UpdatesPage() {
                     <span>Tap to select a video</span>
                   </button>
                 )}
+
+                {videoFile && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[var(--text-muted)]">
+                    <span className="font-mono-tabular">
+                      {formatFileSize(videoFile.size)}
+                      {videoDurationSec > 0 ? ` · ${formatClipDuration(videoDurationSec)}` : ''}
+                    </span>
+                    {videoFile.size > MAX_INLINE_FILE_BYTES && (
+                      <span className="text-amber-400">
+                        Large clip — auto-compresses if short
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => mediaInputRef.current?.click()}
@@ -1010,8 +1227,8 @@ export function UpdatesPage() {
             >
               {creating
                 ? uploadPct > 0
-                  ? `Uploading… ${uploadPct}%`
-                  : 'Publishing…'
+                  ? `${uploadStatusLabel || 'Uploading…'} ${uploadPct}%`
+                  : uploadStatusLabel || 'Publishing…'
                 : 'Publish'}
             </button>
           </form>

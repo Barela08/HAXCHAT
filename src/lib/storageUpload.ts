@@ -129,16 +129,19 @@ export function uploadConversationAttachment(options: {
           return;
         }
         if (
+          code === 'storage/unknown' ||
           code === 'storage/bucket-not-found' ||
           code === 'storage/project-not-found' ||
           code === 'storage/unauthorized' ||
-          /cors|network|failed to fetch|storage/i.test(msg)
+          code === 'storage/unauthenticated' ||
+          code === 'storage/retry-limit-exceeded' ||
+          /cors|network|failed to fetch|storage|server response/i.test(msg)
         ) {
           reject(
             new Error(
               isGif
                 ? 'This GIF is over 620 KB. Pick a smaller GIF (under 620 KB) or send one of the built-in animated GIFs from the GIF picker!'
-                : 'Files over 620 KB need Firebase Storage enabled. Photos are auto-compressed and send automatically — try a smaller file (under 620 KB).',
+                : 'Files over 620 KB need cloud storage enabled. Photos auto-compress and send automatically — for videos or files, pick one under 620 KB.',
             ),
           );
           return;

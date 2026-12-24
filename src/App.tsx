@@ -75,6 +75,8 @@ export default function App() {
                 {/* Standalone public App Download / Install page (no login required, hidden from nav) */}
                 <Route path="/haxchatinstall" element={<InstallCenterPage />} />
                 <Route path="/haxchatinstall/" element={<InstallCenterPage />} />
+                <Route path="/app/install" element={<InstallCenterPage />} />
+                <Route path="/app/install/" element={<InstallCenterPage />} />
                 <Route path="/HAXCHATINSTALL" element={<Navigate to="/haxchatinstall" replace />} />
                 <Route path="/HaxchatInstall" element={<Navigate to="/haxchatinstall" replace />} />
                 <Route path="/install" element={<Navigate to="/haxchatinstall" replace />} />
