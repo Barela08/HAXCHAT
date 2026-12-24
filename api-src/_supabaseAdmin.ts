@@ -25,7 +25,7 @@ function cleanEnvValue(raw: string | undefined): string {
 export function formatSupabaseStorageError(rawMessage: string | undefined, fallback: string): string {
   const msg = (rawMessage || '').trim();
   if (/invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key/i.test(msg)) {
-    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). In Vercel → Environment Variables, set SUPABASE_SECRET_KEY to the legacy service_role JWT key (starts with eyJ...) from the matching Supabase project's Settings → API Keys → Legacy tab (no quotes/spaces), then redeploy.`;
+    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). Both sb_secret_... and legacy service_role JWT (eyJ...) are supported — verify the key in Vercel belongs to the exact same project as SUPABASE_URL (Settings → API Keys) with no typos or extra spaces, then redeploy.`;
   }
   return msg || fallback;
 }
@@ -65,6 +65,30 @@ export function getSupabaseServerConfig() {
   };
 }
 
+export type SupabaseKeyFormat = 'missing' | 'legacy_jwt' | 'sb_secret' | 'sb_publishable' | 'other';
+
+export function detectSupabaseKeyFormat(key: string): SupabaseKeyFormat {
+  if (!key) return 'missing';
+  if (key.startsWith('sb_secret_')) return 'sb_secret';
+  if (key.startsWith('sb_publishable_')) return 'sb_publishable';
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(key)) return 'legacy_jwt';
+  return 'other';
+}
+
+function createSupabaseSafeFetch(apiKey: string): typeof fetch {
+  const isOpaqueKey = apiKey.startsWith('sb_secret_') || apiKey.startsWith('sb_publishable_');
+  return (input, init) => {
+    if (!isOpaqueKey) return fetch(input, init);
+    const headers = new Headers(init?.headers);
+    if (!headers.has('apikey')) headers.set('apikey', apiKey);
+    const authHeader = headers.get('Authorization') || '';
+    if (authHeader === `Bearer ${apiKey}`) {
+      headers.delete('Authorization');
+    }
+    return fetch(input, { ...init, headers });
+  };
+}
+
 let cachedClient: SupabaseClient | null = null;
 let cachedKey = '';
 
@@ -75,10 +99,13 @@ let cachedKey = '';
 export function getSupabaseAdminClient(): SupabaseClient | null {
   const cfg = getSupabaseServerConfig();
   if (!cfg.supabaseConfigured) return null;
-  const cacheSignature = `${cfg.supabaseUrl}|${cfg.supabaseSecretKey.slice(0, 8)}`;
+  const cacheSignature = `${cfg.supabaseUrl}|${cfg.supabaseSecretKey.slice(0, 12)}|${cfg.supabaseSecretKey.length}`;
   if (!cachedClient || cachedKey !== cacheSignature) {
     cachedClient = createClient(cfg.supabaseUrl, cfg.supabaseSecretKey, {
       auth: { persistSession: false, autoRefreshToken: false },
+      global: {
+        fetch: createSupabaseSafeFetch(cfg.supabaseSecretKey),
+      },
     });
     cachedKey = cacheSignature;
   }

@@ -85,7 +85,7 @@ function cleanEnvValue(raw) {
 function formatSupabaseStorageError(rawMessage, fallback) {
   const msg = (rawMessage || "").trim();
   if (/invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key/i.test(msg)) {
-    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). In Vercel \u2192 Environment Variables, set SUPABASE_SECRET_KEY to the legacy service_role JWT key (starts with eyJ...) from the matching Supabase project's Settings \u2192 API Keys \u2192 Legacy tab (no quotes/spaces), then redeploy.`;
+    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). Both sb_secret_... and legacy service_role JWT (eyJ...) are supported \u2014 verify the key in Vercel belongs to the exact same project as SUPABASE_URL (Settings \u2192 API Keys) with no typos or extra spaces, then redeploy.`;
   }
   return msg || fallback;
 }
@@ -111,15 +111,38 @@ function getSupabaseServerConfig() {
     rtdbAuthSecret
   };
 }
+function detectSupabaseKeyFormat(key) {
+  if (!key) return "missing";
+  if (key.startsWith("sb_secret_")) return "sb_secret";
+  if (key.startsWith("sb_publishable_")) return "sb_publishable";
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(key)) return "legacy_jwt";
+  return "other";
+}
+function createSupabaseSafeFetch(apiKey) {
+  const isOpaqueKey = apiKey.startsWith("sb_secret_") || apiKey.startsWith("sb_publishable_");
+  return (input, init) => {
+    if (!isOpaqueKey) return fetch(input, init);
+    const headers = new Headers(init?.headers);
+    if (!headers.has("apikey")) headers.set("apikey", apiKey);
+    const authHeader = headers.get("Authorization") || "";
+    if (authHeader === `Bearer ${apiKey}`) {
+      headers.delete("Authorization");
+    }
+    return fetch(input, { ...init, headers });
+  };
+}
 var cachedClient = null;
 var cachedKey = "";
 function getSupabaseAdminClient() {
   const cfg = getSupabaseServerConfig();
   if (!cfg.supabaseConfigured) return null;
-  const cacheSignature = `${cfg.supabaseUrl}|${cfg.supabaseSecretKey.slice(0, 8)}`;
+  const cacheSignature = `${cfg.supabaseUrl}|${cfg.supabaseSecretKey.slice(0, 12)}|${cfg.supabaseSecretKey.length}`;
   if (!cachedClient || cachedKey !== cacheSignature) {
     cachedClient = createClient(cfg.supabaseUrl, cfg.supabaseSecretKey, {
-      auth: { persistSession: false, autoRefreshToken: false }
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: {
+        fetch: createSupabaseSafeFetch(cfg.supabaseSecretKey)
+      }
     });
     cachedKey = cacheSignature;
   }
@@ -2036,6 +2059,7 @@ async function handler10(req, res) {
   }
   sendJson(res, 200, {
     supabaseConfigured: cfg.supabaseConfigured,
+    secretKeyFormat: admin ? detectSupabaseKeyFormat(cfg.supabaseSecretKey) : void 0,
     rtdbConfigured: cfg.rtdbConfigured,
     cronConfigured: Boolean(process.env.CRON_SECRET?.trim()),
     bucket: cfg.bucket,

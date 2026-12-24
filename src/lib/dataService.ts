@@ -72,11 +72,27 @@ function getRtdb(): Database | null {
   return rtdbInstance;
 }
 
+function createSupabaseSafeFetch(apiKey: string): typeof fetch {
+  const isOpaqueKey = apiKey.startsWith('sb_publishable_') || apiKey.startsWith('sb_secret_');
+  return (input, init) => {
+    if (!isOpaqueKey) return fetch(input, init);
+    const headers = new Headers(init?.headers);
+    if (!headers.has('apikey')) headers.set('apikey', apiKey);
+    if (headers.get('Authorization') === `Bearer ${apiKey}`) {
+      headers.delete('Authorization');
+    }
+    return fetch(input, { ...init, headers });
+  };
+}
+
 function getSupabasePublicClient(): SupabaseClient | null {
   if (!SUPABASE_URL || !SUPABASE_PUBLIC_KEY) return null;
   if (!supabaseInstance) {
     supabaseInstance = createClient(SUPABASE_URL, SUPABASE_PUBLIC_KEY, {
       auth: { persistSession: false, autoRefreshToken: false },
+      global: {
+        fetch: createSupabaseSafeFetch(SUPABASE_PUBLIC_KEY),
+      },
     });
   }
   return supabaseInstance;

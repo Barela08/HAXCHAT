@@ -8,6 +8,7 @@ import {
   type NodeLikeRes,
 } from '../_shared.js';
 import {
+  detectSupabaseKeyFormat,
   ensureStorageBucketExists,
   formatSupabaseStorageError,
   getSupabaseAdminClient,
@@ -107,6 +108,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
 
   sendJson(res, 200, {
     supabaseConfigured: cfg.supabaseConfigured,
+    secretKeyFormat: admin ? detectSupabaseKeyFormat(cfg.supabaseSecretKey) : undefined,
     rtdbConfigured: cfg.rtdbConfigured,
     cronConfigured: Boolean(process.env.CRON_SECRET?.trim()),
     bucket: cfg.bucket,
