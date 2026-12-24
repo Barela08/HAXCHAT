@@ -100,7 +100,7 @@ export function LoginPage() {
 
     setSubmitting(true);
     try {
-      await loginWithEmail(email, password);
+      await loginWithEmail(email, password, { asLinkedDevice: isLinkedReturn });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
@@ -112,7 +112,7 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await loginWithGoogle();
+      const res = await loginWithGoogle({ asLinkedDevice: isLinkedReturn });
       if (res.needsSetup) {
         navigate('/register?setup=google', { replace: true });
       }

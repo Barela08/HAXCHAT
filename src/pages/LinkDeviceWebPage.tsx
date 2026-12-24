@@ -2,9 +2,10 @@ import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Check, CheckCircle2, Clock, Copy, Laptop, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/firebase';
 import { parseDeviceLabel } from '../lib/rateLimit';
 
@@ -60,6 +61,8 @@ async function generateQrImageUrl(payload: string): Promise<string> {
 }
 
 export function LinkDeviceWebPage() {
+  const { user } = useAuth();
+  const navigate = useNavigate();
   const [session, setSession] = useState<PairSessionState | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [secondsLeft, setSecondsLeft] = useState(0);
@@ -293,6 +296,16 @@ export function LinkDeviceWebPage() {
     };
   }, [session?.pairingCode, session?.pairId, session?.expiresAt, session?.status, sessionMode]);
 
+  // Auto-open immediately after QR / pairing code approval (just like WhatsApp Web)
+  useEffect(() => {
+    if (session?.status !== 'approved') return;
+    const target = user ? '/app/chats' : '/login?linked=1';
+    const id = window.setTimeout(() => {
+      navigate(target, { replace: true });
+    }, 1200);
+    return () => window.clearTimeout(id);
+  }, [session?.status, user, navigate]);
+
   const handleCopyCode = async () => {
     if (!session?.pairingCode) return;
     try {
@@ -399,13 +412,15 @@ export function LinkDeviceWebPage() {
                   <CheckCircle2 className="mx-auto h-14 w-14 text-[var(--accent)]" />
                   <h2 className="font-display text-xl font-bold text-[var(--text)]">Device Linked!</h2>
                   <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                    <strong>{session.deviceName}</strong> is now approved as a linked companion device. Sign in below — your phone and other linked browsers will stay logged in simultaneously.
+                    {user
+                      ? <>Opening your chats on <strong>{session.deviceName}</strong>… Your phone stays logged in.</>
+                      : <><strong>{session.deviceName}</strong> is approved! Opening sign in so your phone and this browser stay logged in together…</>}
                   </p>
                   <Link
-                    to="/login?linked=1"
+                    to={user ? '/app/chats' : '/login?linked=1'}
                     className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]"
                   >
-                    Continue to Sign In
+                    {user ? 'Open HAXCHAT Now' : 'Continue to Sign In'}
                   </Link>
                 </div>
               ) : session?.status === 'expired' ? (

@@ -73,8 +73,8 @@ interface AuthContextValue {
   logAdminAudit: (action: string, targetType: AuditTargetType, targetId: string, summary: string) => Promise<void>;
   checkUsernameAvailable: (username: string) => Promise<boolean>;
   registerWithEmail: (params: RegisterParams) => Promise<void>;
-  loginWithEmail: (email: string, password: string) => Promise<void>;
-  loginWithGoogle: () => Promise<{ needsSetup: boolean }>;
+  loginWithEmail: (email: string, password: string, options?: { asLinkedDevice?: boolean }) => Promise<void>;
+  loginWithGoogle: (options?: { asLinkedDevice?: boolean }) => Promise<{ needsSetup: boolean }>;
   completeGoogleProfile: (
     displayName: string,
     username: string,
@@ -120,16 +120,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const activeUidRef = useRef<string | null>(null);
   const claimingSessionRef = useRef(false);
 
-  const claimPrimarySession = useCallback(async (uid: string) => {
-    let isWebLinked = false;
-    try {
-      isWebLinked = localStorage.getItem(WEB_LINKED_KEY) === '1';
-    } catch {
-      isWebLinked = false;
+  const claimPrimarySession = useCallback(async (uid: string, asLinkedDevice = false) => {
+    if (asLinkedDevice) {
+      // Paired /webhaxchat linked devices run concurrently alongside the primary phone
+      // and never overwrite the primary activeSessionId.
+      return;
     }
-    // Paired /webhaxchat linked devices support multiple concurrent sessions
-    // and never overwrite the primary activeSessionId.
-    if (isWebLinked) return;
+
+    // Direct login on /login always claims the single primary session and clears any stale linked flag,
+    // ensuring the other directly-logged-in device is logged out immediately.
+    try {
+      localStorage.removeItem(WEB_LINKED_KEY);
+      localStorage.removeItem(LINKED_DEVICE_ID_KEY);
+    } catch {
+      // ignore storage errors
+    }
 
     const newSessionId = generateSessionId();
     claimingSessionRef.current = true;
@@ -517,31 +522,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [checkUsernameAvailable, createProfileDocuments],
   );
 
-  const loginWithEmail = useCallback(async (email: string, password: string) => {
-    try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      await claimPrimarySession(cred.user.uid);
-    } catch (err) {
-      throw new Error(mapAuthError(err));
-    }
-  }, [claimPrimarySession]);
+  const loginWithEmail = useCallback(
+    async (email: string, password: string, options?: { asLinkedDevice?: boolean }) => {
+      try {
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        await claimPrimarySession(cred.user.uid, Boolean(options?.asLinkedDevice));
+      } catch (err) {
+        throw new Error(mapAuthError(err));
+      }
+    },
+    [claimPrimarySession],
+  );
 
-  const loginWithGoogle = useCallback(async (): Promise<{ needsSetup: boolean }> => {
-    let cred;
-    try {
-      cred = await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      throw new Error(mapAuthError(err));
-    }
-    const pubSnap = await getDoc(doc(db, 'users', cred.user.uid));
-    if (!pubSnap.exists()) {
-      setNeedsProfileSetup(true);
-      return { needsSetup: true };
-    }
-    await claimPrimarySession(cred.user.uid);
-    await loadProfileForUser(cred.user);
-    return { needsSetup: false };
-  }, [loadProfileForUser, claimPrimarySession]);
+  const loginWithGoogle = useCallback(
+    async (options?: { asLinkedDevice?: boolean }): Promise<{ needsSetup: boolean }> => {
+      let cred;
+      try {
+        cred = await signInWithPopup(auth, googleProvider);
+      } catch (err) {
+        throw new Error(mapAuthError(err));
+      }
+      const pubSnap = await getDoc(doc(db, 'users', cred.user.uid));
+      if (!pubSnap.exists()) {
+        setNeedsProfileSetup(true);
+        return { needsSetup: true };
+      }
+      await claimPrimarySession(cred.user.uid, Boolean(options?.asLinkedDevice));
+      await loadProfileForUser(cred.user);
+      return { needsSetup: false };
+    },
+    [loadProfileForUser, claimPrimarySession],
+  );
 
   const completeGoogleProfile = useCallback(
     async (

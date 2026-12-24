@@ -170,7 +170,7 @@ export function ChatsPage() {
   const [chats, setChats] = useState<UserChatMeta[]>([]);
   const [convMap, setConvMap] = useState<Record<string, Conversation>>({});
   const [loadingChats, setLoadingChats] = useState(true);
-  const [filterMode, setFilterMode] = useState<'all' | 'unread' | 'archived'>('all');
+  const [filterMode, setFilterMode] = useState<'all' | 'contacts' | 'requests' | 'unread' | 'archived'>('all');
   const [showLockedVault, setShowLockedVault] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [rowRequestBusyId, setRowRequestBusyId] = useState<string | null>(null);
@@ -1291,6 +1291,14 @@ export function ChatsPage() {
     [lockedChats],
   );
 
+  const pendingRequestsCount = useMemo(() => {
+    return chats.filter((c) => {
+      if (c.archived || lockedChatIds.includes(c.conversationId)) return false;
+      const conv = convMap[c.conversationId];
+      return conv?.requestStatus === 'pending' && Boolean(conv.requestInitiatorUid) && conv.requestInitiatorUid !== uid;
+    }).length;
+  }, [chats, convMap, lockedChatIds, uid]);
+
   const visibleChats = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     if (showLockedVault && vaultUnlocked) {
@@ -1306,8 +1314,16 @@ export function ChatsPage() {
     }
     return chats.filter((c) => {
       if (lockedChatIds.includes(c.conversationId)) return false;
+      const conv = convMap[c.conversationId];
+      const isIncomingPending =
+        conv?.requestStatus === 'pending' &&
+        Boolean(conv.requestInitiatorUid) &&
+        conv.requestInitiatorUid !== uid;
+      const isContactChat = !c.archived && !isIncomingPending && conv?.requestStatus !== 'declined';
       if (filterMode === 'archived' && !c.archived) return false;
       if (filterMode === 'all' && c.archived) return false;
+      if (filterMode === 'contacts' && !isContactChat) return false;
+      if (filterMode === 'requests' && (c.archived || !isIncomingPending)) return false;
       if (filterMode === 'unread' && (c.archived || c.unreadCount <= 0)) return false;
       if (!q) return true;
       return (
@@ -1317,7 +1333,7 @@ export function ChatsPage() {
         (c.lastMessageText || '').toLowerCase().includes(q)
       );
     });
-  }, [chats, lockedChats, lockedChatIds, showLockedVault, vaultUnlocked, filterMode, searchText, aliases]);
+  }, [chats, convMap, lockedChats, lockedChatIds, showLockedVault, vaultUnlocked, filterMode, searchText, aliases, uid]);
 
   const activeChatIsLocked = Boolean(activeConvId && isChatLocked(activeConvId));
   const activeChatNeedsUnlock = Boolean(activeConvId && activeChatIsLocked && !isChatUnlockedInSession(activeConvId));
@@ -1347,7 +1363,7 @@ export function ChatsPage() {
 
   const showSupportRow = useMemo(() => {
     if (showLockedVault && vaultUnlocked) return false;
-    if (filterMode === 'archived') return false;
+    if (filterMode === 'archived' || filterMode === 'contacts' || filterMode === 'requests') return false;
     const unread = supportThread?.userUnreadCount || 0;
     if (filterMode === 'unread' && unread <= 0) return false;
     const q = searchText.trim().toLowerCase();
@@ -1712,19 +1728,27 @@ export function ChatsPage() {
               </button>
             </div>
           ) : (
-            <div className="flex gap-1 rounded-lg bg-[var(--surface-2)] p-1">
-              {(['all', 'unread', 'archived'] as const).map((tab) => (
+            <div className="flex gap-1 overflow-x-auto rounded-lg bg-[var(--surface-2)] p-1">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'contacts', label: 'Contacts' },
+                  { id: 'requests', label: pendingRequestsCount > 0 ? `Requests (${pendingRequestsCount})` : 'Requests' },
+                  { id: 'unread', label: 'Unread' },
+                  { id: 'archived', label: 'Archived' },
+                ] as const
+              ).map((tab) => (
                 <button
-                  key={tab}
+                  key={tab.id}
                   type="button"
-                  onClick={() => setFilterMode(tab)}
-                  className={`flex-1 rounded-md py-1.5 text-xs font-semibold capitalize transition ${
-                    filterMode === tab
+                  onClick={() => setFilterMode(tab.id)}
+                  className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
+                    filterMode === tab.id
                       ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                 >
-                  {tab}
+                  {tab.label}
                 </button>
               ))}
             </div>
@@ -1793,16 +1817,24 @@ export function ChatsPage() {
                   ? 'No archived chats'
                   : filterMode === 'unread'
                     ? 'All caught up'
-                    : 'Your conversations start here.'}
+                    : filterMode === 'requests'
+                      ? 'No message requests'
+                      : filterMode === 'contacts'
+                        ? 'No contact chats yet'
+                        : 'Your conversations start here.'}
               </p>
               <p className="mt-1 text-sm text-[var(--text-muted)]">
                 {filterMode === 'archived'
                   ? 'Archived threads will appear here.'
                   : filterMode === 'unread'
                     ? 'No unread messages right now.'
-                    : 'Search a friend by @username to start a real-time conversation.'}
+                    : filterMode === 'requests'
+                      ? 'New message requests from people outside your contacts appear here.'
+                      : filterMode === 'contacts'
+                        ? 'Accepted chats with your contacts will appear here separately.'
+                        : 'Search a friend by @username to start a real-time conversation.'}
               </p>
-              {filterMode === 'all' && (
+              {(filterMode === 'all' || filterMode === 'contacts') && (
                 <button
                   type="button"
                   onClick={() => setShowNewChat(true)}

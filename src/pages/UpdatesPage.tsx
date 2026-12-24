@@ -5,7 +5,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -33,6 +32,7 @@ import {
   Type,
   UserCheck,
   UserMinus,
+  Users,
   Video,
   Volume2,
   VolumeX,
@@ -47,6 +47,7 @@ import {
   type StoryPrivacySelection,
 } from '../components/StoryPrivacyModal';
 import { useAuth } from '../contexts/AuthContext';
+import { useContactAliases } from '../lib/contactAliases';
 import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import { compressImageToDataUrl } from '../lib/media';
 import {
@@ -71,7 +72,7 @@ import { formatRelativeTime, generateSafeId, STORY_TEXT_MAX } from '../lib/valid
 const MAX_STORY_VIDEO_SECONDS = 30;
 const STORY_PRIVACY_STORAGE_PREFIX = 'haxchat_story_privacy_v1:';
 
-type FeedFilter = 'all' | 'image' | 'video' | 'music' | 'text';
+type FeedFilter = 'all' | 'contacts' | 'others' | 'image' | 'video' | 'text';
 
 function getAudienceSummary(audience: StoryAudience, allowedCount: number, excludedCount: number): string {
   if (audience === 'private') return 'Only you';
@@ -393,7 +394,9 @@ export function UpdatesPage() {
   const { user, profile } = useAuth();
   const location = useLocation();
   const { storyId: paramStoryId } = useParams<{ storyId?: string }>();
-  const [stories, setStories] = useState<Story[]>([]);
+  const [serverStories, setServerStories] = useState<Story[]>([]);
+  const [optimisticStories, setOptimisticStories] = useState<Story[]>([]);
+  const [failedMediaIds, setFailedMediaIds] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('all');
   const [showCreate, setShowCreate] = useState(location.pathname.endsWith('/create'));
@@ -445,6 +448,11 @@ export function UpdatesPage() {
   const [progress, setProgress] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const [viewerVideoError, setViewerVideoError] = useState(false);
+  const [viewerImageError, setViewerImageError] = useState(false);
+  const [viewerVideoLoading, setViewerVideoLoading] = useState(false);
+  const [viewerAutoplayBlocked, setViewerAutoplayBlocked] = useState(false);
+  const [viewerRetryKey, setViewerRetryKey] = useState(0);
   const [views, setViews] = useState<StoryView[]>([]);
   const [replies, setReplies] = useState<StoryReply[]>([]);
   const [replyText, setReplyText] = useState('');
@@ -460,6 +468,16 @@ export function UpdatesPage() {
   const elapsedMsRef = useRef<number>(0);
 
   const uid = user?.uid || '';
+  const { aliases, resolveName } = useContactAliases(uid);
+
+  const markMediaFailed = useCallback((storyId: string) => {
+    setFailedMediaIds((prev) => {
+      if (prev.has(storyId)) return prev;
+      const next = new Set(prev);
+      next.add(storyId);
+      return next;
+    });
+  }, []);
 
   const stopViewerMusic = useCallback(() => {
     if (viewerPresetRef.current) {
@@ -533,36 +551,35 @@ export function UpdatesPage() {
     return unsubContacts;
   }, [uid, profile?.privacySettings?.storyAudience, profile?.privacySettings?.storyAllowedUids, profile?.privacySettings?.storyExcludedUids]);
 
-  // Subscribe to visible stories (public everyone + shared with me + user's own stories)
+  // Subscribe to visible stories (public everyone + shared with me + user's own stories).
+  // Omit composite orderBy so queries never fail silently if a manual Firestore index is missing; sort client-side instead.
   useEffect(() => {
     if (!uid) return;
-    const nowMs = Date.now();
     const publicQ = query(
       collection(db, 'stories'),
       where('audience', '==', 'everyone'),
-      orderBy('createdAt', 'desc'),
-      limit(35),
+      limit(50),
     );
     const sharedQ = query(
       collection(db, 'stories'),
       where('allowedUids', 'array-contains', uid),
-      limit(35),
+      limit(40),
     );
     const mineQ = query(
       collection(db, 'stories'),
       where('authorUid', '==', uid),
-      orderBy('createdAt', 'desc'),
-      limit(20),
+      limit(30),
     );
 
     let pubDocs: Story[] = [];
     let sharedDocs: Story[] = [];
     let myDocs: Story[] = [];
     const merge = () => {
+      const now = Date.now();
       const map = new Map<string, Story>();
       [...pubDocs, ...sharedDocs, ...myDocs].forEach((s) => {
-        const expMs = s.expiresAt?.toMillis() ?? nowMs + 1000;
-        if (expMs <= Date.now()) return;
+        const expMs = s.expiresAt?.toMillis() ?? now + 60_000;
+        if (expMs <= now) return;
         // Defense-in-depth: never render updates where current user is explicitly excluded
         if (s.authorUid !== uid && Array.isArray(s.excludedUids) && s.excludedUids.includes(uid)) {
           return;
@@ -570,9 +587,9 @@ export function UpdatesPage() {
         map.set(s.storyId, s);
       });
       const sorted = Array.from(map.values()).sort(
-        (a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0),
+        (a, b) => (b.createdAt?.toMillis() ?? now + 1000) - (a.createdAt?.toMillis() ?? now + 1000),
       );
-      setStories(sorted);
+      setServerStories(sorted);
       setLoading(false);
     };
 
@@ -601,6 +618,13 @@ export function UpdatesPage() {
       mineQ,
       (snap) => {
         myDocs = snap.docs.map((d) => d.data() as Story);
+        if (myDocs.length > 0) {
+          const syncedIds = new Set(myDocs.map((s) => s.storyId));
+          setOptimisticStories((prev) => {
+            const remaining = prev.filter((p) => !syncedIds.has(p.storyId));
+            return remaining.length === prev.length ? prev : remaining;
+          });
+        }
         merge();
       },
       () => {
@@ -614,36 +638,85 @@ export function UpdatesPage() {
     };
   }, [uid]);
 
+  const stories = useMemo(() => {
+    if (optimisticStories.length === 0) return serverStories;
+    const now = Date.now();
+    const map = new Map<string, Story>();
+    serverStories.forEach((s) => map.set(s.storyId, s));
+    optimisticStories.forEach((s) => {
+      if (!map.has(s.storyId)) map.set(s.storyId, s);
+    });
+    return Array.from(map.values()).sort(
+      (a, b) => (b.createdAt?.toMillis() ?? now + 1000) - (a.createdAt?.toMillis() ?? now + 1000),
+    );
+  }, [serverStories, optimisticStories]);
+
   useEffect(() => {
     if (!paramStoryId || stories.length === 0) return;
     const match = stories.find((s) => s.storyId === paramStoryId);
     if (match) setActiveStory(match);
   }, [paramStoryId, stories]);
 
+  const contactUidSet = useMemo(() => {
+    const set = new Set<string>();
+    contacts.forEach((c) => {
+      if (c.uid && c.uid !== uid) set.add(c.uid);
+    });
+    Object.keys(aliases).forEach((peerId) => {
+      if (peerId && peerId !== uid) set.add(peerId);
+    });
+    return set;
+  }, [contacts, aliases, uid]);
+
+  const allOtherStories = useMemo(
+    () => stories.filter((s) => s.authorUid !== uid),
+    [stories, uid],
+  );
+  const contactsCount = useMemo(
+    () => allOtherStories.filter((s) => contactUidSet.has(s.authorUid)).length,
+    [allOtherStories, contactUidSet],
+  );
+  const othersCount = useMemo(
+    () => allOtherStories.filter((s) => !contactUidSet.has(s.authorUid)).length,
+    [allOtherStories, contactUidSet],
+  );
+
   const activeStoryList = useMemo(() => {
     return stories.filter((s) => {
       if (feedFilter === 'all') return true;
-      if (feedFilter === 'music') return Boolean(s.audioUrl);
+      if (feedFilter === 'contacts') return s.authorUid !== uid && contactUidSet.has(s.authorUid);
+      if (feedFilter === 'others') return s.authorUid !== uid && !contactUidSet.has(s.authorUid);
       return s.storyType === feedFilter;
     });
-  }, [stories, feedFilter]);
+  }, [stories, feedFilter, uid, contactUidSet]);
+
+  const ringStories = useMemo(() => {
+    return activeStoryList.slice(0, 16);
+  }, [activeStoryList]);
+
+  const viewerList = useMemo(() => {
+    if (activeStory && activeStoryList.some((s) => s.storyId === activeStory.storyId)) {
+      return activeStoryList;
+    }
+    return stories;
+  }, [activeStory, activeStoryList, stories]);
 
   const activeIndex = useMemo(() => {
     if (!activeStory) return -1;
-    return stories.findIndex((s) => s.storyId === activeStory.storyId);
-  }, [activeStory, stories]);
+    return viewerList.findIndex((s) => s.storyId === activeStory.storyId);
+  }, [activeStory, viewerList]);
 
   const goPrevStory = useCallback(() => {
-    if (activeIndex > 0) setActiveStory(stories[activeIndex - 1]);
-  }, [activeIndex, stories]);
+    if (activeIndex > 0) setActiveStory(viewerList[activeIndex - 1]);
+  }, [activeIndex, viewerList]);
 
   const goNextStory = useCallback(() => {
-    if (activeIndex >= 0 && activeIndex < stories.length - 1) {
-      setActiveStory(stories[activeIndex + 1]);
+    if (activeIndex >= 0 && activeIndex < viewerList.length - 1) {
+      setActiveStory(viewerList[activeIndex + 1]);
     } else {
       setActiveStory(null);
     }
-  }, [activeIndex, stories]);
+  }, [activeIndex, viewerList]);
 
   // Keyboard navigation in viewer
   useEffect(() => {
@@ -669,6 +742,11 @@ export function UpdatesPage() {
     setProgress(0);
     elapsedMsRef.current = 0;
     setIsPaused(false);
+    setViewerVideoError(false);
+    setViewerImageError(false);
+    setViewerVideoLoading(activeStory.storyType === 'video' && Boolean(activeStory.videoUrl));
+    setViewerAutoplayBlocked(false);
+    setViewerRetryKey(0);
     setShowAuthorDrawer(false);
     setReactionToast(null);
     setViews([]);
@@ -715,12 +793,35 @@ export function UpdatesPage() {
         void viewerAudioRef.current.play().catch(() => {});
       }
     }
-    if (viewerVideoRef.current) {
-      viewerVideoRef.current.muted = isMuted;
+    const vid = viewerVideoRef.current;
+    if (vid) {
+      vid.defaultMuted = isMuted;
+      vid.muted = isMuted;
       if (isPaused) {
-        viewerVideoRef.current.pause();
+        vid.pause();
       } else {
-        void viewerVideoRef.current.play().catch(() => {});
+        void vid
+          .play()
+          .then(() => {
+            setViewerAutoplayBlocked(false);
+            setViewerVideoLoading(false);
+          })
+          .catch(() => {
+            if (!vid.muted) {
+              vid.defaultMuted = true;
+              vid.muted = true;
+              setIsMuted(true);
+              void vid
+                .play()
+                .then(() => {
+                  setViewerAutoplayBlocked(false);
+                  setViewerVideoLoading(false);
+                })
+                .catch(() => setViewerAutoplayBlocked(true));
+            } else {
+              setViewerAutoplayBlocked(true);
+            }
+          });
       }
     }
   }, [isMuted, isPaused, activeStory]);
@@ -1236,6 +1337,17 @@ export function UpdatesPage() {
 
       setUploadStatusLabel('Publishing…');
       await setDoc(doc(db, 'stories', storyId), payload);
+      const localStory: Story = {
+        ...(payload as unknown as Story),
+        createdAt: Timestamp.now(),
+      };
+      setOptimisticStories((prev) => [localStory, ...prev.filter((s) => s.storyId !== storyId)]);
+      setFailedMediaIds((prev) => {
+        if (!prev.has(storyId)) return prev;
+        const next = new Set(prev);
+        next.delete(storyId);
+        return next;
+      });
       setShowCreate(false);
       resetCreateForm();
     } catch (err) {
@@ -1265,6 +1377,7 @@ export function UpdatesPage() {
     if (story.authorUid !== uid) return;
     try {
       await deleteDoc(doc(db, 'stories', story.storyId));
+      setOptimisticStories((prev) => prev.filter((s) => s.storyId !== story.storyId));
       setActiveStory(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `stories/${story.storyId}`);
@@ -1303,6 +1416,8 @@ export function UpdatesPage() {
 
   const myStories = activeStoryList.filter((s) => s.authorUid === uid);
   const otherStories = activeStoryList.filter((s) => s.authorUid !== uid);
+  const contactStories = otherStories.filter((s) => contactUidSet.has(s.authorUid));
+  const nonContactStories = otherStories.filter((s) => !contactUidSet.has(s.authorUid));
 
   const viewerTextAlignClass =
     activeStory?.textPosition === 'top'
@@ -1316,6 +1431,9 @@ export function UpdatesPage() {
       s.storyType === 'text' ? getStoryBackgroundStyle(s.gradient, s.backgroundColor) : '#080D0B';
     const filterCss = getStoryFilterCss(s.mediaFilter);
     const fontCls = getStoryFontClass(s.fontStyle);
+    const displayName = isMine ? 'Your update' : resolveName(s.authorUid, s.authorDisplayName);
+    const isContact = !isMine && contactUidSet.has(s.authorUid);
+    const mediaFailed = failedMediaIds.has(s.storyId);
 
     return (
       <button
@@ -1325,40 +1443,77 @@ export function UpdatesPage() {
         style={{ background: bgStyle }}
         className="group relative flex aspect-[3/4] flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border)] p-3.5 text-left text-white transition hover:scale-[1.01] hover:border-[var(--accent)]"
       >
-        {s.storyType === 'image' && s.imageDataUrl && (
+        {s.storyType === 'image' && s.imageDataUrl && !mediaFailed && (
           <img
             src={s.imageDataUrl}
-            alt={isMine ? 'Your update' : `${s.authorDisplayName}'s update`}
+            alt={isMine ? 'Your update' : `${displayName}'s update`}
+            loading="eager"
             style={{ filter: filterCss }}
+            onError={() => markMediaFailed(s.storyId)}
             className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-105"
           />
         )}
-        {s.storyType === 'video' && s.videoUrl && (
+        {s.storyType === 'image' && (!s.imageDataUrl || mediaFailed) && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0C1510] px-3 text-center text-white/65">
+            <ImageIcon className="h-7 w-7 text-[var(--accent)]/80" aria-hidden="true" />
+            <span className="text-[11px] font-medium">Tap to view photo</span>
+          </div>
+        )}
+        {s.storyType === 'video' && s.videoUrl && !mediaFailed && (
           <video
+            ref={(el) => {
+              if (el) {
+                el.defaultMuted = true;
+                el.muted = true;
+              }
+            }}
             src={s.videoUrl}
             autoPlay
             loop
             muted
             playsInline
             preload="auto"
+            onCanPlay={(e) => {
+              const vid = e.currentTarget;
+              vid.defaultMuted = true;
+              vid.muted = true;
+              if (vid.paused) {
+                void vid.play().catch(() => {});
+              }
+            }}
+            onError={() => markMediaFailed(s.storyId)}
             style={{ filter: filterCss }}
             className="absolute inset-0 h-full w-full object-cover"
           />
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/35" />
+        {s.storyType === 'video' && (!s.videoUrl || mediaFailed) && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0C1510] px-3 text-center text-white/70">
+            <Video className="h-7 w-7 text-[var(--accent)]/85" aria-hidden="true" />
+            <span className="text-[11px] font-medium">Tap to play video</span>
+          </div>
+        )}
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30" />
 
         <div className="relative z-10 flex items-center justify-between gap-2">
           {isMine ? (
-            <span className="inline-flex items-center gap-1 rounded-md bg-black/50 px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-sm">
+            <span className="inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-sm">
               {getAudienceSummary(s.audience, s.allowedUids?.length || 0, s.excludedUids?.length || 0)}
             </span>
           ) : (
             <div className="flex min-w-0 items-center gap-1.5">
-              <Avatar name={s.authorDisplayName} photoURL={s.authorPhotoURL} size="xs" />
-              <span className="truncate text-xs font-semibold drop-shadow">{s.authorDisplayName}</span>
+              <Avatar name={displayName} photoURL={s.authorPhotoURL} size="xs" />
+              <span className="truncate text-xs font-semibold drop-shadow">{displayName}</span>
             </div>
           )}
           <div className="flex shrink-0 items-center gap-1">
+            {isContact && (feedFilter === 'all' || feedFilter === 'image' || feedFilter === 'video' || feedFilter === 'text') && (
+              <span
+                className="inline-flex h-5 items-center rounded-md bg-[#39E879]/20 px-1.5 text-[9px] font-bold uppercase tracking-wide text-[#39E879] backdrop-blur-sm"
+                title="In your contacts"
+              >
+                Contact
+              </span>
+            )}
             {s.audioUrl && (
               <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-[#00C8D7] backdrop-blur-sm" title={s.audioTitle || 'Music'}>
                 <Music className="h-3 w-3" aria-hidden="true" />
@@ -1390,7 +1545,7 @@ export function UpdatesPage() {
               <span className="truncate">{s.audioTitle}</span>
             </p>
           )}
-          <p className="font-mono-tabular text-[10px] opacity-80">
+          <p className="font-mono-tabular text-[10px] opacity-85">
             {formatRelativeTime(s.createdAt?.toMillis())}
           </p>
         </div>
@@ -1459,35 +1614,45 @@ export function UpdatesPage() {
             <span className="w-16 truncate text-[11px] font-semibold text-[var(--text)]">Add Update</span>
           </button>
 
-          {stories.slice(0, 14).map((s) => (
-            <button
-              key={`ring_${s.storyId}`}
-              type="button"
-              onClick={() => setActiveStory(s)}
-              className="flex shrink-0 flex-col items-center gap-1.5 text-center"
-            >
-              <div className="relative rounded-full bg-gradient-to-tr from-[#39E879] via-[#14D9B0] to-[#00C8D7] p-[2.5px] transition hover:scale-105">
-                <div className="rounded-full bg-[var(--bg)] p-[2px]">
-                  <Avatar name={s.authorDisplayName} photoURL={s.authorPhotoURL} size="md" />
+          {ringStories.map((s) => {
+            const isMineRing = s.authorUid === uid;
+            const isContactRing = !isMineRing && contactUidSet.has(s.authorUid);
+            const ringName = isMineRing ? 'You' : resolveName(s.authorUid, s.authorDisplayName).split(' ')[0];
+            const ringGradient = isMineRing || isContactRing
+              ? 'from-[#39E879] via-[#14D9B0] to-[#00C8D7]'
+              : 'from-slate-400 via-sky-400/80 to-cyan-400/80';
+            return (
+              <button
+                key={`ring_${s.storyId}`}
+                type="button"
+                onClick={() => setActiveStory(s)}
+                className="flex shrink-0 flex-col items-center gap-1.5 text-center"
+              >
+                <div className={`relative rounded-full bg-gradient-to-tr ${ringGradient} p-[2.5px] transition hover:scale-105`}>
+                  <div className="rounded-full bg-[var(--bg)] p-[2px]">
+                    <Avatar name={resolveName(s.authorUid, s.authorDisplayName)} photoURL={s.authorPhotoURL} size="md" />
+                  </div>
+                  {s.storyType === 'video' && (
+                    <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--bg)] bg-[#39E879] text-[#080D0B]">
+                      <Play className="h-2.5 w-2.5 fill-current" />
+                    </span>
+                  )}
                 </div>
-                {s.storyType === 'video' && (
-                  <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--bg)] bg-[#39E879] text-[#080D0B]">
-                    <Play className="h-2.5 w-2.5 fill-current" />
-                  </span>
-                )}
-              </div>
-              <span className="w-16 truncate text-[11px] font-medium text-[var(--text-muted)]">
-                {s.authorUid === uid ? 'You' : s.authorDisplayName.split(' ')[0]}
-              </span>
-            </button>
-          ))}
+                <span className={`w-16 truncate text-[11px] font-medium ${isContactRing || isMineRing ? 'text-[var(--text)]' : 'text-[var(--text-muted)]'}`}>
+                  {ringName}
+                </span>
+              </button>
+            );
+          })}
         </section>
 
-        {/* Feed Filter Switcher */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] pb-3">
+        {/* Feed Filter Switcher: Separate Contacts & Others + Media Types */}
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] pb-3">
           {(
             [
               { id: 'all', label: 'All' },
+              { id: 'contacts', label: `Contacts${contactsCount > 0 ? ` (${contactsCount})` : ''}` },
+              { id: 'others', label: `Others${othersCount > 0 ? ` (${othersCount})` : ''}` },
               { id: 'image', label: 'Photos' },
               { id: 'video', label: 'Videos' },
               { id: 'text', label: 'Text' },
@@ -1497,7 +1662,7 @@ export function UpdatesPage() {
               key={tab.id}
               type="button"
               onClick={() => setFeedFilter(tab.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 feedFilter === tab.id
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)]'
@@ -1509,51 +1674,146 @@ export function UpdatesPage() {
         </div>
 
         {/* My Updates */}
-        <section>
-          <h2 className="mb-3 text-sm font-semibold text-[var(--text-muted)]">Your updates</h2>
-          {myStories.length === 0 ? (
-            <button
-              type="button"
-              onClick={openCreateChooser}
-              className="flex w-full items-center gap-4 rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-4 text-left transition hover:border-[var(--accent)]"
-            >
-              <Avatar name={profile?.displayName || 'You'} photoURL={profile?.photoURL} size="md" />
-              <div>
-                <p className="text-sm font-semibold">Add a 24-hour update</p>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Tap to choose a photo, video, or write a text update.
-                </p>
+        {feedFilter !== 'contacts' && feedFilter !== 'others' && (
+          <section>
+            <h2 className="mb-3 text-sm font-semibold text-[var(--text-muted)]">Your updates</h2>
+            {myStories.length === 0 ? (
+              <button
+                type="button"
+                onClick={openCreateChooser}
+                className="flex w-full items-center gap-4 rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-4 text-left transition hover:border-[var(--accent)]"
+              >
+                <Avatar name={profile?.displayName || 'You'} photoURL={profile?.photoURL} size="md" />
+                <div>
+                  <p className="text-sm font-semibold">Add a 24-hour update</p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Tap to choose a photo, video, or write a text update.
+                  </p>
+                </div>
+              </button>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                {myStories.map((s) => renderStoryCard(s, true))}
               </div>
-            </button>
-          ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-              {myStories.map((s) => renderStoryCard(s, true))}
-            </div>
-          )}
-        </section>
+            )}
+          </section>
+        )}
 
-        {/* Recent Updates */}
-        <section>
-          <h2 className="mb-3 text-sm font-semibold text-[var(--text-muted)]">Recent updates</h2>
-          {loading ? (
+        {/* Contacts vs Others Updates */}
+        {loading ? (
+          <section>
+            <h2 className="mb-3 text-sm font-semibold text-[var(--text-muted)]">Recent updates</h2>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
               {[1, 2, 3, 4].map((n) => (
                 <div key={n} className="aspect-[3/4] animate-pulse rounded-2xl bg-[var(--surface)]" />
               ))}
             </div>
-          ) : otherStories.length === 0 ? (
+          </section>
+        ) : feedFilter === 'contacts' ? (
+          <section>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text)]">
+                <Users className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                From your contacts
+              </h2>
+              <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
+                {contactStories.length}
+              </span>
+            </div>
+            {contactStories.length === 0 ? (
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-10 text-center">
+                <Users className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)]" aria-hidden="true" />
+                <p className="font-display text-base font-semibold">No updates from your contacts yet</p>
+                <p className="mt-1 text-sm text-[var(--text-muted)]">
+                  People you chat with or save in contacts will appear here separately.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                {contactStories.map((s) => renderStoryCard(s, false))}
+              </div>
+            )}
+          </section>
+        ) : feedFilter === 'others' ? (
+          <section>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text)]">
+                <Globe className="h-4 w-4 text-[#00C8D7]" aria-hidden="true" />
+                Other updates
+              </h2>
+              <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
+                {nonContactStories.length}
+              </span>
+            </div>
+            {nonContactStories.length === 0 ? (
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-10 text-center">
+                <Globe className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)]" aria-hidden="true" />
+                <p className="font-display text-base font-semibold">No other public updates right now</p>
+                <p className="mt-1 text-sm text-[var(--text-muted)]">
+                  Public updates from people outside your contacts will show up here.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                {nonContactStories.map((s) => renderStoryCard(s, false))}
+              </div>
+            )}
+          </section>
+        ) : otherStories.length === 0 ? (
+          <section>
+            <h2 className="mb-3 text-sm font-semibold text-[var(--text-muted)]">Recent updates</h2>
             <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-10 text-center">
               <p className="font-display text-base font-semibold">No matching updates yet</p>
               <p className="mt-1 text-sm text-[var(--text-muted)]">
-                Public photos, videos, music stories, and text updates will show up here.
+                Photos, videos, and text updates from your contacts and others will show up here.
               </p>
             </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-              {otherStories.map((s) => renderStoryCard(s, false))}
-            </div>
-          )}
-        </section>
+          </section>
+        ) : (
+          <div className="space-y-6">
+            {contactStories.length > 0 && (
+              <section>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text)]">
+                    <Users className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                    Contacts updates
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setFeedFilter('contacts')}
+                    className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                  >
+                    View all ({contactStories.length})
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                  {contactStories.map((s) => renderStoryCard(s, false))}
+                </div>
+              </section>
+            )}
+
+            {nonContactStories.length > 0 && (
+              <section>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-muted)]">
+                    <Globe className="h-4 w-4 text-[#00C8D7]" aria-hidden="true" />
+                    Other updates
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setFeedFilter('others')}
+                    className="text-xs font-semibold text-[#00C8D7] hover:underline"
+                  >
+                    View all ({nonContactStories.length})
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                  {nonContactStories.map((s) => renderStoryCard(s, false))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Clean Minimal Create Modal: Choose Photo/Video OR Text (nothing extra) */}
@@ -1671,7 +1931,13 @@ export function UpdatesPage() {
                 className="absolute inset-0 flex cursor-pointer items-center justify-center bg-black"
               >
                 <video
-                  ref={previewVideoRef}
+                  ref={(el) => {
+                    previewVideoRef.current = el;
+                    if (el) {
+                      el.defaultMuted = previewMuted;
+                      el.muted = previewMuted;
+                    }
+                  }}
                   key={`${videoPreviewFallbackStage}_${videoPreviewUrl}`}
                   src={videoPreviewUrl}
                   autoPlay
@@ -1687,8 +1953,22 @@ export function UpdatesPage() {
                   }}
                   onCanPlay={(e) => {
                     const vid = e.currentTarget;
+                    vid.defaultMuted = previewMuted;
+                    vid.muted = previewMuted;
                     if (vid.paused) {
-                      void vid.play().then(() => setPreviewPaused(false)).catch(() => setPreviewPaused(true));
+                      void vid
+                        .play()
+                        .then(() => setPreviewPaused(false))
+                        .catch(() => {
+                          if (!vid.muted) {
+                            vid.defaultMuted = true;
+                            vid.muted = true;
+                            setPreviewMuted(true);
+                            void vid.play().then(() => setPreviewPaused(false)).catch(() => setPreviewPaused(true));
+                          } else {
+                            setPreviewPaused(true);
+                          }
+                        });
                     }
                   }}
                   onPlay={() => setPreviewPaused(false)}
@@ -1702,7 +1982,7 @@ export function UpdatesPage() {
                   className="h-full w-full object-contain"
                 />
                 {previewPaused && (
-                  <span className="pointer-events-none flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md">
+                  <span className="pointer-events-none absolute flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md">
                     <Play className="ml-1 h-7 w-7 fill-current" />
                   </span>
                 )}
@@ -1933,27 +2213,76 @@ export function UpdatesPage() {
             }}
             className="relative flex h-full max-h-[700px] w-full max-w-sm flex-col overflow-hidden rounded-3xl border border-white/15"
           >
-            {activeStory.storyType === 'image' && activeStory.imageDataUrl && (
-              <img
-                src={activeStory.imageDataUrl}
-                alt="Update media"
-                style={{ filter: getStoryFilterCss(activeStory.mediaFilter) }}
-                className="absolute inset-0 h-full w-full object-cover"
-              />
+            {activeStory.storyType === 'image' && activeStory.imageDataUrl && !viewerImageError && (
+              <>
+                <img
+                  src={activeStory.imageDataUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-2xl"
+                />
+                <img
+                  src={activeStory.imageDataUrl}
+                  alt="Update media"
+                  style={{ filter: getStoryFilterCss(activeStory.mediaFilter) }}
+                  onError={() => setViewerImageError(true)}
+                  className="absolute inset-0 h-full w-full object-contain"
+                />
+              </>
             )}
-            {activeStory.storyType === 'video' && activeStory.videoUrl && (
+            {activeStory.storyType === 'image' && (!activeStory.imageDataUrl || viewerImageError) && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#09120D] px-8 text-center text-white">
+                <ImageIcon className="h-10 w-10 text-[#39E879]" aria-hidden="true" />
+                <p className="text-sm font-semibold">Photo could not be displayed</p>
+                <p className="text-xs text-white/65">Please try reopening or check your connection.</p>
+              </div>
+            )}
+            {activeStory.storyType === 'video' && activeStory.videoUrl && !viewerVideoError && (
               <video
-                ref={viewerVideoRef}
+                ref={(el) => {
+                  viewerVideoRef.current = el;
+                  if (el) {
+                    el.defaultMuted = isMuted;
+                    el.muted = isMuted;
+                  }
+                }}
+                key={`${activeStory.storyId}_${viewerRetryKey}`}
                 src={activeStory.videoUrl}
                 autoPlay
                 playsInline
                 muted={isMuted}
                 preload="auto"
                 style={{ filter: getStoryFilterCss(activeStory.mediaFilter) }}
+                onLoadStart={() => setViewerVideoLoading(true)}
+                onWaiting={() => setViewerVideoLoading(true)}
+                onLoadedData={() => setViewerVideoLoading(false)}
                 onCanPlay={(e) => {
-                  if (!isPaused && e.currentTarget.paused) {
-                    void e.currentTarget.play().catch(() => {});
+                  setViewerVideoLoading(false);
+                  const vid = e.currentTarget;
+                  if (!isPaused && vid.paused) {
+                    vid.defaultMuted = isMuted;
+                    vid.muted = isMuted;
+                    void vid
+                      .play()
+                      .then(() => setViewerAutoplayBlocked(false))
+                      .catch(() => {
+                        if (!vid.muted) {
+                          vid.defaultMuted = true;
+                          vid.muted = true;
+                          setIsMuted(true);
+                          void vid
+                            .play()
+                            .then(() => setViewerAutoplayBlocked(false))
+                            .catch(() => setViewerAutoplayBlocked(true));
+                        } else {
+                          setViewerAutoplayBlocked(true);
+                        }
+                      });
                   }
+                }}
+                onPlay={() => {
+                  setViewerAutoplayBlocked(false);
+                  setViewerVideoLoading(false);
                 }}
                 onTimeUpdate={(e) => {
                   const vid = e.currentTarget;
@@ -1969,8 +2298,60 @@ export function UpdatesPage() {
                   }
                 }}
                 onEnded={goNextStory}
+                onError={() => {
+                  setViewerVideoLoading(false);
+                  setViewerVideoError(true);
+                }}
                 className="absolute inset-0 h-full w-full bg-black object-contain"
               />
+            )}
+            {activeStory.storyType === 'video' && (!activeStory.videoUrl || viewerVideoError) && (
+              <div className="absolute inset-0 z-[6] flex flex-col items-center justify-center gap-3 bg-[#09120D] px-8 text-center text-white">
+                <Video className="h-10 w-10 text-[#39E879]" aria-hidden="true" />
+                <p className="text-sm font-semibold">This video could not be played</p>
+                <p className="text-xs text-white/65">
+                  Check your connection or try playing it again.
+                </p>
+                <div className="mt-1 flex items-center gap-2">
+                  {activeStory.videoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewerVideoError(false);
+                        setViewerVideoLoading(true);
+                        setViewerRetryKey((k) => k + 1);
+                      }}
+                      className="rounded-xl bg-[#39E879] px-4 py-2 text-xs font-bold text-[#080D0B]"
+                    >
+                      Retry
+                    </button>
+                  )}
+                  {activeStory.videoUrl && /^https?:\/\//i.test(activeStory.videoUrl) && (
+                    <a
+                      href={activeStory.videoUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-xl border border-white/25 bg-white/10 px-4 py-2 text-xs font-semibold text-white"
+                    >
+                      Open video
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Buffering spinner or tap-to-play overlay for viewer video */}
+            {activeStory.storyType === 'video' && !viewerVideoError && viewerVideoLoading && !isPaused && (
+              <div className="pointer-events-none absolute inset-0 z-[7] flex items-center justify-center">
+                <Loader2 className="h-10 w-10 animate-spin text-[#39E879]" aria-label="Loading video" />
+              </div>
+            )}
+            {activeStory.storyType === 'video' && !viewerVideoError && (isPaused || viewerAutoplayBlocked) && (
+              <div className="pointer-events-none absolute inset-0 z-[7] flex items-center justify-center">
+                <span className="flex h-16 w-16 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-md">
+                  <Play className="ml-1 h-7 w-7 fill-current" />
+                </span>
+              </div>
             )}
 
             {/* Hidden Audio element for uploaded custom songs */}
@@ -1993,12 +2374,26 @@ export function UpdatesPage() {
 
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/80" />
 
-            {/* Left / Right Invisible Tap Zones for mobile navigation */}
+            {/* Left / Center / Right Tap Zones for mobile navigation & play/pause */}
             <button
               type="button"
               aria-label="Previous"
               onClick={goPrevStory}
               className="absolute inset-y-20 left-0 z-[5] w-1/4"
+            />
+            <button
+              type="button"
+              aria-label={isPaused || viewerAutoplayBlocked ? 'Play update' : 'Pause update'}
+              onClick={() => {
+                if (activeStory.storyType === 'video' && viewerVideoRef.current && viewerAutoplayBlocked) {
+                  setViewerAutoplayBlocked(false);
+                  setIsPaused(false);
+                  void viewerVideoRef.current.play().catch(() => setViewerAutoplayBlocked(true));
+                  return;
+                }
+                setIsPaused((p) => !p);
+              }}
+              className="absolute inset-y-20 left-1/4 right-1/4 z-[5]"
             />
             <button
               type="button"
@@ -2017,9 +2412,18 @@ export function UpdatesPage() {
 
               <div className="mt-3 flex items-center justify-between gap-2 text-white">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <Avatar name={activeStory.authorDisplayName} photoURL={activeStory.authorPhotoURL} size="xs" />
+                  <Avatar name={resolveName(activeStory.authorUid, activeStory.authorDisplayName)} photoURL={activeStory.authorPhotoURL} size="xs" />
                   <div className="min-w-0">
-                    <p className="truncate text-xs font-semibold">{activeStory.authorDisplayName}</p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate text-xs font-semibold">
+                        {resolveName(activeStory.authorUid, activeStory.authorDisplayName)}
+                      </p>
+                      {activeStory.authorUid !== uid && contactUidSet.has(activeStory.authorUid) && (
+                        <span className="shrink-0 rounded bg-[#39E879]/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#39E879]">
+                          Contact
+                        </span>
+                      )}
+                    </div>
                     <p className="truncate text-[10px] opacity-80">
                       @{activeStory.authorUsername} · {formatRelativeTime(activeStory.createdAt?.toMillis())}
                     </p>
@@ -2175,7 +2579,7 @@ export function UpdatesPage() {
             </div>
           </div>
 
-          {activeIndex >= 0 && activeIndex < stories.length - 1 && (
+          {activeIndex >= 0 && activeIndex < viewerList.length - 1 && (
             <button
               type="button"
               onClick={goNextStory}
