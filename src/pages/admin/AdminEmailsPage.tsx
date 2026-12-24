@@ -10,10 +10,12 @@ import {
   Search,
   Send,
   Server,
+  Settings,
   X,
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { sendAndLogEmail } from '../../lib/emailService';
@@ -22,6 +24,7 @@ import type { EmailLogCategory, EmailLogRecord, EmailLogStatus } from '../../lib
 
 interface SmtpStatus {
   configured: boolean;
+  source?: 'database' | 'env' | 'none';
   smtpHost?: string | null;
   smtpPort?: number | null;
   fromAddress?: string | null;
@@ -262,6 +265,13 @@ export function AdminEmailsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/admin/settings"
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold hover:bg-[var(--surface-2)]"
+          >
+            <Settings className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            Configure SMTP
+          </Link>
           <button
             type="button"
             onClick={() => void fetchSmtpStatus()}
@@ -315,14 +325,23 @@ export function AdminEmailsPage() {
             </p>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
               {smtpStatus?.configured
-                ? `Sending from ${smtpStatus.fromAddress || 'configured sender'}${smtpStatus.smtpPort ? ` (port ${smtpStatus.smtpPort})` : ''}.${smtpStatus.rateLimiting === 'active' ? ' Rate limiting is active.' : ''}`
+                ? `Sending from ${smtpStatus.fromAddress || 'configured sender'}${smtpStatus.smtpPort ? ` (port ${smtpStatus.smtpPort})` : ''}${smtpStatus.source === 'database' ? ' via Encrypted Database Config' : smtpStatus.source === 'env' ? ' via Hosting Environment' : ''}.${smtpStatus.rateLimiting === 'active' ? ' Rate limiting is active.' : ''}`
                 : smtpError ||
                   (smtpStatus?.missing && smtpStatus.missing.length > 0
-                    ? `Missing server environment variable(s): ${smtpStatus.missing.join(', ')}. All outgoing emails are still safely logged here.`
-                    : 'All outgoing emails are still safely logged here. Add SMTP_HOST, SMTP_USER, SMTP_APP_PASSWORD, and EMAIL_FROM in your hosting environment variables to enable inbox delivery.')}
+                    ? `Missing: ${smtpStatus.missing.join(', ')}. Configure SMTP inside Admin → Settings or add them in Vercel Environment Variables.`
+                    : 'Configure SMTP inside Admin → Settings (encrypted in database) to enable inbox delivery.')}
             </p>
           </div>
         </div>
+        {!smtpStatus?.configured && (
+          <Link
+            to="/admin/settings"
+            className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+          >
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+            Add SMTP in Settings
+          </Link>
+        )}
       </div>
 
       {/* KPI Strip */}

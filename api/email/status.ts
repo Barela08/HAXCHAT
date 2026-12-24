@@ -2,8 +2,8 @@ import {
   checkRateLimitOrReject,
   emailStatusLimiter,
   extractClientIp,
-  getSmtpConfig,
   isCallerAdmin,
+  resolveSmtpConfig,
   sendJson,
   verifyBearerToken,
   type NodeLikeReq,
@@ -28,11 +28,12 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     return;
   }
 
-  const smtp = getSmtpConfig();
+  const smtp = await resolveSmtpConfig();
   const admin = isCallerAdmin(decoded);
 
   sendJson(res, 200, {
     configured: smtp.configured,
+    source: admin ? smtp.source : undefined,
     smtpHost: admin && smtp.configured ? smtp.host : null,
     smtpPort: admin && smtp.configured ? smtp.port : null,
     fromAddress: admin && smtp.configured ? smtp.from : null,

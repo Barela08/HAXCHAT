@@ -724,3 +724,23 @@ language sql security definer as $$
   order by u.expires_at asc
   limit 200;
 $$;
+
+-- ---------- 29. Server-Only Encrypted Secrets (SMTP Credentials — ZERO Client Access) ----------
+-- Only accessible via server-side SUPABASE_SECRET_KEY (service_role bypasses RLS).
+-- Payloads are encrypted with AES-256-GCM before storage.
+create table if not exists public.server_secrets (
+  id text primary key,
+  payload_encrypted text not null,
+  metadata jsonb not null default '{}'::jsonb,
+  updated_by text,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.server_secrets enable row level security;
+
+drop policy if exists "server_secrets_deny_all" on public.server_secrets;
+create policy "server_secrets_deny_all" on public.server_secrets
+  for all to anon, authenticated
+  using (false)
+  with check (false);
+

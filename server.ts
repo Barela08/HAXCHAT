@@ -18,6 +18,7 @@ import {
   OtpStore,
   signVerificationReceipt,
 } from './src/lib/otpLogic.ts';
+import { resolveBrandConfig } from './api/_secretStore.ts';
 import {
   ADMIN_EMAIL_CATEGORIES,
   ALLOWED_EMAIL_CATEGORIES,
@@ -28,11 +29,12 @@ import {
   emailSendAdminLimiter,
   emailSendUserLimiter,
   emailStatusLimiter,
-  getSmtpConfig as getSharedSmtpConfig,
   isCallerAdmin,
   isValidEmailAddress,
+  resolveSmtpConfig,
   type AllowedEmailCategory,
 } from './api/_shared.ts';
+import smtpConfigHandler from './api/admin/smtp-config.ts';
 import cronCleanupHandler from './api/cron/cleanup-updates.ts';
 import hybridHardDeleteHandler from './api/hybrid/hard-delete.ts';
 import hybridMirrorHandler from './api/hybrid/mirror.ts';
@@ -76,8 +78,6 @@ const adminAuth = getAuth(adminApp);
 // (never hardcoded, never written to disk or logs)
 const otpSecret = process.env.OTP_HMAC_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const otpStore = new OtpStore(otpSecret);
-
-const getSmtpConfig = getSharedSmtpConfig;
 
 function extractClientIp(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];
@@ -213,6 +213,9 @@ async function startServer() {
   app.all('/api/hybrid/hard-delete', (req: Request, res: Response) => {
     void hybridHardDeleteHandler(req, res);
   });
+  app.all('/api/admin/smtp-config', (req: Request, res: Response) => {
+    void smtpConfigHandler(req, res);
+  });
   app.all('/api/cron/cleanup-updates', (req: Request, res: Response) => {
     void cronCleanupHandler(req, res);
   });
@@ -256,14 +259,14 @@ async function startServer() {
   });
 
   // Public SMTP readiness indicator (never exposes secrets or email credentials)
-  app.get('/api/otp/status', (_req: Request, res: Response) => {
-    const smtp = getSmtpConfig();
+  app.get('/api/otp/status', async (_req: Request, res: Response) => {
+    const smtp = await resolveSmtpConfig();
     res.json({
       configured: smtp.configured,
       host: smtp.configured ? smtp.host : null,
       ttlMinutes: Math.round(OTP_TTL_MS / 60000),
       resendCooldownSeconds: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
-      storageMode: 'ephemeral-memory',
+      storageMode: smtp.source === 'database' ? 'encrypted-db' : 'ephemeral-memory',
       hasPersistentHmacSecret: Boolean(process.env.OTP_HMAC_SECRET?.trim()),
     });
   });
@@ -281,7 +284,7 @@ async function startServer() {
       return;
     }
 
-    const smtp = getSmtpConfig();
+    const smtp = await resolveSmtpConfig();
     if (!smtp.configured) {
       res.status(503).json({
         error: '6-digit OTP email delivery is temporarily unavailable. Please use the email verification link instead.',
@@ -419,10 +422,11 @@ async function startServer() {
         res.status(401).json({ error: 'Authentication required.' });
         return;
       }
-      const smtp = getSmtpConfig();
+      const smtp = await resolveSmtpConfig();
       const admin = isCallerAdmin(decoded);
       res.json({
         configured: smtp.configured,
+        source: admin ? smtp.source : undefined,
         smtpHost: admin && smtp.configured ? smtp.host : null,
         smtpPort: admin && smtp.configured ? smtp.port : null,
         fromAddress: admin && smtp.configured ? smtp.from : null,
@@ -495,6 +499,7 @@ async function startServer() {
           ? Math.max(1, Math.min(5, Math.round(req.body.rating)))
           : undefined;
 
+      const [brand, smtp] = await Promise.all([resolveBrandConfig(), resolveSmtpConfig()]);
       const built = buildEmailPayload({
         category,
         recipientName,
@@ -503,9 +508,9 @@ async function startServer() {
         referenceId,
         statusLabel,
         rating,
+        brand,
       });
 
-      const smtp = getSmtpConfig();
       const result = await deliverEmailViaSmtp({
         smtp,
         toEmail,
@@ -690,18 +695,19 @@ async function startServer() {
       return;
     }
 
-    const smtp = getSmtpConfig();
+    const smtp = await resolveSmtpConfig();
     res.json({
       configured: smtp.configured,
+      source: smtp.source,
       checks: {
-        SMTP_HOST: Boolean(process.env.SMTP_HOST?.trim()),
-        SMTP_PORT: Boolean(process.env.SMTP_PORT?.trim()),
-        SMTP_USER: Boolean(process.env.SMTP_USER?.trim()),
-        SMTP_APP_PASSWORD: Boolean(process.env.SMTP_APP_PASSWORD?.trim()),
-        EMAIL_FROM: Boolean(process.env.EMAIL_FROM?.trim()),
+        SMTP_HOST: Boolean(smtp.host),
+        SMTP_PORT: Boolean(smtp.port),
+        SMTP_USER: Boolean(smtp.user),
+        SMTP_APP_PASSWORD: Boolean(smtp.pass),
+        EMAIL_FROM: Boolean(smtp.from),
         OTP_HMAC_SECRET: Boolean(process.env.OTP_HMAC_SECRET?.trim()),
       },
-      storageMode: 'ephemeral-memory',
+      storageMode: smtp.source === 'database' ? 'encrypted-db' : 'ephemeral-memory',
       adminBootstrapEmails: ADMIN_BOOTSTRAP_EMAILS,
       firebaseProjectId: projectId,
     });

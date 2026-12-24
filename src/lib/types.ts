@@ -560,6 +560,11 @@ export interface PwaConfig {
 }
 
 export interface PlatformConfig {
+  appName?: string;
+  companyName?: string;
+  tagline?: string;
+  alertSenderName?: string;
+  siteUrl?: string;
   maintenanceMode: boolean;
   maintenanceMessage?: string;
   registrationsOpen?: boolean;
@@ -593,6 +598,11 @@ export const SUPPORT_PHONE_TEL = '+917414935405';
 export const SUPPORT_EMAILS = ['hackifypro@gmail.com', 'barelanilesh483@gmail.com'] as const;
 
 export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
+  appName: 'HAXCHAT',
+  companyName: 'HackifyPro',
+  tagline: 'Connect Freely. Communicate Securely.',
+  alertSenderName: 'HackifyPro Alert',
+  siteUrl: 'https://haxchat.nileshbarela.site',
   maintenanceMode: false,
   maintenanceMessage: '',
   registrationsOpen: true,

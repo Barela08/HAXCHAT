@@ -627,6 +627,11 @@ service cloud.firestore {
     function isValidPlatformConfig(data) {
       return data.keys().hasAll(['maintenanceMode', 'updatedBy', 'updatedAt'])
         && data.keys().hasOnly([
+          'appName',
+          'companyName',
+          'tagline',
+          'alertSenderName',
+          'siteUrl',
           'maintenanceMode',
           'maintenanceMessage',
           'registrationsOpen',
@@ -635,11 +640,30 @@ service cloud.firestore {
           'updatedBy',
           'updatedAt'
         ])
+        && isOptionalString(data, 'appName', 60)
+        && isOptionalString(data, 'companyName', 60)
+        && isOptionalString(data, 'tagline', 140)
+        && isOptionalString(data, 'alertSenderName', 80)
+        && (!('siteUrl' in data) || (data.siteUrl is string && data.siteUrl.size() <= 200 && (data.siteUrl == '' || data.siteUrl.matches('^https://.*'))))
         && data.maintenanceMode is bool
         && isOptionalString(data, 'maintenanceMessage', 400)
         && (!('registrationsOpen' in data) || data.registrationsOpen is bool)
         && (!('requireEmailVerification' in data) || data.requireEmailVerification is bool)
         && isOptionalString(data, 'supportEmail', 254)
+        && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    // Non-secret SMTP metadata only — passwords are NEVER stored in Firestore
+    function isValidSmtpMeta(data) {
+      return data.keys().hasAll(['configured', 'host', 'port', 'user', 'from', 'hasPassword', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['configured', 'host', 'port', 'user', 'from', 'hasPassword', 'updatedBy', 'updatedAt'])
+        && data.configured is bool
+        && data.host is string && data.host.size() <= 253
+        && data.port is int && data.port >= 1 && data.port <= 65535
+        && data.user is string && data.user.size() <= 254
+        && data.from is string && data.from.size() <= 254
+        && data.hasPassword is bool
         && data.updatedBy == request.auth.uid
         && data.updatedAt is timestamp;
     }
@@ -1103,9 +1127,9 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
     }
 
-    // ---------- Public Non-Sensitive App Config ----------
+    // ---------- App Config (Public Branding & Admin-Only SMTP Metadata) ----------
     match /appConfig/{docId} {
-      allow get: if docId in ['pwa', 'platform'];
+      allow get: if docId in ['pwa', 'platform'] || (docId == 'smtpMeta' && isAdmin());
       allow list: if isAdmin();
       allow create, update: if isAdmin()
         && incoming().updatedAt == request.time
@@ -1113,6 +1137,7 @@ service cloud.firestore {
         && (
           (docId == 'pwa' && isValidPwaConfig(incoming()))
           || (docId == 'platform' && isValidPlatformConfig(incoming()))
+          || (docId == 'smtpMeta' && isValidSmtpMeta(incoming()))
         );
     }
 

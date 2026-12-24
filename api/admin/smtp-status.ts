@@ -4,8 +4,8 @@ import {
   checkRateLimitOrReject,
   extractClientIp,
   getFirebaseProjectId,
-  getSmtpConfig,
   isCallerAdmin,
+  resolveSmtpConfig,
   sendJson,
   verifyBearerToken,
   type NodeLikeReq,
@@ -34,18 +34,19 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     return;
   }
 
-  const smtp = getSmtpConfig();
+  const smtp = await resolveSmtpConfig();
   sendJson(res, 200, {
     configured: smtp.configured,
+    source: smtp.source,
     checks: {
       SMTP_HOST: Boolean(smtp.host),
-      SMTP_PORT: Boolean(process.env.SMTP_PORT?.trim()),
-      SMTP_USER: Boolean(process.env.SMTP_USER?.trim()),
-      SMTP_APP_PASSWORD: Boolean(process.env.SMTP_APP_PASSWORD?.trim() || process.env.SMTP_PASS?.trim()),
+      SMTP_PORT: Boolean(smtp.port),
+      SMTP_USER: Boolean(smtp.user),
+      SMTP_APP_PASSWORD: Boolean(smtp.pass),
       EMAIL_FROM: Boolean(smtp.from),
       OTP_HMAC_SECRET: Boolean(process.env.OTP_HMAC_SECRET?.trim()),
     },
-    storageMode: 'serverless',
+    storageMode: smtp.source === 'database' ? 'encrypted-db' : 'serverless',
     rateLimiting: 'active',
     adminBootstrapEmails: ADMIN_BOOTSTRAP_EMAILS,
     firebaseProjectId: getFirebaseProjectId(),

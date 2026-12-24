@@ -1,3 +1,4 @@
+import { resolveBrandConfig } from '../_secretStore';
 import {
   ADMIN_EMAIL_CATEGORIES,
   ALLOWED_EMAIL_CATEGORIES,
@@ -9,10 +10,10 @@ import {
   emailSendIpLimiter,
   emailSendUserLimiter,
   extractClientIp,
-  getSmtpConfig,
   isCallerAdmin,
   isValidEmailAddress,
   readJsonBody,
+  resolveSmtpConfig,
   sendJson,
   verifyBearerToken,
   type AllowedEmailCategory,
@@ -95,6 +96,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
       ? Math.max(1, Math.min(5, Math.round(body.rating)))
       : undefined;
 
+  const [brand, smtp] = await Promise.all([resolveBrandConfig(), resolveSmtpConfig()]);
   const built = buildEmailPayload({
     category,
     recipientName,
@@ -103,9 +105,9 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     referenceId,
     statusLabel,
     rating,
+    brand,
   });
 
-  const smtp = getSmtpConfig();
   const result = await deliverEmailViaSmtp({
     smtp,
     toEmail,

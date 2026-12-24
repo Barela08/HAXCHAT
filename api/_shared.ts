@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import nodemailer from 'nodemailer';
+import { loadSmtpSecretFromDb, type BrandConfig } from './_secretStore';
 
 export const ADMIN_BOOTSTRAP_EMAILS = ['barelanilesh483@gmail.com', 'hackifypro@gmail.com'];
 export const DEFAULT_FIREBASE_PROJECT_ID = 'haxchat-855fb';
@@ -125,6 +126,8 @@ export function getFirebaseAdminAuth() {
   return getAuth(app);
 }
 
+export type ResolvedSmtpConfig = SmtpConfig & { source: 'database' | 'env' | 'none' };
+
 export function getSmtpConfig(): SmtpConfig {
   const user = (process.env.SMTP_USER || '').trim();
   const rawHost = (process.env.SMTP_HOST || '').trim();
@@ -133,13 +136,13 @@ export function getSmtpConfig(): SmtpConfig {
   const port = Number.isFinite(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 465;
   // Google displays 16-char App Passwords with spaces; strip whitespace so SMTP auth succeeds.
   const pass = (process.env.SMTP_APP_PASSWORD || process.env.SMTP_PASS || '').replace(/\s+/g, '');
-  const from = (process.env.EMAIL_FROM || user).trim();
+  const from = (process.env.SMTP_FROM || process.env.EMAIL_FROM || user).trim();
 
   const missing: string[] = [];
   if (!host) missing.push('SMTP_HOST');
   if (!user) missing.push('SMTP_USER');
   if (!pass) missing.push('SMTP_APP_PASSWORD');
-  if (!from) missing.push('EMAIL_FROM');
+  if (!from) missing.push('SMTP_FROM');
 
   return {
     configured: missing.length === 0,
@@ -149,6 +152,32 @@ export function getSmtpConfig(): SmtpConfig {
     pass,
     from,
     missing,
+  };
+}
+
+/**
+ * Resolves active SMTP configuration dynamically:
+ *   1. Encrypted Admin Panel DB config (Supabase `server_secrets` id='smtp')
+ *   2. Hosting environment variables (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`/`SMTP_APP_PASSWORD`, `SMTP_FROM`/`EMAIL_FROM`)
+ */
+export async function resolveSmtpConfig(): Promise<ResolvedSmtpConfig> {
+  const { secret } = await loadSmtpSecretFromDb();
+  if (secret && secret.host && secret.user && secret.pass && secret.from) {
+    return {
+      configured: true,
+      host: secret.host,
+      port: secret.port || 465,
+      user: secret.user,
+      pass: secret.pass,
+      from: secret.from,
+      missing: [],
+      source: 'database',
+    };
+  }
+  const envCfg = getSmtpConfig();
+  return {
+    ...envCfg,
+    source: envCfg.configured ? 'env' : 'none',
   };
 }
 
@@ -308,7 +337,10 @@ export function buildBrandedEmail(opts: {
   referenceId?: string;
   statusLabel?: string;
   footerNote?: string;
+  brand?: Partial<BrandConfig>;
 }): { html: string; text: string } {
+  const appName = (opts.brand?.appName || 'HAXCHAT').trim();
+  const companyName = (opts.brand?.companyName || 'HackifyPro').trim();
   const refHtml = opts.referenceId
     ? `<div style="margin:16px 0;padding:12px 16px;border-radius:10px;background:#0F1A14;border:1px solid #1E3328;font-family:monospace;font-size:13px;color:#39E879;">Reference ID: <strong>${escapeHtml(opts.referenceId)}</strong>${opts.statusLabel ? `<br/><span style="color:#E6F2EC;">Status: <strong>${escapeHtml(opts.statusLabel)}</strong></span>` : ''}</div>`
     : opts.statusLabel
@@ -324,19 +356,19 @@ export function buildBrandedEmail(opts: {
 
   const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#080D0B;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#E6F2EC;">
     <div style="max-width:560px;margin:0 auto;background:#101915;border:1px solid #1F3228;border-radius:16px;padding:28px;">
-      <div style="font-weight:800;font-size:18px;color:#39E879;letter-spacing:0.02em;margin-bottom:4px;">HAXCHAT</div>
-      <div style="font-size:11px;color:#82A090;margin-bottom:20px;">by HackifyPro</div>
+      <div style="font-weight:800;font-size:18px;color:#39E879;letter-spacing:0.02em;margin-bottom:4px;">${escapeHtml(appName)}</div>
+      <div style="font-size:11px;color:#82A090;margin-bottom:20px;">by ${escapeHtml(companyName)}</div>
       <h1 style="margin:0 0 14px 0;font-size:20px;line-height:1.3;color:#FFFFFF;">${escapeHtml(opts.heading)}</h1>
       <p style="margin:0 0 12px 0;font-size:14px;color:#E6F2EC;">${escapeHtml(opts.greeting)}</p>
       ${paragraphsHtml}
       ${refHtml}
       <hr style="border:none;border-top:1px solid #1F3228;margin:22px 0;" />
-      <p style="margin:0;font-size:12px;color:#82A090;">${escapeHtml(opts.footerNote || 'Thank you for using HAXCHAT by HackifyPro. If you need help, visit Help & Support inside the app.')}</p>
+      <p style="margin:0;font-size:12px;color:#82A090;">${escapeHtml(opts.footerNote || `Thank you for using ${appName} by ${companyName}. If you need help, visit Help & Support inside the app.`)}</p>
     </div>
   </body></html>`;
 
   const text = [
-    'HAXCHAT by HackifyPro',
+    `${appName} by ${companyName}`,
     '',
     opts.heading,
     '',
@@ -346,7 +378,7 @@ export function buildBrandedEmail(opts: {
     opts.referenceId ? `\nReference ID: ${opts.referenceId}` : '',
     opts.statusLabel ? `Status: ${opts.statusLabel}` : '',
     '',
-    opts.footerNote || 'Thank you for using HAXCHAT by HackifyPro.',
+    opts.footerNote || `Thank you for using ${appName} by ${companyName}.`,
   ]
     .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
     .join('\n');
@@ -362,16 +394,19 @@ export function buildEmailPayload(params: {
   referenceId: string;
   statusLabel: string;
   rating?: number;
+  brand?: Partial<BrandConfig>;
 }): { subject: string; html: string; text: string; bodyPreview: string } {
-  const { category, recipientName, customSubject, messageBody, referenceId, statusLabel, rating } = params;
+  const { category, recipientName, customSubject, messageBody, referenceId, statusLabel, rating, brand } = params;
+  const appName = (brand?.appName || 'HAXCHAT').trim();
 
-  let subject = customSubject || 'Update from HAXCHAT';
+  let subject = customSubject || `Update from ${appName}`;
   let built = buildBrandedEmail({
     heading: subject,
     greeting: `Hi ${recipientName},`,
-    bodyLines: [messageBody || 'You have a new update from HAXCHAT.'],
+    bodyLines: [messageBody || `You have a new update from ${appName}.`],
     referenceId,
     statusLabel,
+    brand,
   });
 
   if (category === 'feedback_ack') {
