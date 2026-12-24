@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import type { EmailLogCategory, EmailLogStatus } from './types';
+import { checkClientRateLimit } from './rateLimit';
 import { generateSafeId } from './validation';
 
 export interface SendEmailRequest {
@@ -82,6 +83,20 @@ export async function sendAndLogEmail(
   let messageId: string | undefined;
   let errorMessage: string | undefined;
 
+  const clientLimit = checkClientRateLimit('email_send', user.uid);
+  if (!clientLimit.allowed) {
+    return {
+      sent: false,
+      status: 'failed',
+      logId: null,
+      toEmail: fallbackTo,
+      subject: fallbackSubject,
+      errorMessage:
+        clientLimit.message ||
+        `Please wait ${clientLimit.retryAfterSeconds}s before sending another email.`,
+    };
+  }
+
   try {
     const token = await user.getIdToken();
     const res = await fetch('/api/email/send', {
@@ -105,6 +120,16 @@ export async function sendAndLogEmail(
         errorMessage?: string;
         error?: string;
       };
+      if (res.status === 429) {
+        return {
+          sent: false,
+          status: 'failed',
+          logId: null,
+          toEmail: data.toEmail || fallbackTo,
+          subject: data.subject || fallbackSubject,
+          errorMessage: data.error || 'Rate limit reached. Please wait and try again.',
+        };
+      }
       sent = Boolean(data.sent);
       if (data.status === 'sent' || data.status === 'not_configured' || data.status === 'failed') {
         status = data.status;
@@ -117,6 +142,15 @@ export async function sendAndLogEmail(
       if (data.smtpHost) smtpHost = data.smtpHost;
       if (data.messageId) messageId = data.messageId;
       if (data.errorMessage || data.error) errorMessage = data.errorMessage || data.error;
+    } else if (res.status === 429) {
+      return {
+        sent: false,
+        status: 'failed',
+        logId: null,
+        toEmail: fallbackTo,
+        subject: fallbackSubject,
+        errorMessage: 'Too many email requests. Please wait a moment and try again.',
+      };
     } else {
       status = 'not_configured';
       errorMessage = 'Email API endpoint is unavailable on this host.';

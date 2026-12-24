@@ -12,6 +12,7 @@ import { ToastProvider } from './contexts/ToastContext';
 import { AdminAuditLogsPage } from './pages/admin/AdminAuditLogsPage';
 import { AdminCommunitiesPage } from './pages/admin/AdminCommunitiesPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+import { AdminDatabaseSyncPage } from './pages/admin/AdminDatabaseSyncPage';
 import { AdminEmailsPage } from './pages/admin/AdminEmailsPage';
 import { AdminFeedbackPage } from './pages/admin/AdminFeedbackPage';
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
@@ -144,6 +145,7 @@ export default function App() {
                   <Route path="communities" element={<AdminCommunitiesPage />} />
                   <Route path="verification" element={<AdminVerificationPage />} />
                   <Route path="pwa" element={<AdminPwaPage />} />
+                  <Route path="database" element={<AdminDatabaseSyncPage />} />
                   <Route path="settings" element={<AdminSettingsPage />} />
                   <Route path="audit-logs" element={<AdminAuditLogsPage />} />
                 </Route>

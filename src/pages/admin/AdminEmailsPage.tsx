@@ -22,9 +22,13 @@ import type { EmailLogCategory, EmailLogRecord, EmailLogStatus } from '../../lib
 
 interface SmtpStatus {
   configured: boolean;
-  smtpHost?: string;
-  smtpPort?: number;
-  fromAddress?: string;
+  smtpHost?: string | null;
+  smtpPort?: number | null;
+  fromAddress?: string | null;
+  host?: string | null;
+  from?: string | null;
+  missing?: string[];
+  rateLimiting?: string;
 }
 
 const CATEGORY_LABELS: Record<EmailLogCategory, string> = {
@@ -111,12 +115,21 @@ export function AdminEmailsPage() {
         setSmtpError(
           res.status === 404
             ? 'Email API route is unavailable on this host.'
-            : 'Unable to check SMTP status right now.',
+            : res.status === 429
+              ? 'Rate limit reached while checking SMTP status. Please wait a moment.'
+              : 'Unable to check SMTP status right now.',
         );
         return;
       }
       const data = (await res.json()) as SmtpStatus;
-      setSmtpStatus(data);
+      setSmtpStatus({
+        configured: data.configured,
+        smtpHost: data.smtpHost ?? data.host ?? null,
+        smtpPort: data.smtpPort ?? null,
+        fromAddress: data.fromAddress ?? data.from ?? null,
+        missing: Array.isArray(data.missing) ? data.missing : [],
+        rateLimiting: data.rateLimiting,
+      });
     } catch {
       setSmtpStatus({ configured: false });
       setSmtpError('Could not reach /api/email/status.');
@@ -302,9 +315,11 @@ export function AdminEmailsPage() {
             </p>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
               {smtpStatus?.configured
-                ? `Sending from ${smtpStatus.fromAddress || 'configured sender'}${smtpStatus.smtpPort ? ` (port ${smtpStatus.smtpPort})` : ''}.`
+                ? `Sending from ${smtpStatus.fromAddress || 'configured sender'}${smtpStatus.smtpPort ? ` (port ${smtpStatus.smtpPort})` : ''}.${smtpStatus.rateLimiting === 'active' ? ' Rate limiting is active.' : ''}`
                 : smtpError ||
-                  'All outgoing emails are still safely logged here. Add SMTP_HOST, SMTP_USER, SMTP_APP_PASSWORD, and EMAIL_FROM on the server to enable inbox delivery.'}
+                  (smtpStatus?.missing && smtpStatus.missing.length > 0
+                    ? `Missing server environment variable(s): ${smtpStatus.missing.join(', ')}. All outgoing emails are still safely logged here.`
+                    : 'All outgoing emails are still safely logged here. Add SMTP_HOST, SMTP_USER, SMTP_APP_PASSWORD, and EMAIL_FROM in your hosting environment variables to enable inbox delivery.')}
             </p>
           </div>
         </div>

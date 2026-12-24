@@ -90,7 +90,8 @@ export type ClientRateBucket =
   | 'report_submit'
   | 'qr_scan'
   | 'device_link'
-  | 'search_query';
+  | 'search_query'
+  | 'email_send';
 
 const CLIENT_POLICIES: Record<ClientRateBucket, { max: number; windowMs: number; label: string }> = {
   auth_submit: { max: 5, windowMs: 60_000, label: 'authentication attempts' },
@@ -102,6 +103,7 @@ const CLIENT_POLICIES: Record<ClientRateBucket, { max: number; windowMs: number;
   qr_scan: { max: 12, windowMs: 30_000, label: 'QR scans' },
   device_link: { max: 6, windowMs: 60_000, label: 'device link requests' },
   search_query: { max: 20, windowMs: 15_000, label: 'searches' },
+  email_send: { max: 12, windowMs: 300_000, label: 'emails' },
 };
 
 const clientLimiters = new Map<ClientRateBucket, SlidingWindowLimiter>();

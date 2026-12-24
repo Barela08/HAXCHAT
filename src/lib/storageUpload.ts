@@ -1,12 +1,10 @@
-import { ref, uploadBytesResumable, type UploadTask } from 'firebase/storage';
-import { storage } from './firebase';
+import { isSupabaseConfigured, uploadMediaToSupabase } from './dataService';
 import { compressImageToDataUrl } from './media';
 import { sanitizeFileName } from './mediaValidation';
 
 /**
  * Raw byte threshold for sending non-image files (voice, audio, GIF, small docs)
- * inline inside Firestore documents on the zero-budget Spark free tier.
- * Base64 adds ~33% overhead, so 620 KB raw (~826 KB encoded) stays below Firestore's 1 MiB limit.
+ * inline inside database documents when external Supabase Storage is not configured.
  */
 export const MAX_INLINE_FILE_BYTES = 620 * 1024;
 
@@ -17,7 +15,7 @@ export interface UploadAttachmentResult {
 }
 
 export interface ActiveUploadHandle {
-  task: UploadTask | null;
+  task: null;
   promise: Promise<UploadAttachmentResult>;
   cancel: () => void;
 }
@@ -43,11 +41,11 @@ function isCompressiblePhoto(contentType: string, fileName: string): boolean {
 
 /**
  * Uploads a chat or group/channel attachment.
- * - Photos (JPG/PNG/WEBP/AVIF/BMP/HEIC/etc.) are auto-compressed client-side and stored
- *   inline in Firestore so they always work reliably on the ₹0 free tier without paid Storage.
- * - Animated GIFs and small non-photo files (<= 620 KB) are also encoded inline in Firestore.
- * - Larger non-photo files (> 620 KB) attempt Firebase Storage and return an actionable error
- *   if Storage is not enabled on the project.
+ * - When Supabase is configured (`VITE_SUPABASE_URL`), ALL images, videos, audio, and docs
+ *   upload EXCLUSIVELY to Supabase Storage (`haxchat-media` bucket) — Firebase Storage is
+ *   never used.
+ * - If Supabase env vars are not yet configured in local preview, falls back to compact
+ *   inline data URLs (<= 620 KB) so previews stay functional.
  */
 export function uploadConversationAttachment(options: {
   conversationId: string;
@@ -60,7 +58,33 @@ export function uploadConversationAttachment(options: {
   let cancelled = false;
   const safeName = sanitizeFileName(options.fileName);
 
-  // 1. Photos: always compress to compact JPEG dataUrl (works 100% on ₹0 Spark tier)
+  // 1. Primary Production Mode: ALWAYS Supabase Storage (`haxchat-media`), NEVER Firebase Storage
+  if (isSupabaseConfigured()) {
+    const promise = (async (): Promise<UploadAttachmentResult> => {
+      options.onProgress(15);
+      const uploaded = await uploadMediaToSupabase({
+        file: options.file,
+        fileName: safeName,
+        contentType: options.contentType || 'application/octet-stream',
+        folder: 'messages',
+      });
+      if (cancelled) throw Object.assign(new Error('Upload cancelled.'), { code: 'storage/canceled' });
+      options.onProgress(100);
+      return {
+        downloadUrl: uploaded.media_url,
+        storagePath: uploaded.media_path,
+      };
+    })();
+    return {
+      task: null,
+      promise,
+      cancel: () => {
+        cancelled = true;
+      },
+    };
+  }
+
+  // 2. Local preview fallback (when VITE_SUPABASE_URL is not configured): compact inline photo
   if (isCompressiblePhoto(options.contentType, options.fileName)) {
     const promise = (async (): Promise<UploadAttachmentResult> => {
       options.onProgress(20);
@@ -78,7 +102,7 @@ export function uploadConversationAttachment(options: {
     };
   }
 
-  // 2. Animated GIFs & small non-photo files (<= 620 KB): inline dataUrl
+  // 3. Local preview fallback: small non-photo files (<= 620 KB) inline
   if (options.file.size <= MAX_INLINE_FILE_BYTES) {
     const promise = (async (): Promise<UploadAttachmentResult> => {
       options.onProgress(25);
@@ -96,76 +120,20 @@ export function uploadConversationAttachment(options: {
     };
   }
 
-  // 3. Large non-photo files (> 620 KB): attempt Firebase Storage if enabled
+  // 4. Reject oversized files without touching Firebase Storage
   const isGif =
     (options.contentType || '').toLowerCase() === 'image/gif' || /\.gif$/i.test(options.fileName);
-  const storagePath = `conversations/${options.conversationId}/attachments/${options.messageId}_${safeName}`;
-  const fileRef = ref(storage, storagePath);
-
-  const task = uploadBytesResumable(fileRef, options.file, {
-    contentType: options.contentType || 'application/octet-stream',
-    customMetadata: {
-      originalName: safeName,
-      conversationId: options.conversationId,
-    },
-  });
-
-  const promise = new Promise<UploadAttachmentResult>((resolve, reject) => {
-    task.on(
-      'state_changed',
-      (snapshot) => {
-        const pct = snapshot.totalBytes > 0
-          ? Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)
-          : 0;
-        options.onProgress(pct);
-      },
-      (error) => {
-        const msg = error instanceof Error ? error.message : String(error);
-        const code = typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code?: unknown }).code)
-          : '';
-        if (code === 'storage/canceled') {
-          reject(error);
-          return;
-        }
-        if (
-          code === 'storage/unknown' ||
-          code === 'storage/bucket-not-found' ||
-          code === 'storage/project-not-found' ||
-          code === 'storage/unauthorized' ||
-          code === 'storage/unauthenticated' ||
-          code === 'storage/retry-limit-exceeded' ||
-          /cors|network|failed to fetch|storage|server response/i.test(msg)
-        ) {
-          reject(
-            new Error(
-              isGif
-                ? 'This GIF is over 620 KB. Pick a smaller GIF (under 620 KB) or send one of the built-in animated GIFs from the GIF picker!'
-                : 'Files over 620 KB need cloud storage enabled. Photos auto-compress and send automatically — for videos or files, pick one under 620 KB.',
-            ),
-          );
-          return;
-        }
-        reject(error);
-      },
-      async () => {
-        try {
-          const { getDownloadURL } = await import('firebase/storage');
-          const downloadUrl = await getDownloadURL(task.snapshot.ref);
-          resolve({ downloadUrl, storagePath });
-        } catch (err) {
-          reject(err);
-        }
-      },
-    );
-  });
-
   return {
-    task,
-    promise,
+    task: null,
+    promise: Promise.reject(
+      new Error(
+        isGif
+          ? 'This GIF is over 620 KB. Configure Supabase Storage (haxchat-media) to upload large media.'
+          : 'Files over 620 KB require Supabase Storage (haxchat-media). Set VITE_SUPABASE_URL, SUPABASE_URL, and SUPABASE_SECRET_KEY on the server.',
+      ),
+    ),
     cancel: () => {
       cancelled = true;
-      task.cancel();
     },
   };
 }

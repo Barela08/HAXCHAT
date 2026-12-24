@@ -1,4 +1,5 @@
 import {
+  Database,
   Download,
   FileCheck2,
   Flag,
@@ -32,6 +33,7 @@ const ADMIN_NAV = [
   { to: '/admin/communities', label: 'Communities', icon: UsersRound },
   { to: '/admin/verification', label: 'Verification', icon: ShieldCheck },
   { to: '/admin/pwa', label: 'PWA Center', icon: Download },
+  { to: '/admin/database', label: 'Database & Sync', icon: Database },
   { to: '/admin/settings', label: 'Settings', icon: Settings },
   { to: '/admin/audit-logs', label: 'Audit Logs', icon: ScrollText },
 ] as const;

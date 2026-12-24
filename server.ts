@@ -18,6 +18,27 @@ import {
   OtpStore,
   signVerificationReceipt,
 } from './src/lib/otpLogic.ts';
+import {
+  ADMIN_EMAIL_CATEGORIES,
+  ALLOWED_EMAIL_CATEGORIES,
+  buildEmailPayload,
+  checkRateLimitOrReject,
+  deliverEmailViaSmtp,
+  emailCooldownLimiter,
+  emailSendAdminLimiter,
+  emailSendUserLimiter,
+  emailStatusLimiter,
+  getSmtpConfig as getSharedSmtpConfig,
+  isCallerAdmin,
+  isValidEmailAddress,
+  type AllowedEmailCategory,
+} from './api/_shared.ts';
+import cronCleanupHandler from './api/cron/cleanup-updates.ts';
+import hybridHardDeleteHandler from './api/hybrid/hard-delete.ts';
+import hybridMirrorHandler from './api/hybrid/mirror.ts';
+import hybridStatusHandler from './api/hybrid/status.ts';
+import hybridSyncHandler from './api/hybrid/sync.ts';
+import mediaUploadHandler from './api/media/upload.ts';
 import { parseDeviceLabel, SlidingWindowLimiter } from './src/lib/rateLimit.ts';
 
 const execFileAsync = promisify(execFile);
@@ -56,30 +77,7 @@ const adminAuth = getAuth(adminApp);
 const otpSecret = process.env.OTP_HMAC_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const otpStore = new OtpStore(otpSecret);
 
-function getSmtpConfig() {
-  const user = (process.env.SMTP_USER || '').trim();
-  const rawHost = (process.env.SMTP_HOST || '').trim();
-  const host = rawHost || (/@gmail\.com$/i.test(user) ? 'smtp.gmail.com' : '');
-  const port = Number(process.env.SMTP_PORT || 465);
-  // Google displays 16-char App Passwords with spaces; strip whitespace so SMTP auth succeeds.
-  const pass = (process.env.SMTP_APP_PASSWORD || '').replace(/\s+/g, '');
-  const from = (process.env.EMAIL_FROM || user).trim();
-  const missing: string[] = [];
-  if (!host) missing.push('SMTP_HOST');
-  if (!user) missing.push('SMTP_USER');
-  if (!pass) missing.push('SMTP_APP_PASSWORD');
-  if (!from) missing.push('EMAIL_FROM');
-
-  return {
-    configured: missing.length === 0,
-    host: host || null,
-    port: Number.isFinite(port) && port > 0 ? port : 465,
-    user,
-    pass,
-    from,
-    missing,
-  };
-}
+const getSmtpConfig = getSharedSmtpConfig;
 
 function extractClientIp(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];
@@ -147,7 +145,7 @@ function prunePairingSessions(now = Date.now()) {
   }
 }
 
-function createRateLimitMiddleware(limiter: SlidingWindowLimiter, messagePrefix: string) {
+function createRateLimitMiddleware(limiter: Pick<SlidingWindowLimiter, 'consume'>, messagePrefix: string) {
   return (req: Request, res: Response, next: express.NextFunction) => {
     const ip = extractClientIp(req);
     const result = limiter.consume(`${req.baseUrl}${req.path}:${ip}`);
@@ -197,6 +195,26 @@ async function startServer() {
       rateLimiting: 'active',
       linkedDevices: 'active',
     });
+  });
+
+  // Hybrid Firebase RTDB + Supabase PostgreSQL + Supabase Storage routes (shared with Vercel)
+  app.all('/api/media/upload', (req: Request, res: Response) => {
+    void mediaUploadHandler(req, res);
+  });
+  app.all('/api/hybrid/status', (req: Request, res: Response) => {
+    void hybridStatusHandler(req, res);
+  });
+  app.all('/api/hybrid/mirror', (req: Request, res: Response) => {
+    void hybridMirrorHandler(req, res);
+  });
+  app.all('/api/hybrid/sync', (req: Request, res: Response) => {
+    void hybridSyncHandler(req, res);
+  });
+  app.all('/api/hybrid/hard-delete', (req: Request, res: Response) => {
+    void hybridHardDeleteHandler(req, res);
+  });
+  app.all('/api/cron/cleanup-updates', (req: Request, res: Response) => {
+    void cronCleanupHandler(req, res);
   });
 
   // Authenticated WebRTC ICE server configuration (STUN + env-configured TURN relay)
@@ -391,80 +409,31 @@ async function startServer() {
   });
 
   // ---------- Transactional Email Service (Feedback, Complaints, Support & Admin Emails) ----------
-  const escapeHtml = (input: string) =>
-    input
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-
-  const buildBrandedEmail = (opts: {
-    heading: string;
-    greeting: string;
-    bodyLines: string[];
-    referenceId?: string;
-    statusLabel?: string;
-    footerNote?: string;
-  }) => {
-    const refHtml = opts.referenceId
-      ? `<div style="margin:16px 0;padding:12px 16px;border-radius:10px;background:#0F1A14;border:1px solid #1E3328;font-family:monospace;font-size:13px;color:#39E879;">Reference ID: <strong>${escapeHtml(opts.referenceId)}</strong>${opts.statusLabel ? `<br/><span style="color:#E6F2EC;">Status: <strong>${escapeHtml(opts.statusLabel)}</strong></span>` : ''}</div>`
-      : opts.statusLabel
-        ? `<div style="margin:16px 0;padding:12px 16px;border-radius:10px;background:#0F1A14;border:1px solid #1E3328;font-size:13px;color:#E6F2EC;">Status: <strong style="color:#39E879;">${escapeHtml(opts.statusLabel)}</strong></div>`
-        : '';
-    const paragraphsHtml = opts.bodyLines
-      .map(
-        (line) =>
-          `<p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;color:#C8DDD1;">${escapeHtml(line).replace(/\n/g, '<br/>')}</p>`,
-      )
-      .join('');
-    const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#080D0B;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#E6F2EC;">
-      <div style="max-width:560px;margin:0 auto;background:#101915;border:1px solid #1F3228;border-radius:16px;padding:28px;">
-        <div style="font-weight:800;font-size:18px;color:#39E879;letter-spacing:0.02em;margin-bottom:4px;">HAXCHAT</div>
-        <div style="font-size:11px;color:#82A090;margin-bottom:20px;">by HackifyPro</div>
-        <h1 style="margin:0 0 14px 0;font-size:20px;line-height:1.3;color:#FFFFFF;">${escapeHtml(opts.heading)}</h1>
-        <p style="margin:0 0 12px 0;font-size:14px;color:#E6F2EC;">${escapeHtml(opts.greeting)}</p>
-        ${paragraphsHtml}
-        ${refHtml}
-        <hr style="border:none;border-top:1px solid #1F3228;margin:22px 0;" />
-        <p style="margin:0;font-size:12px;color:#82A090;">${escapeHtml(opts.footerNote || 'Thank you for using HAXCHAT by HackifyPro. If you need help, visit Help & Support inside the app.')}</p>
-      </div>
-    </body></html>`;
-
-    const text = [
-      `HAXCHAT by HackifyPro`,
-      ``,
-      opts.heading,
-      ``,
-      opts.greeting,
-      ``,
-      ...opts.bodyLines,
-      opts.referenceId ? `\nReference ID: ${opts.referenceId}` : '',
-      opts.statusLabel ? `Status: ${opts.statusLabel}` : '',
-      ``,
-      opts.footerNote || 'Thank you for using HAXCHAT by HackifyPro.',
-    ]
-      .filter((l, i, arr) => !(l === '' && arr[i - 1] === ''))
-      .join('\n');
-
-    return { html, text };
-  };
-
-  app.get('/api/email/status', async (req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const decoded = await verifyBearerToken(req);
-    if (!decoded) {
-      res.status(401).json({ error: 'Authentication required.' });
-      return;
-    }
-    const smtp = getSmtpConfig();
-    res.json({
-      configured: smtp.configured,
-      host: smtp.configured ? smtp.host : null,
-      from: smtp.configured ? smtp.from : null,
-      missingCount: smtp.missing.length,
-    });
-  });
+  app.get(
+    '/api/email/status',
+    createRateLimitMiddleware(emailStatusLimiter, 'Too many status checks'),
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const decoded = await verifyBearerToken(req);
+      if (!decoded) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const smtp = getSmtpConfig();
+      const admin = isCallerAdmin(decoded);
+      res.json({
+        configured: smtp.configured,
+        smtpHost: admin && smtp.configured ? smtp.host : null,
+        smtpPort: admin && smtp.configured ? smtp.port : null,
+        fromAddress: admin && smtp.configured ? smtp.from : null,
+        host: admin && smtp.configured ? smtp.host : null,
+        from: admin && smtp.configured ? smtp.from : null,
+        missing: admin ? smtp.missing : [],
+        missingCount: smtp.missing.length,
+        rateLimiting: 'active',
+      });
+    },
+  );
 
   app.post(
     '/api/email/send',
@@ -477,46 +446,34 @@ async function startServer() {
         return;
       }
 
-      const allowedCategories = [
-        'feedback_ack',
-        'feedback_reply',
-        'complaint_ack',
-        'complaint_update',
-        'support_reply',
-        'admin_test',
-        'admin_custom',
-      ] as const;
-      type AllowedCategory = (typeof allowedCategories)[number];
+      const callerIsAdmin = isCallerAdmin(decoded);
+      if (!checkRateLimitOrReject(res, emailCooldownLimiter, `email-cd:${decoded.uid}`, 'Please wait a moment before sending another email')) {
+        return;
+      }
+      const userLimiter = callerIsAdmin ? emailSendAdminLimiter : emailSendUserLimiter;
+      if (!checkRateLimitOrReject(res, userLimiter, `email-send-uid:${decoded.uid}`, 'Email rate limit reached for your account')) {
+        return;
+      }
+
       const rawCategory = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
-      if (!allowedCategories.includes(rawCategory as AllowedCategory)) {
+      if (!ALLOWED_EMAIL_CATEGORIES.includes(rawCategory as AllowedEmailCategory)) {
         res.status(400).json({ error: 'Invalid email category.' });
         return;
       }
-      const category = rawCategory as AllowedCategory;
+      const category = rawCategory as AllowedEmailCategory;
 
-      const adminCategories: AllowedCategory[] = [
-        'feedback_reply',
-        'complaint_update',
-        'support_reply',
-        'admin_test',
-        'admin_custom',
-      ];
-      const callerEmail = (decoded.email || '').trim().toLowerCase();
-      const isCallerAdmin =
-        Boolean(decoded.email_verified) &&
-        (ADMIN_BOOTSTRAP_EMAILS.includes(callerEmail) || decoded.admin === true);
-
-      if (adminCategories.includes(category) && !isCallerAdmin) {
+      if (ADMIN_EMAIL_CATEGORIES.includes(category) && !callerIsAdmin) {
         res.status(403).json({ error: 'Administrator privileges required to send this email.' });
         return;
       }
 
+      const callerEmail = (decoded.email || '').trim().toLowerCase();
       const requestedTo = typeof req.body?.toEmail === 'string' ? req.body.toEmail.trim() : '';
-      const toEmail = adminCategories.includes(category)
+      const toEmail = ADMIN_EMAIL_CATEGORIES.includes(category)
         ? (requestedTo || callerEmail).slice(0, 254)
         : callerEmail.slice(0, 254);
 
-      if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+      if (!isValidEmailAddress(toEmail)) {
         res.status(400).json({ error: 'Valid recipient email address is required.' });
         return;
       }
@@ -538,155 +495,26 @@ async function startServer() {
           ? Math.max(1, Math.min(5, Math.round(req.body.rating)))
           : undefined;
 
-      let subject = customSubject || 'Update from HAXCHAT';
-      let built = buildBrandedEmail({
-        heading: subject,
-        greeting: `Hi ${recipientName},`,
-        bodyLines: [messageBody || 'You have a new update from HAXCHAT.'],
+      const built = buildEmailPayload({
+        category,
+        recipientName,
+        customSubject,
+        messageBody,
         referenceId,
         statusLabel,
+        rating,
       });
 
-      if (category === 'feedback_ack') {
-        subject = `Thank you for your feedback${referenceId ? ` (${referenceId})` : ''} — HAXCHAT`;
-        built = buildBrandedEmail({
-          heading: 'Thank you for your feedback!',
-          greeting: `Hi ${recipientName},`,
-          bodyLines: [
-            `We have received your feedback${rating ? ` (${rating}/5 stars)` : ''} and our HackifyPro team truly appreciates you taking the time to help improve HAXCHAT.`,
-            messageBody ? `Your message:\n${messageBody}` : '',
-            'If a follow-up is needed, we will reply to this email address and update your feedback status in the app.',
-          ].filter(Boolean),
-          referenceId,
-          statusLabel: 'Received',
-        });
-      } else if (category === 'complaint_ack') {
-        subject = `Complaint received: ${referenceId || 'Tracking Confirmation'} — HAXCHAT`;
-        built = buildBrandedEmail({
-          heading: 'Your complaint has been registered',
-          greeting: `Hi ${recipientName},`,
-          bodyLines: [
-            `We have received your complaint${customSubject ? ` regarding "${customSubject}"` : ''}. Our HackifyPro team will review it carefully.`,
-            messageBody ? `Summary:\n${messageBody}` : '',
-            'You can track the live status anytime under Help & Support → Complaints & Status inside HAXCHAT.',
-          ].filter(Boolean),
-          referenceId,
-          statusLabel: 'Open',
-        });
-      } else if (category === 'complaint_update') {
-        subject = `Complaint update${referenceId ? ` (${referenceId})` : ''}${statusLabel ? `: ${statusLabel}` : ''} — HAXCHAT`;
-        built = buildBrandedEmail({
-          heading: 'Update on your complaint',
-          greeting: `Hi ${recipientName},`,
-          bodyLines: [
-            `The status of your complaint${customSubject ? ` ("${customSubject}")` : ''} has been updated.`,
-            messageBody || 'Please open Complaints & Status in HAXCHAT to view the latest details.',
-          ],
-          referenceId,
-          statusLabel: statusLabel || 'Updated',
-        });
-      } else if (category === 'feedback_reply') {
-        subject = `Reply to your feedback${referenceId ? ` (${referenceId})` : ''} — HAXCHAT`;
-        built = buildBrandedEmail({
-          heading: 'Our team replied to your feedback',
-          greeting: `Hi ${recipientName},`,
-          bodyLines: [
-            messageBody || 'Thank you again for sharing your feedback with HAXCHAT.',
-          ],
-          referenceId,
-          statusLabel: statusLabel || 'Reviewed',
-        });
-      } else if (category === 'support_reply') {
-        subject = customSubject || 'New reply from HackifyPro Support — HAXCHAT';
-        built = buildBrandedEmail({
-          heading: 'HackifyPro Support replied',
-          greeting: `Hi ${recipientName},`,
-          bodyLines: [
-            messageBody || 'You have a new message in your HAXCHAT Help & Support live chat.',
-          ],
-          statusLabel,
-        });
-      } else if (category === 'admin_test') {
-        subject = customSubject || 'HAXCHAT SMTP Test Email';
-        built = buildBrandedEmail({
-          heading: 'SMTP Email Delivery Test',
-          greeting: `Hi ${recipientName},`,
-          bodyLines: [
-            messageBody || 'This is a test email from the HAXCHAT Admin Panel confirming that SMTP delivery is working properly.',
-          ],
-          statusLabel: 'Delivered',
-        });
-      }
-
-      const bodyPreview = built.text.slice(0, 1500);
       const smtp = getSmtpConfig();
-
-      if (!smtp.configured) {
-        res.status(200).json({
-          sent: false,
-          status: 'not_configured',
-          toEmail,
-          subject: subject.slice(0, 180),
-          bodyPreview,
-          errorMessage: `SMTP is not configured on this server (missing: ${smtp.missing.join(', ')}).`,
-        });
-        return;
-      }
-
-      try {
-        const transporter = nodemailer.createTransport({
-          host: smtp.host!,
-          port: smtp.port,
-          secure: smtp.port === 465,
-          requireTLS: smtp.port === 587,
-          auth: {
-            user: smtp.user,
-            pass: smtp.pass,
-          },
-          connectionTimeout: 12_000,
-          greetingTimeout: 10_000,
-          socketTimeout: 15_000,
-        });
-
-        const info = await transporter.sendMail({
-          from: smtp.from,
-          to: toEmail,
-          subject: subject.slice(0, 180),
-          text: built.text,
-          html: built.html,
-        });
-
-        res.json({
-          sent: true,
-          status: 'sent',
-          toEmail,
-          subject: subject.slice(0, 180),
-          bodyPreview,
-          smtpHost: smtp.host,
-          messageId: typeof info.messageId === 'string' ? info.messageId.slice(0, 200) : '',
-        });
-      } catch (err) {
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as { code?: unknown }).code || '')
-            : '';
-        console.error('[EMAIL SMTP ERROR]', code || 'UNKNOWN');
-        const msg =
-          code === 'EAUTH'
-            ? 'SMTP authentication failed.'
-            : code === 'ETIMEDOUT' || code === 'ESOCKET' || code === 'ECONNECTION'
-              ? 'SMTP server unreachable.'
-              : 'SMTP delivery failed.';
-        res.status(200).json({
-          sent: false,
-          status: 'failed',
-          toEmail,
-          subject: subject.slice(0, 180),
-          bodyPreview,
-          smtpHost: smtp.host,
-          errorMessage: msg,
-        });
-      }
+      const result = await deliverEmailViaSmtp({
+        smtp,
+        toEmail,
+        subject: built.subject,
+        text: built.text,
+        html: built.html,
+        bodyPreview: built.bodyPreview,
+      });
+      res.status(200).json(result);
     },
   );
 

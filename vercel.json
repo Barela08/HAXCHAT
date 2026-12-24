@@ -1,4 +1,21 @@
 {
+  "functions": {
+    "api/email/send.ts": {
+      "maxDuration": 30
+    },
+    "api/hybrid/hard-delete.ts": {
+      "maxDuration": 30
+    },
+    "api/cron/cleanup-updates.ts": {
+      "maxDuration": 30
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/cleanup-updates",
+      "schedule": "0 * * * *"
+    }
+  ],
   "rewrites": [
     {
       "source": "/((?!api/).*)",
