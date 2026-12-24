@@ -94,8 +94,12 @@ export default function App() {
                   <Route path="/app/calls" element={<CallsPage />} />
                   <Route path="/app/calls/history" element={<CallsPage />} />
                   <Route path="/app/calls/:callId" element={<CallsPage />} />
-                  <Route path="/app/communities" element={<CommunitiesPage />} />
-                  <Route path="/app/communities/create" element={<CommunitiesPage />} />
+                  <Route path="/app/groups" element={<CommunitiesPage defaultKind="group" />} />
+                  <Route path="/app/groups/create" element={<CommunitiesPage defaultKind="group" />} />
+                  <Route path="/app/channels" element={<CommunitiesPage defaultKind="channel" />} />
+                  <Route path="/app/channels/create" element={<CommunitiesPage defaultKind="channel" />} />
+                  <Route path="/app/communities" element={<CommunitiesPage defaultKind="community" />} />
+                  <Route path="/app/communities/create" element={<CommunitiesPage defaultKind="community" />} />
                   <Route path="/app/communities/:communityId" element={<CommunitiesPage />} />
                   <Route path="/app/communities/:communityId/members" element={<CommunitiesPage />} />
                   <Route path="/app/communities/:communityId/channels/:channelId" element={<CommunitiesPage />} />

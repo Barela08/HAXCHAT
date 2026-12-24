@@ -410,29 +410,43 @@ service cloud.firestore {
         && (!( 'endedAt' in data) || data.endedAt == null || data.endedAt is timestamp);
     }
 
+    function isValidSpacePhotoUrl(data) {
+      return !('photoURL' in data)
+        || data.photoURL == ''
+        || (data.photoURL is string
+          && data.photoURL.size() <= 160000
+          && (data.photoURL.matches('^https://.*') || data.photoURL.matches('^data:image/(jpeg|png|webp);base64,.*')));
+    }
+
     function isValidCommunity(data, communityId) {
       return data.keys().hasAll(['communityId', 'name', 'ownerUid', 'isPublic', 'inviteCode', 'memberCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['communityId', 'name', 'description', 'kind', 'iconColor', 'ownerUid', 'isPublic', 'inviteCode', 'memberCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['communityId', 'name', 'description', 'kind', 'iconColor', 'photoURL', 'ownerUid', 'isPublic', 'inviteCode', 'memberCount', 'isLive', 'liveTitle', 'liveStartedBy', 'liveStartedAt', 'createdAt', 'updatedAt'])
         && data.communityId == communityId
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
         && isOptionalString(data, 'description', 300)
         && (!('kind' in data) || data.kind in ['community', 'group', 'channel'])
         && isOptionalString(data, 'iconColor', 16)
+        && isValidSpacePhotoUrl(data)
         && isValidId(data.ownerUid)
         && data.isPublic is bool
         && data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 16
         && data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 100000
+        && (!('isLive' in data) || data.isLive is bool)
+        && isOptionalString(data, 'liveTitle', 80)
+        && (!('liveStartedBy' in data) || data.liveStartedBy == null || data.liveStartedBy == '' || isValidId(data.liveStartedBy))
+        && (!('liveStartedAt' in data) || data.liveStartedAt == null || data.liveStartedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidCommunityRef(data, communityId) {
       return data.keys().hasAll(['communityId', 'name', 'kind', 'role', 'isPublic', 'updatedAt'])
-        && data.keys().hasOnly(['communityId', 'name', 'kind', 'iconColor', 'role', 'isPublic', 'updatedAt'])
+        && data.keys().hasOnly(['communityId', 'name', 'kind', 'iconColor', 'photoURL', 'role', 'isPublic', 'updatedAt'])
         && data.communityId == communityId
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
         && data.kind in ['community', 'group', 'channel']
         && isOptionalString(data, 'iconColor', 16)
+        && isValidSpacePhotoUrl(data)
         && data.role in ['owner', 'admin', 'moderator', 'member']
         && data.isPublic is bool
         && data.updatedAt is timestamp;
@@ -931,7 +945,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isCommunityAdmin(communityId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'iconColor', 'isPublic', 'inviteCode', 'memberCount', 'updatedAt'])) ||
+          (isCommunityAdmin(communityId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'iconColor', 'photoURL', 'isPublic', 'inviteCode', 'memberCount', 'isLive', 'liveTitle', 'liveStartedBy', 'liveStartedAt', 'updatedAt'])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
             && incoming().memberCount == existing().memberCount + 1
             && !exists(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid))
@@ -976,6 +990,13 @@ service cloud.firestore {
           && incoming().createdBy == request.auth.uid
           && incoming().createdAt == request.time
           && (isCommunityStaff(communityId) || getAfter(/databases/$(database)/documents/communities/$(communityId)).data.ownerUid == request.auth.uid);
+        allow update: if isVerified() && isValidId(communityId) && isValidId(channelId)
+          && isCommunityAdmin(communityId)
+          && isValidChannel(incoming(), channelId)
+          && incoming().channelId == existing().channelId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'type']);
         allow delete: if isVerified() && isValidId(communityId) && isValidId(channelId) && isCommunityAdmin(communityId);
 
         match /messages/{messageId} {

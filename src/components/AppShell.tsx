@@ -1,11 +1,11 @@
 import { collection, doc, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
 import {
   Ban,
-  BellOff,
   CircleDashed,
   Laptop,
   LifeBuoy,
   LogOut,
+  Megaphone,
   MessageSquare,
   MessageSquarePlus,
   Phone,
@@ -14,7 +14,7 @@ import {
   ShieldAlert,
   User,
   Users,
-  X,
+  UsersRound,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
@@ -29,16 +29,25 @@ import {
   closeSystemNotifications,
   isGlobalNotificationsEnabled,
   playMessageAlertChime,
-  setGlobalNotificationsEnabled,
   showSystemNotification,
 } from '../lib/preferences';
-import type { CallRecord, UserChatMeta } from '../lib/types';
+import type { UserChatMeta } from '../lib/types';
 import { Avatar } from './Avatar';
 import { HaxchatLogo } from './HaxchatLogo';
 import { PermissionsPromptModal } from './PermissionsPromptModal';
 import { ThemeToggle } from './ThemeToggle';
 
-const NAV_ITEMS = [
+const SIDEBAR_NAV_ITEMS = [
+  { to: '/app/chats', label: 'Chats', icon: MessageSquare },
+  { to: '/app/updates', label: 'Updates', icon: CircleDashed },
+  { to: '/app/calls', label: 'Calls', icon: Phone },
+  { to: '/app/groups', label: 'Groups', icon: UsersRound },
+  { to: '/app/channels', label: 'Channels', icon: Megaphone },
+  { to: '/app/communities', label: 'Communities', icon: Users },
+  { to: '/app/settings', label: 'Settings', icon: Settings },
+] as const;
+
+const MOBILE_NAV_ITEMS = [
   { to: '/app/chats', label: 'Chats', icon: MessageSquare },
   { to: '/app/updates', label: 'Updates', icon: CircleDashed },
   { to: '/app/calls', label: 'Calls', icon: Phone },
@@ -46,27 +55,17 @@ const NAV_ITEMS = [
   { to: '/app/settings', label: 'Settings', icon: Settings },
 ] as const;
 
-interface HeadsUpBanner {
-  id: string;
-  title: string;
-  body: string;
-  targetPath: string;
-  photoURL?: string;
-}
-
 export function AppShell() {
   const { user, profile, privateInfo, authReady, needsProfileSetup, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
   const [menuOpen, setMenuOpen] = useState(false);
-  const [banner, setBanner] = useState<HeadsUpBanner | null>(null);
   const [permsModalOpen, setPermsModalOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const seenNotifEventsRef = useRef<Set<string>>(new Set());
   const initialChatsLoadedRef = useRef(false);
   const initialCallsLoadedRef = useRef(false);
-  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const uid = user?.uid || '';
 
@@ -126,7 +125,7 @@ export function AppShell() {
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
   }, [uid, navigate]);
 
-  // Prompt every registered/logged-in user once for Notifications, Audio, Video & Contacts
+  // Prompt every logged-in user once for mobile popup Notifications + Contacts (Mic & Camera stay optional in Settings)
   useEffect(() => {
     if (!uid || !user?.emailVerified || needsProfileSetup) return;
     if (profile && profile.onboardingCompleted === false) return;
@@ -136,8 +135,7 @@ export function AppShell() {
     let cancelled = false;
     void queryAllPermissions(uid).then((states) => {
       if (cancelled) return;
-      const needsAny = Object.values(states).some((st) => st === 'not_requested');
-      if (needsAny) {
+      if (states.notifications === 'not_requested' || states.contacts === 'not_requested') {
         setPermsModalOpen(true);
       }
     });
@@ -146,7 +144,7 @@ export function AppShell() {
     };
   }, [uid, user?.emailVerified, needsProfileSetup, profile?.onboardingCompleted, location.pathname]);
 
-  // Low-latency foreground + background OS/SW notification dispatch (respects master ON/OFF toggle)
+  // Low-latency OS / Mobile System Popup notification dispatch (respects master ON/OFF toggle)
   useEffect(() => {
     if (!uid || !user?.emailVerified) return;
     initialChatsLoadedRef.current = false;
@@ -158,7 +156,6 @@ export function AppShell() {
     const showPreview = privateInfo?.notificationSettings?.messagePreview === true;
     const vibrationEnabled = privateInfo?.notificationSettings?.vibration !== false;
     const soundEnabled = privateInfo?.notificationSettings?.sound !== false;
-    const inAppEnabled = privateInfo?.notificationSettings?.inApp !== false;
 
     const dispatchAlert = (opts: {
       dedupeKey: string;
@@ -200,22 +197,7 @@ export function AppShell() {
         playMessageAlertChime();
       }
 
-      // Show immediate WhatsApp-style heads-up banner inside app (top of screen)
-      if (inAppEnabled && !opts.isCall) {
-        setBanner({
-          id: opts.dedupeKey,
-          title: opts.title,
-          body: safeBody,
-          targetPath: opts.targetPath,
-          photoURL: opts.photoURL,
-        });
-        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
-        bannerTimerRef.current = setTimeout(() => {
-          setBanner((cur) => (cur?.id === opts.dedupeKey ? null : cur));
-        }, 4500);
-      }
-
-      // Dispatch Service Worker / OS notification (appears above other apps / lock screen when granted)
+      // Dispatch native Mobile / OS Service Worker popup notification (no in-page web banner)
       void showSystemNotification({
         title: opts.title,
         body: safeBody,
@@ -292,7 +274,6 @@ export function AppShell() {
     return () => {
       unsubChats();
       unsubCalls();
-      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
     };
   }, [
     uid,
@@ -302,7 +283,6 @@ export function AppShell() {
     privateInfo?.notificationSettings?.messagePreview,
     privateInfo?.notificationSettings?.vibration,
     privateInfo?.notificationSettings?.sound,
-    privateInfo?.notificationSettings?.inApp,
     location.pathname,
     navigate,
   ]);
@@ -401,7 +381,7 @@ export function AppShell() {
             </NavLink>
 
             <nav aria-label="Application navigation" className="flex flex-col gap-1.5">
-              {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+              {SIDEBAR_NAV_ITEMS.map(({ to, label, icon: Icon }) => (
                 <NavLink
                   key={to}
                   to={to}
@@ -494,6 +474,9 @@ export function AppShell() {
                         <p className="truncate text-xs text-[var(--text-muted)]">@{profile?.username || 'account'}</p>
                       </div>
                       <MenuLink to="/app/profile" icon={User} label="My Profile" onClick={() => setMenuOpen(false)} />
+                      <MenuLink to="/app/groups" icon={UsersRound} label="Groups" onClick={() => setMenuOpen(false)} />
+                      <MenuLink to="/app/channels" icon={Megaphone} label="Channels" onClick={() => setMenuOpen(false)} />
+                      <MenuLink to="/app/communities" icon={Users} label="Communities" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/contacts" icon={Users} label="Contacts" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/blocked" icon={Ban} label="Blocked Users" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/linked-devices" icon={Laptop} label="Linked Devices" onClick={() => setMenuOpen(false)} />
@@ -523,58 +506,13 @@ export function AppShell() {
           </main>
         </div>
 
-        {/* Immediate Top Heads-Up Notification Banner */}
-        {banner && (
-          <div
-            role="status"
-            className="fixed left-1/2 top-3 z-[98] flex w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 items-center gap-3 rounded-2xl border border-[var(--accent)]/40 bg-[var(--surface)]/95 px-4 py-3 shadow-2xl backdrop-blur-md"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setBanner(null);
-                navigate(banner.targetPath);
-              }}
-              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-            >
-              <span className="shrink-0">
-                <Avatar name={banner.title} photoURL={banner.photoURL} size="sm" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-bold text-[var(--text)]">{banner.title}</span>
-                <span className="block truncate text-[11px] text-[var(--text-muted)]">{banner.body}</span>
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setGlobalNotificationsEnabled(false);
-                setBanner(null);
-              }}
-              title="Mute all notifications"
-              aria-label="Mute all notifications"
-              className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
-            >
-              <BellOff className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              aria-label="Dismiss alert"
-              className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-
         {/* Mobile Bottom Navigation: EXACTLY 5 tabs */}
         {!isInsideChatRoom && (
           <nav
             aria-label="Mobile bottom navigation"
             className="fixed bottom-0 left-0 right-0 z-40 grid h-16 grid-cols-5 items-center border-t border-[var(--border-subtle)] bg-[var(--surface)]/95 backdrop-blur-md pb-safe md:hidden"
           >
-            {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+            {MOBILE_NAV_ITEMS.map(({ to, label, icon: Icon }) => (
               <NavLink
                 key={to}
                 to={to}
@@ -594,6 +532,7 @@ export function AppShell() {
         <PermissionsPromptModal
           uid={uid}
           open={permsModalOpen}
+          onlyPermissions={['notifications', 'contacts']}
           onClose={() => setPermsModalOpen(false)}
         />
       </div>

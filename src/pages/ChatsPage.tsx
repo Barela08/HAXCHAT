@@ -78,6 +78,7 @@ import {
   parseQuickGifText,
   type QuickGifCard,
 } from '../lib/emojis';
+import { useContactAliases } from '../lib/contactAliases';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatDurationSeconds,
@@ -225,7 +226,11 @@ export function ChatsPage() {
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isTypingSentRef = useRef(false);
 
+  const [showRenameModal, setShowRenameModal] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+
   const uid = user?.uid || '';
+  const { aliases, resolveName, saveAlias, clearAlias } = useContactAliases(uid);
   const activeChat = useMemo(
     () => chats.find((c) => c.conversationId === activeConvId) || null,
     [chats, activeConvId],
@@ -1261,12 +1266,13 @@ export function ChatsPage() {
       if (!searchText.trim()) return true;
       const q = searchText.trim().toLowerCase();
       return (
+        resolveName(c.peerUid, c.peerDisplayName).toLowerCase().includes(q) ||
         c.peerDisplayName.toLowerCase().includes(q) ||
         c.peerUsername.toLowerCase().includes(q) ||
         (c.lastMessageText || '').toLowerCase().includes(q)
       );
     });
-  }, [chats, filterMode, searchText]);
+  }, [chats, filterMode, searchText, aliases]);
 
   const clearedAtMs = activeChat?.clearedAt?.toMillis() ?? 0;
   const visibleMessages = useMemo(() => {
@@ -1753,12 +1759,12 @@ export function ChatsPage() {
                         isSelected ? 'bg-[var(--surface-2)]' : 'hover:bg-[var(--surface-2)]/60'
                       }`}
                     >
-                      <Avatar name={c.peerDisplayName} photoURL={c.peerPhotoURL} size="md" />
+                      <Avatar name={resolveName(c.peerUid, c.peerDisplayName)} photoURL={c.peerPhotoURL} size="md" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="flex min-w-0 items-center gap-1.5">
                             <span className="truncate text-sm font-semibold text-[var(--text)]">
-                              {c.peerDisplayName}
+                              {resolveName(c.peerUid, c.peerDisplayName)}
                             </span>
                             {isRowRecipientPending && (
                               <span className="shrink-0 rounded-md bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
@@ -1862,17 +1868,17 @@ export function ChatsPage() {
                   type="button"
                   onClick={() => setShowPeerProfile(true)}
                   className="flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 text-left transition hover:bg-[var(--surface-2)]"
-                  aria-label={`View ${peerProfile?.displayName || activeChat.peerDisplayName}'s profile`}
+                  aria-label={`View ${resolveName(activeChat.peerUid, peerProfile?.displayName || activeChat.peerDisplayName)}'s profile`}
                 >
                   <Avatar
-                    name={peerProfile?.displayName || activeChat.peerDisplayName}
+                    name={resolveName(activeChat.peerUid, peerProfile?.displayName || activeChat.peerDisplayName)}
                     photoURL={peerProfile?.photoURL || activeChat.peerPhotoURL}
                     size="sm"
                     online={Boolean(peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody')}
                   />
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-[var(--text)]">
-                      {peerProfile?.displayName || activeChat.peerDisplayName}
+                      {resolveName(activeChat.peerUid, peerProfile?.displayName || activeChat.peerDisplayName)}
                     </p>
                     <p className="truncate text-xs text-[var(--text-muted)]">
                       {peerState?.isTyping
@@ -1920,6 +1926,17 @@ export function ChatsPage() {
                     <div className="absolute right-0 top-12 z-30 w-52 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-lg">
                       <button type="button" onClick={() => { setShowChatMenu(false); setShowPeerProfile(true); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
                         <User className="h-3.5 w-3.5" /> View profile
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowChatMenu(false);
+                          setRenameDraft(aliases[activeChat.peerUid] || peerProfile?.displayName || activeChat.peerDisplayName);
+                          setShowRenameModal(true);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" /> Rename contact
                       </button>
                       <button type="button" onClick={() => { setShowChatMenu(false); setShowWallpaperModal(true); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
                         <Palette className="h-3.5 w-3.5" /> Chat wallpaper
@@ -2555,8 +2572,8 @@ export function ChatsPage() {
                     onClick={() => void handleForwardTo(c)}
                     className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-2)]"
                   >
-                    <Avatar name={c.peerDisplayName} photoURL={c.peerPhotoURL} size="sm" />
-                    <span className="truncate text-sm font-medium">{c.peerDisplayName}</span>
+                    <Avatar name={resolveName(c.peerUid, c.peerDisplayName)} photoURL={c.peerPhotoURL} size="sm" />
+                    <span className="truncate text-sm font-medium">{resolveName(c.peerUid, c.peerDisplayName)}</span>
                   </button>
                 </li>
               ))}
@@ -2875,6 +2892,67 @@ export function ChatsPage() {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Rename Contact Modal (local alias) */}
+      {showRenameModal && activeChat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveAlias(activeChat.peerUid, renameDraft);
+              notify('Contact name updated on your side.');
+              setShowRenameModal(false);
+            }}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6"
+          >
+            <div>
+              <h2 className="font-display text-lg font-bold">Rename Contact</h2>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                Only visible to you. Original name: {peerProfile?.displayName || activeChat.peerDisplayName} (@{activeChat.peerUsername})
+              </p>
+            </div>
+            <input
+              type="text"
+              autoFocus
+              maxLength={60}
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              placeholder="Enter custom name…"
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+            />
+            <div className="flex flex-wrap justify-end gap-2">
+              {aliases[activeChat.peerUid] && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearAlias(activeChat.peerUid);
+                    notify('Reset to original account name.');
+                    setShowRenameModal(false);
+                  }}
+                  className="mr-auto min-h-[38px] rounded-xl border border-[var(--border)] px-3 text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)]"
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowRenameModal(false)}
+                className="min-h-[38px] rounded-xl border border-[var(--border)] px-4 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[38px] rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
+              >
+                Save Name
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

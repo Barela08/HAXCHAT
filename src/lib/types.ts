@@ -320,10 +320,15 @@ export interface Community {
   description?: string;
   kind?: SpaceKind;
   iconColor?: string;
+  photoURL?: string;
   ownerUid: string;
   isPublic: boolean;
   inviteCode: string;
   memberCount: number;
+  isLive?: boolean;
+  liveTitle?: string;
+  liveStartedBy?: string;
+  liveStartedAt?: Timestamp | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -333,6 +338,7 @@ export interface CommunityRef {
   name: string;
   kind: SpaceKind;
   iconColor?: string;
+  photoURL?: string;
   role: CommunityRole;
   isPublic: boolean;
   updatedAt: Timestamp | null;

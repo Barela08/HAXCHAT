@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import {
   ArrowLeft,
+  Camera,
   Check,
   Copy,
   Download,
@@ -27,19 +28,29 @@ import {
   LogOut,
   Megaphone,
   MessageSquare,
+  Mic,
+  MicOff,
   Plus,
+  Radio,
+  RefreshCw,
   Search,
   Send,
+  Settings,
+  Share2,
   Shield,
+  Square,
   Trash2,
   UserPlus,
   Users,
+  Video,
+  VideoOff,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { compressImageToDataUrl } from '../lib/media';
 import {
   formatStorageError,
   sanitizeFileName,
@@ -90,8 +101,70 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function CommunitiesPage() {
+function SpaceAvatar({
+  space,
+  size = 'md',
+}: {
+  space: Pick<Community, 'name' | 'kind' | 'iconColor' | 'photoURL'>;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+}) {
+  const meta = getKindMeta(space.kind);
+  const KindIcon = meta.Icon;
+  const dims =
+    size === 'sm'
+      ? 'h-9 w-9 rounded-xl'
+      : size === 'lg'
+        ? 'h-14 w-14 rounded-2xl'
+        : size === 'xl'
+          ? 'h-20 w-20 rounded-2xl'
+          : 'h-10 w-10 rounded-xl';
+  const iconSize = size === 'sm' ? 'h-4 w-4' : size === 'lg' ? 'h-7 w-7' : size === 'xl' ? 'h-9 w-9' : 'h-5 w-5';
+
+  if (space.photoURL) {
+    return (
+      <img
+        src={space.photoURL}
+        alt={space.name}
+        className={`${dims} shrink-0 border border-[var(--border)] object-cover`}
+      />
+    );
+  }
+  return (
+    <span
+      className={`flex ${dims} shrink-0 items-center justify-center font-display font-bold text-[#080C0B]`}
+      style={{ backgroundColor: space.iconColor || meta.accent }}
+    >
+      <KindIcon className={iconSize} />
+    </span>
+  );
+}
+
+function getSpaceHeading(defaultKind?: SpaceKind, tab?: SpaceTab) {
+  const active = tab === 'group' || tab === 'channel' || tab === 'community' ? tab : defaultKind;
+  if (active === 'group') {
+    return { title: 'Groups', subtitle: 'Chat together with members', createLabel: 'New Group' };
+  }
+  if (active === 'channel') {
+    return { title: 'Channels', subtitle: 'Broadcast updates to followers', createLabel: 'New Channel' };
+  }
+  if (active === 'community') {
+    return { title: 'Communities', subtitle: 'Multi-room hubs for everyone', createLabel: 'New Community' };
+  }
+  return { title: 'Spaces', subtitle: 'Groups, communities & channels', createLabel: 'Create Space' };
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    String((err as { code?: unknown }).code) === 'permission-denied'
+  );
+}
+
+export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {}) {
   const { user, profile } = useAuth();
+  const location = useLocation();
   const { communityId: paramCommunityId, channelId: paramChannelId } = useParams<{
     communityId?: string;
     channelId?: string;
@@ -104,15 +177,18 @@ export function CommunitiesPage() {
     initialTabParam === 'group' ||
     initialTabParam === 'community' ||
     initialTabParam === 'channel' ||
-    initialTabParam === 'discover'
+    initialTabParam === 'discover' ||
+    initialTabParam === 'all'
       ? initialTabParam
-      : 'all';
+      : defaultKind || 'all';
 
   const [publicCommunities, setPublicCommunities] = useState<Community[]>([]);
   const [myRefs, setMyRefs] = useState<CommunityRef[]>([]);
   const [joinedDocs, setJoinedDocs] = useState<Record<string, Community>>({});
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<SpaceTab>(validInitialTab);
+  const [inviteLookupError, setInviteLookupError] = useState<string | null>(null);
+  const [resolvingInvite, setResolvingInvite] = useState(false);
 
   useEffect(() => {
     const param = searchParams.get('tab');
@@ -124,8 +200,10 @@ export function CommunitiesPage() {
       param === 'discover'
     ) {
       setTab(param);
+    } else if (defaultKind) {
+      setTab(defaultKind);
     }
-  }, [searchParams]);
+  }, [searchParams, defaultKind]);
 
   const handleTabChange = (nextTab: SpaceTab) => {
     setTab(nextTab);
@@ -146,25 +224,73 @@ export function CommunitiesPage() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [msgError, setMsgError] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [inviteStatusMsg, setInviteStatusMsg] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<{ url: string; name: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const createPhotoInputRef = useRef<HTMLInputElement>(null);
+  const settingsPhotoInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Create Space modal
-  const [showCreate, setShowCreate] = useState(false);
-  const [newKind, setNewKind] = useState<SpaceKind>('group');
+  const [showCreate, setShowCreate] = useState(location.pathname.endsWith('/create'));
+  const [newKind, setNewKind] = useState<SpaceKind>(defaultKind || 'group');
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newColor, setNewColor] = useState(COLOR_SWATCHES[0]);
+  const [newPhotoUrl, setNewPhotoUrl] = useState<string>('');
   const [newPublic, setNewPublic] = useState(false);
+  const [newSendPermission, setNewSendPermission] = useState<'everyone' | 'admins'>(
+    defaultKind === 'channel' ? 'admins' : 'everyone',
+  );
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (defaultKind) {
+      setNewKind(defaultKind);
+      setNewSendPermission(defaultKind === 'channel' ? 'admins' : 'everyone');
+    }
+  }, [defaultKind]);
+
+  useEffect(() => {
+    if (location.pathname.endsWith('/create')) {
+      setCreateError(null);
+      if (defaultKind) {
+        setNewKind(defaultKind);
+        setNewSendPermission(defaultKind === 'channel' ? 'admins' : 'everyone');
+      }
+      setShowCreate(true);
+    }
+  }, [location.pathname, defaultKind]);
 
   // Initial members search in Create modal
   const [initMemberQuery, setInitMemberQuery] = useState('');
   const [initMemberResults, setInitMemberResults] = useState<UsernameReservation[]>([]);
   const [initSearching, setInitSearching] = useState(false);
   const [selectedInitMembers, setSelectedInitMembers] = useState<UsernameReservation[]>([]);
+
+  // Space Settings modal (Owner & Admin)
+  const [showSettings, setShowSettings] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editColor, setEditColor] = useState(COLOR_SWATCHES[0]);
+  const [editPhotoUrl, setEditPhotoUrl] = useState('');
+  const [editPublic, setEditPublic] = useState(false);
+  const [editSendPermission, setEditSendPermission] = useState<'everyone' | 'admins'>('everyone');
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsMsg, setSettingsMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  // Go Live / Live Room state
+  const [showGoLiveModal, setShowGoLiveModal] = useState(false);
+  const [liveTitleDraft, setLiveTitleDraft] = useState('');
+  const [liveBusy, setLiveBusy] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveRoomOpen, setLiveRoomOpen] = useState(false);
+  const [hostMicOn, setHostMicOn] = useState(true);
+  const [hostCamOn, setHostCamOn] = useState(true);
+  const [localMediaError, setLocalMediaError] = useState<string | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
 
   // Create sub-channel modal
   const [showNewChannel, setShowNewChannel] = useState(false);
@@ -258,6 +384,7 @@ export function CommunitiesPage() {
           name: r.name,
           kind: r.kind,
           iconColor: r.iconColor || '#39E879',
+          photoURL: r.photoURL || '',
           ownerUid: '',
           isPublic: r.isPublic,
           inviteCode: '',
@@ -290,21 +417,84 @@ export function CommunitiesPage() {
     return allSpaces;
   }, [allSpaces, tab, joinedIdSet]);
 
-  // Open route param space
+  // Open route param space OR ?join=<id> invite link directly via getDoc if not in allSpaces yet
+  const targetInviteId = paramCommunityId || searchParams.get('join') || '';
   useEffect(() => {
-    if (!paramCommunityId || allSpaces.length === 0) return;
-    const match = allSpaces.find((c) => c.communityId === paramCommunityId);
-    if (match) setActiveCommunity(match);
-  }, [paramCommunityId, allSpaces]);
+    if (!targetInviteId || !uid) return;
+    setInviteLookupError(null);
+    const match = allSpaces.find((c) => c.communityId === targetInviteId);
+    if (match && match.ownerUid) {
+      setActiveCommunity(match);
+      return;
+    }
+    if (match && !activeCommunity) {
+      setActiveCommunity(match);
+    }
+    let cancelled = false;
+    setResolvingInvite(true);
+    void getDoc(doc(db, 'communities', targetInviteId))
+      .then((snap) => {
+        if (cancelled) return;
+        if (snap.exists()) {
+          const docData = snap.data() as Community;
+          setJoinedDocs((prev) => ({ ...prev, [docData.communityId]: docData }));
+          setActiveCommunity(docData);
+          setInviteLookupError(null);
+        } else {
+          setInviteLookupError('This invite link is invalid or the space was deleted.');
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (isPermissionDeniedError(err)) {
+          setInviteLookupError(
+            'This space is private. Ask an admin to make it Public (so anyone with the link can join) or add you directly by @username.',
+          );
+        } else {
+          setInviteLookupError('Unable to open this invite link right now.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setResolvingInvite(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [targetInviteId, uid]);
 
-  // Keep activeCommunity in sync with live updates
+  // Keep activeCommunity in sync with live updates (including live status, photo, name)
   useEffect(() => {
     if (!activeCommunity) return;
     const latest = allSpaces.find((c) => c.communityId === activeCommunity.communityId);
-    if (latest && latest.ownerUid && latest.updatedAt?.toMillis?.() !== activeCommunity.updatedAt?.toMillis?.()) {
+    if (
+      latest &&
+      latest.ownerUid &&
+      (latest.updatedAt?.toMillis?.() !== activeCommunity.updatedAt?.toMillis?.() ||
+        latest.isLive !== activeCommunity.isLive ||
+        latest.photoURL !== activeCommunity.photoURL ||
+        latest.name !== activeCommunity.name)
+    ) {
       setActiveCommunity(latest);
     }
   }, [allSpaces, activeCommunity]);
+
+  // Live listener on active community document for real-time Go Live / photo / settings updates
+  useEffect(() => {
+    if (!activeCommunity?.communityId || !uid) return;
+    const cId = activeCommunity.communityId;
+    const unsub = onSnapshot(
+      doc(db, 'communities', cId),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Community;
+          setActiveCommunity(data);
+          setJoinedDocs((prev) => ({ ...prev, [cId]: data }));
+        }
+      },
+      () => {},
+    );
+    return unsub;
+  }, [activeCommunity?.communityId, uid]);
 
   // Load membership for active space
   useEffect(() => {
@@ -382,6 +572,71 @@ export function CommunitiesPage() {
   const isAdmin = membership?.role === 'owner' || membership?.role === 'admin';
   const canPostHere = activeChannel?.type === 'subgroup' || isStaff;
   const activeKindMeta = getKindMeta(activeCommunity?.kind);
+  const headingMeta = getSpaceHeading(defaultKind, tab);
+  const isLiveHost = Boolean(activeCommunity?.isLive && activeCommunity?.liveStartedBy === uid);
+
+  const stopLocalLiveStream = useCallback(() => {
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = null;
+    }
+  }, []);
+
+  // Host local camera/mic preview inside Live Room (cleaned up on close/unmount)
+  useEffect(() => {
+    if (!liveRoomOpen || !isLiveHost) {
+      stopLocalLiveStream();
+      return;
+    }
+    let cancelled = false;
+    setLocalMediaError(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setLocalMediaError('Camera/microphone preview is unavailable on this browser.');
+      return;
+    }
+    void navigator.mediaDevices
+      .getUserMedia({ video: true, audio: true })
+      .then((stream) => {
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        localStreamRef.current = stream;
+        setHostCamOn(true);
+        setHostMicOn(true);
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = stream;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLocalMediaError('Camera or microphone permission was denied. Live chat stays active.');
+        }
+      });
+    return () => {
+      cancelled = true;
+      stopLocalLiveStream();
+    };
+  }, [liveRoomOpen, isLiveHost, stopLocalLiveStream]);
+
+  const toggleHostMic = () => {
+    const next = !hostMicOn;
+    setHostMicOn(next);
+    localStreamRef.current?.getAudioTracks().forEach((t) => {
+      t.enabled = next;
+    });
+  };
+
+  const toggleHostCam = () => {
+    const next = !hostCamOn;
+    setHostCamOn(next);
+    localStreamRef.current?.getVideoTracks().forEach((t) => {
+      t.enabled = next;
+    });
+  };
 
   // Reusable real-user search helper
   const searchRegisteredUsers = async (rawQuery: string): Promise<UsernameReservation[]> => {
@@ -460,6 +715,8 @@ export function CommunitiesPage() {
 
     try {
       // Phase 1: Create space + owner member + default room(s) + creator's communityRef atomically
+      const defaultChanType: 'subgroup' | 'announcement' =
+        newSendPermission === 'admins' ? 'announcement' : 'subgroup';
       const batch = writeBatch(db);
       batch.set(doc(db, 'communities', communityId), {
         communityId,
@@ -467,6 +724,7 @@ export function CommunitiesPage() {
         description: cleanDesc,
         kind: newKind,
         iconColor: newColor,
+        ...(newPhotoUrl ? { photoURL: newPhotoUrl } : {}),
         ownerUid: uid,
         isPublic: newPublic,
         inviteCode,
@@ -486,6 +744,7 @@ export function CommunitiesPage() {
         name: cleanName,
         kind: newKind,
         iconColor: newColor,
+        ...(newPhotoUrl ? { photoURL: newPhotoUrl } : {}),
         role: 'owner',
         isPublic: newPublic,
         updatedAt: serverTimestamp(),
@@ -496,8 +755,11 @@ export function CommunitiesPage() {
         batch.set(doc(db, 'communities', communityId, 'channels', chatId), {
           channelId: chatId,
           name: 'chat',
-          description: 'Group chat — all members can post',
-          type: 'subgroup',
+          description:
+            defaultChanType === 'announcement'
+              ? 'Only admins and moderators can send messages'
+              : 'Group chat — all members can post',
+          type: defaultChanType,
           createdBy: uid,
           createdAt: serverTimestamp(),
         });
@@ -506,8 +768,11 @@ export function CommunitiesPage() {
         batch.set(doc(db, 'communities', communityId, 'channels', updatesId), {
           channelId: updatesId,
           name: 'updates',
-          description: 'Channel broadcasts — admins post, members read',
-          type: 'announcement',
+          description:
+            defaultChanType === 'announcement'
+              ? 'Channel broadcasts — admins post, members read'
+              : 'Open channel — all members can post',
+          type: defaultChanType,
           createdBy: uid,
           createdAt: serverTimestamp(),
         });
@@ -525,8 +790,11 @@ export function CommunitiesPage() {
         batch.set(doc(db, 'communities', communityId, 'channels', genId), {
           channelId: genId,
           name: 'general',
-          description: 'General community discussion',
-          type: 'subgroup',
+          description:
+            defaultChanType === 'announcement'
+              ? 'Only admins and moderators can send messages'
+              : 'General community discussion',
+          type: defaultChanType,
           createdBy: uid,
           createdAt: serverTimestamp(),
         });
@@ -550,6 +818,7 @@ export function CommunitiesPage() {
             name: cleanName,
             kind: newKind,
             iconColor: newColor,
+            ...(newPhotoUrl ? { photoURL: newPhotoUrl } : {}),
             role: 'member',
             isPublic: newPublic,
             updatedAt: serverTimestamp(),
@@ -587,12 +856,20 @@ export function CommunitiesPage() {
       setShowCreate(false);
       setNewName('');
       setNewDesc('');
+      setNewPhotoUrl('');
+      setNewSendPermission(defaultKind === 'channel' ? 'admins' : 'everyone');
       setInitMemberQuery('');
       setInitMemberResults([]);
       setSelectedInitMembers([]);
-      setTab('all');
+      setTab(defaultKind || 'all');
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : 'Could not create space.');
+      if (isPermissionDeniedError(err) && newPhotoUrl) {
+        setCreateError(
+          'Profile photos for groups, communities, and channels require the latest database rules to be published in Firebase Console.',
+        );
+      } else {
+        setCreateError(err instanceof Error ? err.message : 'Could not create space.');
+      }
       handleFirestoreError(err, OperationType.WRITE, `communities/${communityId}`);
     } finally {
       setCreating(false);
@@ -619,6 +896,7 @@ export function CommunitiesPage() {
         name: activeCommunity.name,
         kind,
         iconColor: activeCommunity.iconColor || '#39E879',
+        ...(activeCommunity.photoURL ? { photoURL: activeCommunity.photoURL } : {}),
         role: 'member',
         isPublic: activeCommunity.isPublic,
         updatedAt: serverTimestamp(),
@@ -688,6 +966,7 @@ export function CommunitiesPage() {
       name: community.name,
       kind: community.kind || 'community',
       iconColor: community.iconColor || '#39E879',
+      ...(community.photoURL ? { photoURL: community.photoURL } : {}),
       role: 'member',
       isPublic: community.isPublic,
       updatedAt: serverTimestamp(),
@@ -838,16 +1117,243 @@ export function CommunitiesPage() {
     }
   };
 
+  const buildInviteUrl = (c: Community) =>
+    `${window.location.origin}/app/communities/${c.communityId}${c.inviteCode ? `?code=${c.inviteCode}` : ''}`;
+
   const handleCopyInvite = async () => {
     if (!activeCommunity) return;
-    const url = `${window.location.origin}/app/communities/${activeCommunity.communityId}`;
-    const text = `Join "${activeCommunity.name}" on HAXCHAT by HackifyPro\nInvite code: ${activeCommunity.inviteCode}\n${url}`;
+    const url = buildInviteUrl(activeCommunity);
+    const shareText = `Join "${activeCommunity.name}" on HAXCHAT by HackifyPro\n${url}`;
     try {
-      await navigator.clipboard.writeText(text);
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && window.innerWidth < 768) {
+        await navigator.share({
+          title: `Join ${activeCommunity.name}`,
+          text: `Join "${activeCommunity.name}" on HAXCHAT`,
+          url,
+        });
+        setInviteStatusMsg('Invite link shared!');
+        setTimeout(() => setInviteStatusMsg(null), 2200);
+        return;
+      }
+      await navigator.clipboard.writeText(shareText);
+      setCopiedInvite(true);
+      setInviteStatusMsg('Invite link copied! Anyone with this link can open it.');
+      setTimeout(() => {
+        setCopiedInvite(false);
+        setInviteStatusMsg(null);
+      }, 2500);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(url);
+        setCopiedInvite(true);
+        setTimeout(() => setCopiedInvite(false), 2000);
+      } catch {
+        // Clipboard blocked
+      }
+    }
+  };
+
+  const handleCopyRawLink = async () => {
+    if (!activeCommunity) return;
+    const url = buildInviteUrl(activeCommunity);
+    try {
+      await navigator.clipboard.writeText(url);
       setCopiedInvite(true);
       setTimeout(() => setCopiedInvite(false), 2000);
     } catch {
-      // Clipboard blocked
+      // ignore
+    }
+  };
+
+  const handlePickSpacePhoto = async (
+    file: File | undefined,
+    target: 'create' | 'settings',
+  ) => {
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 256, 0.78, 120000);
+      if (target === 'create') {
+        setNewPhotoUrl(dataUrl);
+        setCreateError(null);
+      } else {
+        setEditPhotoUrl(dataUrl);
+        setSettingsMsg(null);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to process image.';
+      if (target === 'create') setCreateError(msg);
+      else setSettingsMsg({ kind: 'err', text: msg });
+    }
+  };
+
+  const openSpaceSettings = () => {
+    if (!activeCommunity) return;
+    setEditName(activeCommunity.name);
+    setEditDesc(activeCommunity.description || '');
+    setEditColor(activeCommunity.iconColor || COLOR_SWATCHES[0]);
+    setEditPhotoUrl(activeCommunity.photoURL || '');
+    setEditPublic(activeCommunity.isPublic);
+    setEditSendPermission(activeChannel?.type === 'announcement' ? 'admins' : 'everyone');
+    setSettingsMsg(null);
+    setShowSettings(true);
+  };
+
+  const handleSaveSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeCommunity || !isAdmin || !uid || !membership) return;
+    const cleanName = editName.trim().slice(0, COMMUNITY_NAME_MAX);
+    if (cleanName.length < 2) {
+      setSettingsMsg({ kind: 'err', text: 'Name must be at least 2 characters.' });
+      return;
+    }
+    setSavingSettings(true);
+    setSettingsMsg(null);
+    const cId = activeCommunity.communityId;
+    try {
+      const spacePatch: Record<string, unknown> = {
+        name: cleanName,
+        description: editDesc.trim().slice(0, COMMUNITY_DESC_MAX),
+        iconColor: editColor,
+        photoURL: editPhotoUrl,
+        isPublic: editPublic,
+        updatedAt: serverTimestamp(),
+      };
+      await updateDoc(doc(db, 'communities', cId), spacePatch);
+
+      // Keep admin's own sidebar ref synced
+      await updateDoc(doc(db, 'users', uid, 'communityRefs', cId), {
+        name: cleanName,
+        iconColor: editColor,
+        photoURL: editPhotoUrl,
+        isPublic: editPublic,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+
+      // Update active room message permission (who can send messages)
+      if (activeChannel) {
+        const nextType: 'subgroup' | 'announcement' =
+          editSendPermission === 'admins' ? 'announcement' : 'subgroup';
+        if (nextType !== activeChannel.type) {
+          await updateDoc(doc(db, 'communities', cId, 'channels', activeChannel.channelId), {
+            type: nextType,
+            description:
+              nextType === 'announcement'
+                ? 'Only admins and moderators can send messages'
+                : 'All members can send messages',
+          });
+        }
+      }
+
+      setActiveCommunity((prev) =>
+        prev
+          ? {
+              ...prev,
+              name: cleanName,
+              description: editDesc.trim().slice(0, COMMUNITY_DESC_MAX),
+              iconColor: editColor,
+              photoURL: editPhotoUrl,
+              isPublic: editPublic,
+            }
+          : prev,
+      );
+      setSettingsMsg({ kind: 'ok', text: 'Settings saved!' });
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        setSettingsMsg({
+          kind: 'err',
+          text: 'Saving photos or message permissions requires the latest database rules to be published in Firebase Console.',
+        });
+      } else {
+        setSettingsMsg({
+          kind: 'err',
+          text: err instanceof Error ? err.message : 'Unable to save settings.',
+        });
+      }
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleRegenerateInvite = async () => {
+    if (!activeCommunity || !isAdmin) return;
+    const nextCode = generateInviteCode();
+    setSettingsMsg(null);
+    try {
+      await updateDoc(doc(db, 'communities', activeCommunity.communityId), {
+        inviteCode: nextCode,
+        updatedAt: serverTimestamp(),
+      });
+      setActiveCommunity((prev) => (prev ? { ...prev, inviteCode: nextCode } : prev));
+      setSettingsMsg({ kind: 'ok', text: 'New invite link generated.' });
+    } catch (err) {
+      setSettingsMsg({
+        kind: 'err',
+        text: isPermissionDeniedError(err)
+          ? 'Updating invite codes requires the latest database rules to be published.'
+          : 'Could not regenerate invite code.',
+      });
+    }
+  };
+
+  const handleStartLive = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeCommunity || !isAdmin || !uid) return;
+    const title = (liveTitleDraft.trim() || `${activeCommunity.name} Live`).slice(0, 80);
+    setLiveBusy(true);
+    setLiveError(null);
+    try {
+      await updateDoc(doc(db, 'communities', activeCommunity.communityId), {
+        isLive: true,
+        liveTitle: title,
+        liveStartedBy: uid,
+        liveStartedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setActiveCommunity((prev) =>
+        prev
+          ? { ...prev, isLive: true, liveTitle: title, liveStartedBy: uid }
+          : prev,
+      );
+      setShowGoLiveModal(false);
+      setLiveTitleDraft('');
+      setLiveRoomOpen(true);
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        setLiveError(
+          'Going live requires the latest database rules to be published in Firebase Console.',
+        );
+      } else {
+        setLiveError(err instanceof Error ? err.message : 'Unable to start live session.');
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  };
+
+  const handleEndLive = async () => {
+    if (!activeCommunity || !isAdmin) return;
+    setLiveBusy(true);
+    stopLocalLiveStream();
+    try {
+      await updateDoc(doc(db, 'communities', activeCommunity.communityId), {
+        isLive: false,
+        liveTitle: '',
+        liveStartedBy: null,
+        liveStartedAt: null,
+        updatedAt: serverTimestamp(),
+      });
+      setActiveCommunity((prev) =>
+        prev ? { ...prev, isLive: false, liveTitle: '', liveStartedBy: '' } : prev,
+      );
+      setLiveRoomOpen(false);
+    } catch (err) {
+      setMsgError(
+        isPermissionDeniedError(err)
+          ? 'Ending live requires the latest database rules to be published in Firebase Console.'
+          : 'Unable to end live session.',
+      );
+    } finally {
+      setLiveBusy(false);
     }
   };
 
@@ -857,19 +1363,22 @@ export function CommunitiesPage() {
       <aside className={`${activeCommunity ? 'hidden md:flex' : 'flex'} h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface)] md:w-80`}>
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
           <div>
-            <h1 className="font-display text-lg font-bold tracking-tight">Spaces</h1>
-            <p className="text-[11px] text-[var(--text-muted)]">Groups, communities &amp; channels</p>
+            <h1 className="font-display text-lg font-bold tracking-tight">{headingMeta.title}</h1>
+            <p className="text-[11px] text-[var(--text-muted)]">{headingMeta.subtitle}</p>
           </div>
           <button
             type="button"
             onClick={() => {
               setCreateError(null);
-              if (tab === 'group' || tab === 'community' || tab === 'channel') {
-                setNewKind(tab);
-              }
+              const preferred =
+                tab === 'group' || tab === 'community' || tab === 'channel'
+                  ? tab
+                  : defaultKind || 'group';
+              setNewKind(preferred);
+              setNewSendPermission(preferred === 'channel' ? 'admins' : 'everyone');
               setShowCreate(true);
             }}
-            aria-label="Create group, community, or channel"
+            aria-label={headingMeta.createLabel}
             className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)]"
           >
             <Plus className="h-5 w-5" />
@@ -989,15 +1498,16 @@ export function CommunitiesPage() {
                           : 'hover:bg-[var(--surface-2)]/60'
                       }`}
                     >
-                      <span
-                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-display font-bold text-[#080C0B]"
-                        style={{ backgroundColor: c.iconColor || meta.accent }}
-                      >
-                        <KindIcon className="h-5 w-5" />
-                      </span>
+                      <SpaceAvatar space={c} size="md" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <p className="truncate text-sm font-semibold">{c.name}</p>
+                          {c.isLive && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-rose-400">
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
+                              Live
+                            </span>
+                          )}
                           {!c.isPublic && <Lock className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />}
                         </div>
                         <p className="truncate text-[11px] text-[var(--text-muted)]">
@@ -1018,11 +1528,30 @@ export function CommunitiesPage() {
       <section className={`${activeCommunity ? 'flex' : 'hidden md:flex'} min-w-0 flex-1 flex-col`}>
         {!activeCommunity ? (
           <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-            <Users className="h-10 w-10 text-[var(--accent-2)]" aria-hidden="true" />
-            <h2 className="mt-3 font-display text-xl font-bold">Groups, Channels &amp; Communities</h2>
-            <p className="mt-1 max-w-sm text-sm text-[var(--text-muted)]">
-              Create private or public groups where everyone chats, broadcast channels for updates, and add members by username anytime.
-            </p>
+            {resolvingInvite ? (
+              <p className="text-sm text-[var(--text-muted)]">Opening invite link…</p>
+            ) : inviteLookupError ? (
+              <div className="max-w-md space-y-3 rounded-2xl border border-[var(--danger)]/40 bg-[var(--surface)] p-5">
+                <Lock className="mx-auto h-8 w-8 text-[var(--danger)]" />
+                <p className="font-display text-base font-bold">Could not open invite link</p>
+                <p className="text-xs text-[var(--text-muted)]">{inviteLookupError}</p>
+                <button
+                  type="button"
+                  onClick={() => setInviteLookupError(null)}
+                  className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs font-semibold hover:bg-[var(--surface-2)]"
+                >
+                  Dismiss
+                </button>
+              </div>
+            ) : (
+              <>
+                <Users className="h-10 w-10 text-[var(--accent-2)]" aria-hidden="true" />
+                <h2 className="mt-3 font-display text-xl font-bold">{headingMeta.title}</h2>
+                <p className="mt-1 max-w-sm text-sm text-[var(--text-muted)]">
+                  Create private or public groups, broadcast channels, and communities with profile photos, admin controls, shareable invite links, and live rooms.
+                </p>
+              </>
+            )}
             <div className="mt-5 flex flex-wrap justify-center gap-2.5">
               <button
                 type="button"
@@ -1065,12 +1594,9 @@ export function CommunitiesPage() {
             >
               <ArrowLeft className="h-4 w-4" /> Back
             </button>
-            <span
-              className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl text-[#080C0B]"
-              style={{ backgroundColor: activeCommunity.iconColor || activeKindMeta.accent }}
-            >
-              <activeKindMeta.Icon className="h-7 w-7" />
-            </span>
+            <div className="mb-4">
+              <SpaceAvatar space={activeCommunity} size="lg" />
+            </div>
             <p className="text-xs font-semibold text-[var(--accent)]">{activeKindMeta.label}</p>
             <h2 className="mt-1 font-display text-2xl font-bold">{activeCommunity.name}</h2>
             {activeCommunity.description && (
@@ -1078,7 +1604,7 @@ export function CommunitiesPage() {
             )}
             <p className="mt-3 text-xs text-[var(--text-muted)]">
               {activeCommunity.memberCount} member{activeCommunity.memberCount === 1 ? '' : 's'}
-              {activeCommunity.inviteCode ? ` · Invite: ${activeCommunity.inviteCode}` : ''}
+              {activeCommunity.inviteCode ? ` · Code: ${activeCommunity.inviteCode}` : ''}
             </p>
             <button
               type="button"
@@ -1100,45 +1626,90 @@ export function CommunitiesPage() {
                 >
                   <ArrowLeft className="h-5 w-5" />
                 </button>
-                <span
-                  className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#080C0B] sm:flex"
-                  style={{ backgroundColor: activeCommunity.iconColor || activeKindMeta.accent }}
-                >
-                  <activeKindMeta.Icon className="h-4 w-4" />
-                </span>
+                <div className="hidden sm:block">
+                  <SpaceAvatar space={activeCommunity} size="sm" />
+                </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <p className="truncate font-display text-base font-bold">{activeCommunity.name}</p>
                     <span className="shrink-0 rounded-md bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
                       {activeKindMeta.label}
                     </span>
+                    {activeCommunity.isLive && (
+                      <button
+                        type="button"
+                        onClick={() => setLiveRoomOpen(true)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-rose-400"
+                      >
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
+                        Live
+                      </button>
+                    )}
                   </div>
                   <p className="truncate text-[11px] text-[var(--text-muted)]">
-                    {activeCommunity.isPublic ? 'Public' : 'Private'} · {members.length} member{members.length === 1 ? '' : 's'} · Role: {membership.role}
+                    {activeCommunity.isPublic ? 'Public' : 'Private'} · {members.length} member{members.length === 1 ? '' : 's'} · {activeChannel?.type === 'announcement' ? 'Admins post' : 'Everyone posts'}
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
+                {activeCommunity.isLive ? (
+                  <button
+                    type="button"
+                    onClick={() => setLiveRoomOpen(true)}
+                    title="Join live room"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-rose-500/20 px-2.5 text-xs font-semibold text-rose-400 hover:bg-rose-500/30"
+                  >
+                    <Radio className="h-3.5 w-3.5 animate-pulse" />
+                    <span className="hidden lg:inline">Live</span>
+                  </button>
+                ) : isAdmin ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLiveError(null);
+                      setLiveTitleDraft(`${activeCommunity.name} Live`);
+                      setShowGoLiveModal(true);
+                    }}
+                    title="Go Live"
+                    aria-label="Go Live"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[var(--border)] px-2.5 text-xs font-semibold text-rose-400 hover:border-rose-400/50 hover:bg-rose-500/10"
+                  >
+                    <Radio className="h-3.5 w-3.5" />
+                    <span className="hidden lg:inline">Go Live</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => void handleCopyInvite()}
-                  title="Copy invite link & code"
+                  title="Share invite link"
+                  aria-label="Share invite link"
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[var(--border)] px-2.5 text-xs font-semibold hover:bg-[var(--surface-2)]"
                 >
-                  {copiedInvite ? <Check className="h-3.5 w-3.5 text-[#39E879]" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedInvite ? <Check className="h-3.5 w-3.5 text-[#39E879]" /> : <Share2 className="h-3.5 w-3.5" />}
                   <span className="hidden lg:inline">{copiedInvite ? 'Copied' : 'Invite'}</span>
                 </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={openSpaceSettings}
+                    title={`${activeKindMeta.label} settings`}
+                    aria-label={`${activeKindMeta.label} settings`}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                  >
+                    <Settings className="h-4 w-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowMembers((v) => !v)}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition ${
                     showMembers
                       ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
                       : 'border-[var(--border)] hover:bg-[var(--surface-2)]'
                   }`}
                 >
                   <UserPlus className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Members ({members.length})</span>
+                  <span className="hidden sm:inline">{members.length}</span>
                 </button>
                 {membership.role !== 'owner' && (
                   <button
@@ -1153,6 +1724,41 @@ export function CommunitiesPage() {
                 )}
               </div>
             </header>
+
+            {inviteStatusMsg && (
+              <div className="border-b border-[var(--border-subtle)] bg-[var(--accent)]/10 px-4 py-1.5 text-center text-xs font-medium text-[var(--accent)]">
+                {inviteStatusMsg}
+              </div>
+            )}
+
+            {activeCommunity.isLive && !liveRoomOpen && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs">
+                <div className="flex items-center gap-2 text-rose-300">
+                  <Radio className="h-4 w-4 animate-pulse text-rose-400" />
+                  <span className="font-semibold">LIVE NOW:</span>
+                  <span className="truncate">{activeCommunity.liveTitle || `${activeCommunity.name} Live`}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setLiveRoomOpen(true)}
+                    className="rounded-lg bg-rose-500 px-3 py-1 text-[11px] font-bold text-white hover:bg-rose-400"
+                  >
+                    Join Live
+                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      disabled={liveBusy}
+                      onClick={() => void handleEndLive()}
+                      className="rounded-lg border border-rose-400/50 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/20"
+                    >
+                      End Live
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Sub-rooms bar (shown when multiple rooms or staff can add one) */}
             {(channels.length > 1 || isStaff) && (
@@ -1448,7 +2054,10 @@ export function CommunitiesPage() {
                 <button
                   key={kind}
                   type="button"
-                  onClick={() => setNewKind(kind)}
+                  onClick={() => {
+                    setNewKind(kind);
+                    setNewSendPermission(kind === 'channel' ? 'admins' : 'everyone');
+                  }}
                   className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
                     newKind === kind
                       ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--text)]'
@@ -1460,6 +2069,48 @@ export function CommunitiesPage() {
                   <span className="text-[10px] leading-tight text-[var(--text-muted)]">{desc}</span>
                 </button>
               ))}
+            </div>
+
+            {/* Profile Photo Upload */}
+            <div className="flex items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+              <SpaceAvatar
+                space={{
+                  name: newName || 'New Space',
+                  kind: newKind,
+                  iconColor: newColor,
+                  photoURL: newPhotoUrl,
+                }}
+                size="lg"
+              />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="text-xs font-semibold">Profile Photo</p>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    ref={createPhotoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => void handlePickSpacePhoto(e.target.files?.[0], 'create')}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => createPhotoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:border-[var(--accent)]"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {newPhotoUrl ? 'Change Photo' : 'Upload Photo'}
+                  </button>
+                  {newPhotoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setNewPhotoUrl('')}
+                      className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-bg)]"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
 
             <div>
@@ -1488,6 +2139,37 @@ export function CommunitiesPage() {
               />
             </div>
 
+            {/* Who can send messages */}
+            <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+              <p className="text-xs font-semibold">Who can send messages?</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewSendPermission('everyone')}
+                  className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+                    newSendPermission === 'everyone'
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  Everyone
+                  <span className="block text-[10px] font-normal text-[var(--text-muted)]">All members can send</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewSendPermission('admins')}
+                  className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+                    newSendPermission === 'admins'
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  Admins Only
+                  <span className="block text-[10px] font-normal text-[var(--text-muted)]">Admins &amp; moderators</span>
+                </button>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-1.5">
                 {COLOR_SWATCHES.map((hex) => (
@@ -1509,7 +2191,7 @@ export function CommunitiesPage() {
                   className="accent-[var(--accent)]"
                 />
                 {newPublic ? <Globe className="h-3.5 w-3.5 text-[#39E879]" /> : <Lock className="h-3.5 w-3.5" />}
-                Publicly discoverable
+                Public (anyone with link can join)
               </label>
             </div>
 
@@ -1633,6 +2315,455 @@ export function CommunitiesPage() {
               Create Room
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Space Settings Modal (Owner & Admin) */}
+      {showSettings && activeCommunity && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setShowSettings(false)}
+        >
+          <form
+            onSubmit={handleSaveSettings}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="max-h-[90dvh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold">{activeKindMeta.label} Settings</h2>
+              <button type="button" onClick={() => setShowSettings(false)} aria-label="Close" className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Profile Photo Editor */}
+            <div className="flex items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+              <SpaceAvatar
+                space={{
+                  name: editName || activeCommunity.name,
+                  kind: activeCommunity.kind,
+                  iconColor: editColor,
+                  photoURL: editPhotoUrl,
+                }}
+                size="lg"
+              />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="text-xs font-semibold">Profile Photo</p>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    ref={settingsPhotoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => void handlePickSpacePhoto(e.target.files?.[0], 'settings')}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => settingsPhotoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:border-[var(--accent)]"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {editPhotoUrl ? 'Change Photo' : 'Upload Photo'}
+                  </button>
+                  {editPhotoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEditPhotoUrl('')}
+                      className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-bg)]"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="edit-space-name" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Name</label>
+              <input
+                id="edit-space-name"
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                maxLength={COMMUNITY_NAME_MAX}
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="edit-space-desc" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Description</label>
+              <textarea
+                id="edit-space-desc"
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                maxLength={COMMUNITY_DESC_MAX}
+                rows={2}
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm"
+              />
+            </div>
+
+            {/* Who can send messages */}
+            {activeChannel && (
+              <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+                <p className="text-xs font-semibold">Who can send messages in #{activeChannel.name}?</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditSendPermission('everyone')}
+                    className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+                      editSendPermission === 'everyone'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    Everyone
+                    <span className="block text-[10px] font-normal text-[var(--text-muted)]">All members can send</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditSendPermission('admins')}
+                    className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+                      editSendPermission === 'admins'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    Admins Only
+                    <span className="block text-[10px] font-normal text-[var(--text-muted)]">Admins &amp; moderators</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Icon color + Public/Private visibility */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5">
+                {COLOR_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    aria-label={`Color ${hex}`}
+                    onClick={() => setEditColor(hex)}
+                    className={`h-6 w-6 rounded-full border-2 transition ${editColor === hex ? 'border-white scale-110' : 'border-transparent'}`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+              <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                <input
+                  type="checkbox"
+                  checked={editPublic}
+                  onChange={(e) => setEditPublic(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                {editPublic ? <Globe className="h-3.5 w-3.5 text-[#39E879]" /> : <Lock className="h-3.5 w-3.5" />}
+                Public (anyone with link can join)
+              </label>
+            </div>
+
+            {/* Invite Link Management */}
+            <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold">Shareable Invite Link</p>
+                <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">Code: {activeCommunity.inviteCode}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={buildInviteUrl(activeCommunity)}
+                  className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11px] text-[var(--text-muted)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCopyRawLink()}
+                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs font-semibold hover:bg-[var(--surface-2)]"
+                >
+                  {copiedInvite ? <Check className="h-3.5 w-3.5 text-[#39E879]" /> : <Copy className="h-3.5 w-3.5" />}
+                  Copy
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyInvite()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-2)]"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRegenerateInvite()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Reset Link
+                </button>
+              </div>
+            </div>
+
+            {/* Live Session Shortcut */}
+            <div className="flex items-center justify-between rounded-xl border border-rose-500/30 bg-rose-500/10 p-3">
+              <div className="flex items-center gap-2">
+                <Radio className={`h-4 w-4 text-rose-400 ${activeCommunity.isLive ? 'animate-pulse' : ''}`} />
+                <div>
+                  <p className="text-xs font-semibold text-[var(--text)]">
+                    {activeCommunity.isLive ? 'Live session active' : 'Live session'}
+                  </p>
+                  <p className="text-[10px] text-[var(--text-muted)]">
+                    {activeCommunity.isLive ? activeCommunity.liveTitle || 'Streaming now' : 'Start a live room with chat'}
+                  </p>
+                </div>
+              </div>
+              {activeCommunity.isLive ? (
+                <button
+                  type="button"
+                  disabled={liveBusy}
+                  onClick={() => void handleEndLive()}
+                  className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-400"
+                >
+                  End Live
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettings(false);
+                    setLiveError(null);
+                    setLiveTitleDraft(`${activeCommunity.name} Live`);
+                    setShowGoLiveModal(true);
+                  }}
+                  className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-400"
+                >
+                  Go Live
+                </button>
+              )}
+            </div>
+
+            {settingsMsg && (
+              <p
+                role="alert"
+                className={`rounded-lg px-3 py-2 text-xs ${
+                  settingsMsg.kind === 'ok'
+                    ? 'bg-[var(--accent)]/12 text-[var(--accent)]'
+                    : 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                }`}
+              >
+                {settingsMsg.text}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={savingSettings}
+              className="min-h-[44px] w-full rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+            >
+              {savingSettings ? 'Saving…' : 'Save Settings'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Go Live Setup Modal */}
+      {showGoLiveModal && activeCommunity && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setShowGoLiveModal(false)}
+        >
+          <form
+            onSubmit={handleStartLive}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+                <Radio className="h-5 w-5 text-rose-400" />
+                Go Live
+              </h2>
+              <button type="button" onClick={() => setShowGoLiveModal(false)} aria-label="Close" className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-muted)]">
+              Start a live session in <strong>{activeCommunity.name}</strong>. Members will see a live badge, can join the live room, and chat in real time.
+            </p>
+            <input
+              type="text"
+              value={liveTitleDraft}
+              onChange={(e) => setLiveTitleDraft(e.target.value)}
+              maxLength={80}
+              placeholder="Live session title"
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+            />
+            {liveError && (
+              <p role="alert" className="rounded-lg bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger)]">
+                {liveError}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={liveBusy}
+              className="min-h-[44px] w-full rounded-xl bg-rose-500 text-sm font-semibold text-white hover:bg-rose-400 disabled:opacity-50"
+            >
+              {liveBusy ? 'Starting…' : 'Start Live Now'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Live Room Overlay (Honest host camera/mic preview + synced live chat) */}
+      {liveRoomOpen && activeCommunity && activeCommunity.isLive && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-[#080D0B] text-white">
+          <div className="flex items-center justify-between border-b border-white/10 bg-black/50 px-4 py-3 pt-safe">
+            <div className="flex min-w-0 items-center gap-3">
+              <SpaceAvatar space={activeCommunity} size="sm" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+                    Live
+                  </span>
+                  <p className="truncate font-display text-sm font-bold">{activeCommunity.liveTitle || activeCommunity.name}</p>
+                </div>
+                <p className="truncate text-[11px] text-white/65">{activeCommunity.name} · {members.length} members</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyInvite()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/20 px-3 text-xs font-semibold hover:bg-white/10"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Invite</span>
+              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={liveBusy}
+                  onClick={() => void handleEndLive()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-rose-500 px-3 text-xs font-semibold text-white hover:bg-rose-400"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  End Live
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setLiveRoomOpen(false)}
+                aria-label="Minimize live room"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/20 hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+            {/* Stage */}
+            <div className="relative flex min-h-[240px] flex-1 flex-col items-center justify-center bg-black p-4">
+              {isLiveHost ? (
+                localMediaError ? (
+                  <div className="max-w-sm space-y-2 text-center">
+                    <div className="mx-auto flex justify-center">
+                      <SpaceAvatar space={activeCommunity} size="xl" />
+                    </div>
+                    <p className="text-sm font-semibold">Live Session Active</p>
+                    <p className="text-xs text-white/70">{localMediaError}</p>
+                  </div>
+                ) : (
+                  <video
+                    ref={localVideoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    className={`max-h-[65dvh] w-full max-w-2xl rounded-2xl border border-white/10 bg-[#0d1411] object-cover ${
+                      hostCamOn ? '' : 'opacity-20'
+                    }`}
+                  />
+                )
+              ) : (
+                <div className="max-w-sm space-y-3 text-center">
+                  <div className="mx-auto flex justify-center">
+                    <SpaceAvatar space={activeCommunity} size="xl" />
+                  </div>
+                  <p className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/20 px-3 py-1 text-xs font-semibold text-rose-300">
+                    <Radio className="h-3.5 w-3.5 animate-pulse" />
+                    Live session in progress
+                  </p>
+                  <p className="text-xs text-white/70">
+                    Live video broadcast is local to the host device on this build. Join the live chat on the side to interact in real time.
+                  </p>
+                </div>
+              )}
+
+              {isLiveHost && !localMediaError && (
+                <div className="absolute bottom-5 left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-white/15 bg-black/75 px-4 py-2 backdrop-blur-md">
+                  <button
+                    type="button"
+                    onClick={toggleHostMic}
+                    aria-label={hostMicOn ? 'Mute microphone' : 'Unmute microphone'}
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl transition ${
+                      hostMicOn ? 'bg-white/15 text-white' : 'bg-rose-500 text-white'
+                    }`}
+                  >
+                    {hostMicOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleHostCam}
+                    aria-label={hostCamOn ? 'Turn camera off' : 'Turn camera on'}
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl transition ${
+                      hostCamOn ? 'bg-white/15 text-white' : 'bg-rose-500 text-white'
+                    }`}
+                  >
+                    {hostCamOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Synced Live Chat Panel */}
+            <aside className="flex h-72 w-full flex-col border-t border-white/10 bg-[#0d1411] md:h-auto md:w-80 md:border-l md:border-t-0">
+              <div className="border-b border-white/10 px-4 py-2.5 text-xs font-semibold text-white/80">
+                Live Chat · #{activeChannel?.name || 'chat'}
+              </div>
+              <div className="flex-1 space-y-2 overflow-y-auto p-3 text-xs">
+                {channelMessages.slice(-40).map((m) => (
+                  <div key={`live_${m.messageId}`} className="rounded-lg bg-white/5 px-2.5 py-1.5">
+                    <span className="font-semibold text-[#39E879]">{m.senderUid === uid ? 'You' : m.senderDisplayName}: </span>
+                    <span className="text-white/90">{m.text}</span>
+                  </div>
+                ))}
+                {channelMessages.length === 0 && (
+                  <p className="py-6 text-center text-white/45">Say hello in the live chat…</p>
+                )}
+              </div>
+              <form onSubmit={handleSendChannelMessage} className="flex items-center gap-2 border-t border-white/10 p-2.5 pb-safe">
+                <input
+                  type="text"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  disabled={!canPostHere}
+                  placeholder={canPostHere ? 'Write a live message…' : 'Admins only chat'}
+                  className="min-h-[38px] min-w-0 flex-1 rounded-xl border border-white/15 bg-black/50 px-3 text-xs text-white placeholder:text-white/40 disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={!canPostHere || !draft.trim() || sendingMsg}
+                  aria-label="Send live message"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#39E879] text-[#080D0B] disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              </form>
+            </aside>
+          </div>
         </div>
       )}
 

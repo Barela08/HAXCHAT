@@ -78,6 +78,8 @@ export function LinkDeviceWebPage() {
     };
   }, []);
 
+  const [sessionMode, setSessionMode] = useState<'firestore' | 'api'>('firestore');
+
   const createSession = useCallback(async (isRetry = false) => {
     if (inFlightRef.current && !isRetry) return;
     inFlightRef.current = true;
@@ -92,8 +94,11 @@ export function LinkDeviceWebPage() {
 
       let codeStr = '';
       let pairIdStr = '';
+      let mode: 'firestore' | 'api' = 'firestore';
+      let expiresAtMs = Date.now() + PAIR_TTL_MS;
       let lastErr: unknown = null;
 
+      // Primary: Firestore pairing session (works on static hosts & custom domains once rules are published)
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const candidateCode = generatePairingCode();
         const candidateToken = generatePairToken();
@@ -109,9 +114,48 @@ export function LinkDeviceWebPage() {
           });
           codeStr = candidateCode;
           pairIdStr = candidateToken;
+          mode = 'firestore';
           break;
         } catch (writeErr) {
           lastErr = writeErr;
+          const errCode =
+            typeof writeErr === 'object' && writeErr !== null && 'code' in writeErr
+              ? String((writeErr as { code?: unknown }).code)
+              : '';
+          // No point retrying random codes on permission-denied — try backend API fallback immediately
+          if (errCode === 'permission-denied') break;
+        }
+      }
+
+      // Fallback: Built-in backend pairing API (works when hosted on Node/Express server)
+      if (!codeStr || !pairIdStr) {
+        try {
+          const res = await fetch('/api/devices/pair/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userAgent: navigator.userAgent,
+              deviceName: safeDeviceName,
+            }),
+          });
+          const contentType = res.headers.get('content-type') || '';
+          if (res.ok && contentType.includes('application/json')) {
+            const data = (await res.json()) as {
+              pairId?: string;
+              pairingCode?: string;
+              expiresAt?: number;
+            };
+            if (data.pairId && data.pairingCode) {
+              pairIdStr = data.pairId;
+              codeStr = data.pairingCode;
+              mode = 'api';
+              if (typeof data.expiresAt === 'number' && Number.isFinite(data.expiresAt)) {
+                expiresAtMs = data.expiresAt;
+              }
+            }
+          }
+        } catch {
+          // Keep original error handling below
         }
       }
 
@@ -125,17 +169,17 @@ export function LinkDeviceWebPage() {
       const qrUrl = await generateQrImageUrl(payload);
 
       if (!mountedRef.current) return;
-      const expiresAt = Date.now() + PAIR_TTL_MS;
+      setSessionMode(mode);
       setSession({
         pairId: pairIdStr,
         pairingCode: codeStr,
         qrPayload: payload,
         deviceName: safeDeviceName,
-        expiresAt,
+        expiresAt: expiresAtMs,
         status: 'pending',
       });
       setQrDataUrl(qrUrl);
-      setSecondsLeft(Math.max(0, Math.round((expiresAt - Date.now()) / 1000)));
+      setSecondsLeft(Math.max(0, Math.round((expiresAtMs - Date.now()) / 1000)));
     } catch (err) {
       if (!mountedRef.current) return;
       const code =
@@ -143,7 +187,7 @@ export function LinkDeviceWebPage() {
           ? String((err as { code: unknown }).code)
           : '';
       if (code === 'permission-denied') {
-        setError('Device pairing requires the latest Firestore rules to be published in Firebase Console. Once published, tap Retry.');
+        setError('QR pairing needs the latest database security rules published to go live. You can sign in directly right now.');
       } else if (code === 'unavailable') {
         setError('Unable to reach the pairing service. Check your internet connection and tap Retry.');
       } else {
@@ -161,7 +205,7 @@ export function LinkDeviceWebPage() {
     void createSession();
   }, [createSession]);
 
-  // Countdown + real-time Firestore listener (works on static hosting & live servers)
+  // Countdown + real-time listener (Firestore primary, backend API polling fallback)
   useEffect(() => {
     if (!session || session.status !== 'pending') return;
 
@@ -172,6 +216,50 @@ export function LinkDeviceWebPage() {
         setSession((cur) => (cur && cur.pairingCode === session.pairingCode ? { ...cur, status: 'expired' } : cur));
       }
     }, 1000);
+
+    const markApproved = (approvedDeviceId?: string | null) => {
+      try {
+        localStorage.setItem('haxchat_web_linked', '1');
+        if (approvedDeviceId) {
+          localStorage.setItem('haxchat_linked_device_id', String(approvedDeviceId));
+        }
+      } catch {
+        // ignore storage errors
+      }
+      setSession((cur) =>
+        cur && cur.pairingCode === session.pairingCode
+          ? {
+              ...cur,
+              status: 'approved',
+              approvedDeviceId: approvedDeviceId ?? null,
+            }
+          : cur,
+      );
+    };
+
+    if (sessionMode === 'api') {
+      const poll = window.setInterval(() => {
+        void fetch(`/api/devices/pair/status/${encodeURIComponent(session.pairId)}`)
+          .then(async (res) => {
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              status?: string;
+              approvedDeviceId?: string | null;
+            };
+            if (data.status === 'approved') {
+              markApproved(data.approvedDeviceId);
+            } else if (data.status === 'expired') {
+              setSession((cur) => (cur && cur.pairingCode === session.pairingCode ? { ...cur, status: 'expired' } : cur));
+            }
+          })
+          .catch(() => {});
+      }, 2000);
+
+      return () => {
+        window.clearInterval(timer);
+        window.clearInterval(poll);
+      };
+    }
 
     const unsub = onSnapshot(
       doc(db, 'devicePairingSessions', session.pairingCode),
@@ -186,23 +274,7 @@ export function LinkDeviceWebPage() {
         if (data.pairToken && data.pairToken !== session.pairId) return;
 
         if (data.status === 'approved') {
-          try {
-            localStorage.setItem('haxchat_web_linked', '1');
-            if (data.approvedDeviceId) {
-              localStorage.setItem('haxchat_linked_device_id', String(data.approvedDeviceId));
-            }
-          } catch {
-            // ignore storage errors
-          }
-          setSession((cur) =>
-            cur && cur.pairingCode === session.pairingCode
-              ? {
-                  ...cur,
-                  status: 'approved',
-                  approvedDeviceId: data.approvedDeviceId ?? null,
-                }
-              : cur,
-          );
+          markApproved(data.approvedDeviceId);
         }
       },
       () => {
@@ -214,7 +286,7 @@ export function LinkDeviceWebPage() {
       window.clearInterval(timer);
       unsub();
     };
-  }, [session?.pairingCode, session?.pairId, session?.expiresAt, session?.status]);
+  }, [session?.pairingCode, session?.pairId, session?.expiresAt, session?.status, sessionMode]);
 
   const handleCopyCode = async () => {
     if (!session?.pairingCode) return;

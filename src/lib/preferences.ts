@@ -584,14 +584,20 @@ export async function showSystemNotification(options: {
 
   try {
     if ('serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
+      let reg = await navigator.serviceWorker.getRegistration();
+      if (!reg || !reg.active) {
+        reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 1500)),
+        ]);
+      }
       if (reg && typeof reg.showNotification === 'function') {
         await reg.showNotification(options.title, notifOptions);
         return;
       }
     }
   } catch {
-    // Fallback to Notification constructor below
+    // Fallback to Notification constructor below (desktop browsers)
   }
 
   try {
@@ -607,7 +613,7 @@ export async function showSystemNotification(options: {
       n.close();
     };
   } catch {
-    // Ignore blocked constructor
+    // Mobile browsers disallow direct `new Notification()` without a Service Worker
   }
 }
 

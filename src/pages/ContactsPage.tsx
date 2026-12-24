@@ -3,6 +3,7 @@ import {
   Ban,
   BookUser,
   Copy,
+  Edit3,
   MessageSquare,
   Phone,
   Search,
@@ -11,12 +12,13 @@ import {
   User,
   UserPlus,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { recordConsentEvent } from '../lib/consentService';
+import { useContactAliases } from '../lib/contactAliases';
 import { db } from '../lib/firebase';
 import { getBrowserPermissionRecoveryGuide } from '../lib/permissions';
 import {
@@ -54,8 +56,11 @@ export function ContactsPage() {
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [matches, setMatches] = useState<MatchedContact[]>([]);
+  const [renaming, setRenaming] = useState<UserChatMeta | null>(null);
+  const [aliasDraft, setAliasDraft] = useState('');
 
   const uid = user?.uid || '';
+  const { aliases, resolveName, saveAlias, clearAlias } = useContactAliases(uid);
   const apiSupported = supportsContactPickerApi();
 
   useEffect(() => {
@@ -325,46 +330,125 @@ export function ContactsPage() {
             </div>
           ) : (
             <ul className="mt-3 divide-y divide-[var(--border-subtle)]">
-              {recentChats.map((c) => (
-                <li key={c.conversationId} className="flex items-center justify-between gap-3 py-3">
-                  <Link to={`/app/profile/${c.peerUsername}`} className="flex min-w-0 flex-1 items-center gap-3">
-                    <Avatar name={c.peerDisplayName} photoURL={c.peerPhotoURL} size="sm" />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold">{c.peerDisplayName}</p>
-                      <p className="truncate text-xs text-[var(--text-muted)]">@{c.peerUsername}</p>
-                    </div>
-                  </Link>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/app/chats/${c.conversationId}`)}
-                      aria-label={`Message ${c.peerDisplayName}`}
-                      className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:border-[var(--accent)]"
-                    >
-                      <MessageSquare className="h-4 w-4 text-[var(--accent)]" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/app/calls?target=${encodeURIComponent(c.peerUsername)}&type=voice`)}
-                      aria-label={`Call ${c.peerDisplayName}`}
-                      className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:border-[var(--accent)]"
-                    >
-                      <Phone className="h-4 w-4" />
-                    </button>
-                    <Link
-                      to={`/app/profile/${c.peerUsername}`}
-                      aria-label={`View ${c.peerDisplayName} profile`}
-                      className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:border-[var(--accent)]"
-                    >
-                      <User className="h-4 w-4" />
+              {recentChats.map((c) => {
+                const shownName = resolveName(c.peerUid, c.peerDisplayName);
+                const isRenamed = Boolean(aliases[c.peerUid] && aliases[c.peerUid] !== c.peerDisplayName);
+                return (
+                  <li key={c.conversationId} className="flex items-center justify-between gap-3 py-3">
+                    <Link to={`/app/profile/${c.peerUsername}`} className="flex min-w-0 flex-1 items-center gap-3">
+                      <Avatar name={shownName} photoURL={c.peerPhotoURL} size="sm" />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold">{shownName}</p>
+                        <p className="truncate text-xs text-[var(--text-muted)]">
+                          @{c.peerUsername}{isRenamed ? ` · ${c.peerDisplayName}` : ''}
+                        </p>
+                      </div>
                     </Link>
-                  </div>
-                </li>
-              ))}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenaming(c);
+                          setAliasDraft(aliases[c.peerUid] || c.peerDisplayName);
+                        }}
+                        aria-label={`Rename ${shownName}`}
+                        title="Rename contact locally"
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/app/chats/${c.conversationId}`)}
+                        aria-label={`Message ${shownName}`}
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:border-[var(--accent)]"
+                      >
+                        <MessageSquare className="h-4 w-4 text-[var(--accent)]" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/app/calls?target=${encodeURIComponent(c.peerUsername)}&type=voice`)}
+                        aria-label={`Call ${shownName}`}
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:border-[var(--accent)]"
+                      >
+                        <Phone className="h-4 w-4" />
+                      </button>
+                      <Link
+                        to={`/app/profile/${c.peerUsername}`}
+                        aria-label={`View ${shownName} profile`}
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:border-[var(--accent)]"
+                      >
+                        <User className="h-4 w-4" />
+                      </Link>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
       </div>
+
+      {/* Rename Contact Modal (local alias) */}
+      {renaming && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              saveAlias(renaming.peerUid, aliasDraft);
+              showToast(`Saved custom name for @${renaming.peerUsername}.`, 'success');
+              setRenaming(null);
+            }}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6"
+          >
+            <div>
+              <h2 className="font-display text-lg font-bold">Rename Contact</h2>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                Changes the name only on your side. Account name: {renaming.peerDisplayName} (@{renaming.peerUsername})
+              </p>
+            </div>
+            <input
+              type="text"
+              autoFocus
+              maxLength={60}
+              value={aliasDraft}
+              onChange={(e) => setAliasDraft(e.target.value)}
+              placeholder="Enter custom name…"
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+            />
+            <div className="flex flex-wrap justify-end gap-2">
+              {aliases[renaming.peerUid] && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearAlias(renaming.peerUid);
+                    showToast('Reset to original account name.', 'info');
+                    setRenaming(null);
+                  }}
+                  className="mr-auto min-h-[38px] rounded-xl border border-[var(--border)] px-3 text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)]"
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setRenaming(null)}
+                className="min-h-[38px] rounded-xl border border-[var(--border)] px-4 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[38px] rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
+              >
+                Save Name
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

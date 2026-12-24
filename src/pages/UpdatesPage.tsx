@@ -19,16 +19,12 @@ import {
   Eye,
   Image as ImageIcon,
   Music,
-  Palette,
   Pause,
   Play,
   Plus,
   Send,
-  Smile,
-  Square,
   Trash2,
   Type,
-  Upload,
   Video,
   Volume2,
   VolumeX,
@@ -41,7 +37,6 @@ import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import { compressImageToDataUrl } from '../lib/media';
 import {
-  formatDurationSeconds,
   sanitizeFileName,
   validateAttachmentFile,
   verifyFileMagicBytes,
@@ -53,28 +48,15 @@ import {
   getStoryFilterCss,
   getStoryFontClass,
   isPresetAudioUrl,
-  normalizeStoryAudioMime,
   startPresetTrack,
   STORY_BACKGROUNDS,
-  STORY_FILTERS,
-  STORY_FONTS,
-  STORY_MUSIC_TRACKS,
   STORY_QUICK_REACTIONS,
-  STORY_STICKERS,
   type PresetAudioHandle,
-  type StoryBackgroundId,
-  type StoryFilterId,
-  type StoryFontId,
-  type StoryTextPosition,
 } from '../lib/storyStudio';
 import type { Story, StoryReply, StoryView } from '../lib/types';
 import { formatRelativeTime, generateSafeId, STORY_TEXT_MAX } from '../lib/validation';
 
-const MAX_INLINE_AUDIO_BYTES = 320 * 1024;
-const MAX_INLINE_VIDEO_WITH_AUDIO_BYTES = 360 * 1024;
-
 type FeedFilter = 'all' | 'image' | 'video' | 'music' | 'text';
-type StudioTool = 'style' | 'music' | 'stickers';
 
 function normalizeStoryVideoMime(file: File): 'video/mp4' | 'video/webm' | 'video/quicktime' {
   const mime = (file.type || '').toLowerCase().split(';')[0].trim();
@@ -98,10 +80,6 @@ function readBlobAsDataUrl(file: Blob, mimeType: string): Promise<string> {
   });
 }
 
-function cleanFileTitle(name: string): string {
-  return name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 60) || 'Custom Track';
-}
-
 export function UpdatesPage() {
   const { user, profile } = useAuth();
   const location = useLocation();
@@ -110,42 +88,23 @@ export function UpdatesPage() {
   const [loading, setLoading] = useState(true);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('all');
   const [showCreate, setShowCreate] = useState(location.pathname.endsWith('/create'));
+  const [createStep, setCreateStep] = useState<'choose' | 'compose'>('choose');
 
   useEffect(() => {
     if (location.pathname.endsWith('/create')) {
+      setCreateStep('choose');
       setShowCreate(true);
     }
   }, [location.pathname]);
 
-  // Create Studio state
+  // Create state (minimal: Photo/Video or Text only)
   const [storyType, setStoryType] = useState<'text' | 'image' | 'video'>('text');
-  const [studioTool, setStudioTool] = useState<StudioTool>('style');
   const [text, setText] = useState('');
-  const [gradientId, setGradientId] = useState<StoryBackgroundId>('emerald');
-  const [fontStyle, setFontStyle] = useState<StoryFontId>('display');
-  const [mediaFilter, setMediaFilter] = useState<StoryFilterId>('none');
-  const [textPosition, setTextPosition] = useState<StoryTextPosition>('center');
-  const [sticker, setSticker] = useState<string>('');
-  const [durationSec, setDurationSec] = useState<number>(7);
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
-  const [videoDuration, setVideoDuration] = useState<number>(0);
-
-  // Music / Song state
-  const [selectedPresetMusic, setSelectedPresetMusic] = useState<string>('');
-  const [audioFile, setAudioFile] = useState<File | null>(null);
-  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
-  const [audioTitle, setAudioTitle] = useState<string>('');
-  const [audioArtist, setAudioArtist] = useState<string>('');
-  const [audioStartSec, setAudioStartSec] = useState<number>(0);
-  const [audioDuration, setAudioDuration] = useState<number>(0);
-  const [previewingTrackId, setPreviewingTrackId] = useState<string | null>(null);
-  const previewPresetRef = useRef<PresetAudioHandle | null>(null);
-  const previewAudioElRef = useRef<HTMLAudioElement | null>(null);
 
   const [uploadPct, setUploadPct] = useState<number>(0);
-  const [audience, setAudience] = useState<'everyone' | 'private'>('everyone');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -160,28 +119,13 @@ export function UpdatesPage() {
   const [reactionToast, setReactionToast] = useState<string | null>(null);
   const [showAuthorDrawer, setShowAuthorDrawer] = useState(false);
 
-  const fileRef = useRef<HTMLInputElement>(null);
-  const videoInputRef = useRef<HTMLInputElement>(null);
-  const audioInputRef = useRef<HTMLInputElement>(null);
+  const mediaInputRef = useRef<HTMLInputElement>(null);
   const viewerVideoRef = useRef<HTMLVideoElement | null>(null);
   const viewerAudioRef = useRef<HTMLAudioElement | null>(null);
   const viewerPresetRef = useRef<PresetAudioHandle | null>(null);
   const elapsedMsRef = useRef<number>(0);
 
   const uid = user?.uid || '';
-
-  const stopComposerMusicPreview = useCallback(() => {
-    if (previewPresetRef.current) {
-      previewPresetRef.current.stop();
-      previewPresetRef.current = null;
-    }
-    if (previewAudioElRef.current) {
-      previewAudioElRef.current.pause();
-      previewAudioElRef.current.currentTime = 0;
-      previewAudioElRef.current = null;
-    }
-    setPreviewingTrackId(null);
-  }, []);
 
   const stopViewerMusic = useCallback(() => {
     if (viewerPresetRef.current) {
@@ -195,12 +139,10 @@ export function UpdatesPage() {
 
   useEffect(() => {
     return () => {
-      stopComposerMusicPreview();
       stopViewerMusic();
       if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
-      if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
     };
-  }, [stopComposerMusicPreview, stopViewerMusic, videoPreviewUrl, audioPreviewUrl]);
+  }, [stopViewerMusic, videoPreviewUrl]);
 
   // Subscribe to visible stories (public everyone + user's own private stories)
   useEffect(() => {
@@ -397,39 +339,23 @@ export function UpdatesPage() {
     if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
     setVideoFile(null);
     setVideoPreviewUrl(null);
-    setVideoDuration(0);
-    if (videoInputRef.current) videoInputRef.current.value = '';
-  };
-
-  const clearAudioSelection = () => {
-    stopComposerMusicPreview();
-    if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
-    setAudioFile(null);
-    setAudioPreviewUrl(null);
-    setSelectedPresetMusic('');
-    setAudioTitle('');
-    setAudioArtist('');
-    setAudioStartSec(0);
-    setAudioDuration(0);
-    if (audioInputRef.current) audioInputRef.current.value = '';
   };
 
   const resetCreateForm = () => {
-    stopComposerMusicPreview();
+    setCreateStep('choose');
     setStoryType('text');
-    setStudioTool('style');
     setText('');
-    setGradientId('emerald');
-    setFontStyle('display');
-    setMediaFilter('none');
-    setTextPosition('center');
-    setSticker('');
-    setDurationSec(7);
     setImageDataUrl(null);
     clearVideoSelection();
-    clearAudioSelection();
     setUploadPct(0);
     setCreateError(null);
+    if (mediaInputRef.current) mediaInputRef.current.value = '';
+  };
+
+  const openCreateChooser = () => {
+    resetCreateForm();
+    setCreateStep('choose');
+    setShowCreate(true);
   };
 
   const handleImagePick = async (file: File | undefined) => {
@@ -437,10 +363,15 @@ export function UpdatesPage() {
     setCreateError(null);
     try {
       const dataUrl = await compressImageToDataUrl(file, 960, 0.72, 340000);
+      clearVideoSelection();
+      setStoryType('image');
       setImageDataUrl(dataUrl);
-      setTextPosition('bottom');
+      setCreateStep('compose');
+      setShowCreate(true);
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : 'Unable to process photo.');
+      setCreateStep('compose');
+      setShowCreate(true);
     }
   };
 
@@ -450,72 +381,46 @@ export function UpdatesPage() {
     const check = validateAttachmentFile(file, 'video');
     if (!check.valid) {
       setCreateError(check.error || 'Unsupported video file.');
+      setCreateStep('compose');
+      setShowCreate(true);
       return;
     }
     const magic = await verifyFileMagicBytes(file, 'video');
     if (!magic.valid) {
       setCreateError(magic.error || 'Video failed security check.');
+      setCreateStep('compose');
+      setShowCreate(true);
       return;
     }
     if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+    setImageDataUrl(null);
+    setStoryType('video');
     setVideoFile(file);
     setVideoPreviewUrl(URL.createObjectURL(file));
-    setVideoDuration(0);
-    setTextPosition('bottom');
+    setCreateStep('compose');
+    setShowCreate(true);
   };
 
-  const handleAudioPick = async (file: File | undefined) => {
+  const handleUnifiedMediaPick = async (file: File | undefined) => {
     if (!file) return;
-    setCreateError(null);
-    const check = validateAttachmentFile(file, 'audio');
-    if (!check.valid) {
-      setCreateError(check.error || 'Unsupported song file. Use MP3, WAV, M4A, OGG, or WebM.');
-      return;
+    const lowerMime = (file.type || '').toLowerCase();
+    const isVideo =
+      lowerMime.startsWith('video/') || /\.(mp4|webm|mov|m4v|3gp)$/i.test(file.name);
+    if (isVideo) {
+      await handleVideoPick(file);
+    } else {
+      await handleImagePick(file);
     }
-    if (file.size > 15 * 1024 * 1024) {
-      setCreateError('Song file must be 15 MB or smaller.');
-      return;
-    }
-    stopComposerMusicPreview();
-    if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
-    const url = URL.createObjectURL(file);
-    setSelectedPresetMusic('');
-    setAudioFile(file);
-    setAudioPreviewUrl(url);
-    setAudioTitle(cleanFileTitle(file.name));
-    setAudioArtist('Uploaded Song');
-    setAudioStartSec(0);
-    setAudioDuration(0);
-    if (storyType !== 'video') setDurationSec(15);
-  };
-
-  const togglePresetPreview = (trackId: string) => {
-    if (previewingTrackId === trackId) {
-      stopComposerMusicPreview();
-      return;
-    }
-    stopComposerMusicPreview();
-    if (isPresetAudioUrl(trackId)) {
-      previewPresetRef.current = startPresetTrack(trackId, false);
-      setPreviewingTrackId(trackId);
-    } else if (audioPreviewUrl && trackId === 'custom_upload') {
-      const el = new Audio(audioPreviewUrl);
-      el.currentTime = Math.max(0, audioStartSec);
-      el.onended = () => setPreviewingTrackId(null);
-      previewAudioElRef.current = el;
-      void el.play().catch(() => {});
-      setPreviewingTrackId('custom_upload');
-    }
+    if (mediaInputRef.current) mediaInputRef.current.value = '';
   };
 
   const uploadMediaToStorage = (
     storyId: string,
     file: File,
     contentType: string,
-    prefix: 'video' | 'audio',
   ): Promise<{ downloadUrl: string; storagePath: string }> => {
     const safeName = sanitizeFileName(file.name);
-    const storagePath = `users/${uid}/stories/${storyId}_${prefix}_${safeName}`;
+    const storagePath = `users/${uid}/stories/${storyId}_video_${safeName}`;
     const storageRef = ref(storage, storagePath);
     const task = uploadBytesResumable(storageRef, file, { contentType });
 
@@ -539,9 +444,7 @@ export function UpdatesPage() {
           ) {
             reject(
               new Error(
-                prefix === 'audio'
-                  ? 'Large songs need cloud storage rules enabled. Pick a built-in song or an audio clip under 320 KB.'
-                  : 'Large videos need cloud storage rules enabled. Select a short clip under 620 KB to publish immediately.',
+                'Large videos need cloud storage rules enabled. Select a short clip under 620 KB to publish immediately.',
               ),
             );
             return;
@@ -564,13 +467,12 @@ export function UpdatesPage() {
     e.preventDefault();
     if (!uid || !profile) return;
     setCreateError(null);
-    stopComposerMusicPreview();
     const rl = checkClientRateLimit('story_create', uid);
     if (!rl.allowed) {
       return setCreateError(rl.message || 'Too many updates posted recently. Please wait.');
     }
-    if (storyType === 'text' && !text.trim() && !sticker) {
-      return setCreateError('Enter text or add a sticker for your update.');
+    if (storyType === 'text' && !text.trim()) {
+      return setCreateError('Enter text for your update.');
     }
     if (storyType === 'image' && !imageDataUrl) {
       return setCreateError('Select a photo to upload.');
@@ -583,7 +485,7 @@ export function UpdatesPage() {
     setUploadPct(0);
     const storyId = generateSafeId('sty');
     const expiresAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
-    const bgPreset = STORY_BACKGROUNDS.find((b) => b.id === gradientId) || STORY_BACKGROUNDS[0];
+    const bgPreset = STORY_BACKGROUNDS[0];
 
     try {
       const payload: Record<string, unknown> = {
@@ -595,61 +497,29 @@ export function UpdatesPage() {
         storyType,
         text: text.trim().slice(0, STORY_TEXT_MAX),
         backgroundColor: bgPreset.solidColor,
-        gradient: gradientId,
-        fontStyle,
-        mediaFilter,
-        textPosition,
-        durationSec: Math.max(3, Math.min(120, Math.round(durationSec))),
-        audience,
+        gradient: bgPreset.id,
+        fontStyle: 'display',
+        mediaFilter: 'none',
+        textPosition: storyType === 'text' ? 'center' : 'bottom',
+        durationSec: 7,
+        audience: 'everyone',
         expiresAt,
         createdAt: serverTimestamp(),
       };
-
-      if (sticker) {
-        payload.sticker = sticker.slice(0, 16);
-      }
 
       if (storyType === 'image' && imageDataUrl) {
         payload.imageDataUrl = imageDataUrl;
       }
 
-      const willInlineAudio = Boolean(audioFile && audioFile.size <= MAX_INLINE_AUDIO_BYTES);
-
-      // Handle Music / Song attachment
-      if (selectedPresetMusic) {
-        const track = STORY_MUSIC_TRACKS.find((t) => t.id === selectedPresetMusic);
-        if (track) {
-          payload.audioUrl = track.id;
-          payload.audioTitle = track.title;
-          payload.audioArtist = track.artist;
-          payload.audioStartSec = 0;
-        }
-      } else if (audioFile) {
-        const aMime = normalizeStoryAudioMime(audioFile);
-        payload.audioTitle = (audioTitle.trim() || cleanFileTitle(audioFile.name)).slice(0, 80);
-        payload.audioArtist = (audioArtist.trim() || 'Uploaded Song').slice(0, 60);
-        payload.audioStartSec = Math.max(0, Math.min(3600, Math.floor(audioStartSec)));
-        if (willInlineAudio) {
-          setUploadPct(35);
-          payload.audioUrl = await readBlobAsDataUrl(audioFile, aMime);
-        } else {
-          const uploadedAudio = await uploadMediaToStorage(storyId, audioFile, aMime, 'audio');
-          payload.audioUrl = uploadedAudio.downloadUrl;
-          payload.audioStoragePath = uploadedAudio.storagePath;
-        }
-      }
-
-      // Handle Video upload (aware of combined document size budget when inline song is attached)
       if (storyType === 'video' && videoFile) {
         const vMime = normalizeStoryVideoMime(videoFile);
         payload.mediaMimeType = vMime;
-        const inlineLimit = willInlineAudio ? MAX_INLINE_VIDEO_WITH_AUDIO_BYTES : MAX_INLINE_FILE_BYTES;
-        if (videoFile.size <= inlineLimit) {
+        if (videoFile.size <= MAX_INLINE_FILE_BYTES) {
           setUploadPct(70);
           payload.videoUrl = await readBlobAsDataUrl(videoFile, vMime);
           setUploadPct(100);
         } else {
-          const uploadedVideo = await uploadMediaToStorage(storyId, videoFile, vMime, 'video');
+          const uploadedVideo = await uploadMediaToStorage(storyId, videoFile, vMime);
           payload.videoUrl = uploadedVideo.downloadUrl;
           payload.storagePath = uploadedVideo.storagePath;
         }
@@ -665,7 +535,7 @@ export function UpdatesPage() {
           : '';
       if (code === 'permission-denied') {
         setCreateError(
-          'Publishing rich updates (video, songs, filters & stickers) requires the latest Firestore rules to be published in Firebase Console.',
+          'Publishing video updates requires the latest database rules to be published in Firebase Console.',
         );
       } else {
         setCreateError(err instanceof Error ? err.message : 'Unable to publish update.');
@@ -718,26 +588,6 @@ export function UpdatesPage() {
 
   const myStories = activeStoryList.filter((s) => s.authorUid === uid);
   const otherStories = activeStoryList.filter((s) => s.authorUid !== uid);
-
-  const selectedTrackMeta = selectedPresetMusic
-    ? STORY_MUSIC_TRACKS.find((t) => t.id === selectedPresetMusic) || null
-    : audioFile
-      ? {
-          id: 'custom_upload',
-          title: audioTitle || cleanFileTitle(audioFile.name),
-          artist: audioArtist || 'Uploaded Song',
-          genre: 'Custom',
-          bpm: 0,
-          accentColor: '#39E879',
-        }
-      : null;
-
-  const composerTextAlignClass =
-    textPosition === 'top'
-      ? 'justify-start pt-10'
-      : textPosition === 'bottom'
-        ? 'justify-end pb-14'
-        : 'justify-center';
 
   const viewerTextAlignClass =
     activeStory?.textPosition === 'top'
@@ -837,15 +687,12 @@ export function UpdatesPage() {
         <div>
           <h1 className="font-display text-xl font-bold tracking-tight">Updates</h1>
           <p className="text-xs text-[var(--text-muted)]">
-            24-hour photos, videos, songs, filters &amp; stickers
+            Share 24-hour photos, videos, or text
           </p>
         </div>
         <button
           type="button"
-          onClick={() => {
-            resetCreateForm();
-            setShowCreate(true);
-          }}
+          onClick={openCreateChooser}
           className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
@@ -853,15 +700,20 @@ export function UpdatesPage() {
         </button>
       </header>
 
+      <input
+        ref={mediaInputRef}
+        type="file"
+        accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+        className="hidden"
+        onChange={(e) => void handleUnifiedMediaPick(e.target.files?.[0])}
+      />
+
       <div className="mx-auto w-full max-w-5xl flex-1 space-y-6 p-4 sm:p-6">
         {/* Horizontal Story Rings Carousel */}
         <section aria-label="Story rings" className="flex items-start gap-4 overflow-x-auto pb-1">
           <button
             type="button"
-            onClick={() => {
-              resetCreateForm();
-              setShowCreate(true);
-            }}
+            onClick={openCreateChooser}
             className="flex shrink-0 flex-col items-center gap-1.5 text-center"
           >
             <div className="relative flex h-16 w-16 items-center justify-center rounded-full border-2 border-dashed border-[var(--accent)]/60 bg-[var(--surface)] p-0.5 transition hover:scale-105">
@@ -884,12 +736,7 @@ export function UpdatesPage() {
                 <div className="rounded-full bg-[var(--bg)] p-[2px]">
                   <Avatar name={s.authorDisplayName} photoURL={s.authorPhotoURL} size="md" />
                 </div>
-                {s.audioUrl && (
-                  <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--bg)] bg-[#00C8D7] text-[#080D0B]">
-                    <Music className="h-2.5 w-2.5" />
-                  </span>
-                )}
-                {!s.audioUrl && s.storyType === 'video' && (
+                {s.storyType === 'video' && (
                   <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--bg)] bg-[#39E879] text-[#080D0B]">
                     <Play className="h-2.5 w-2.5 fill-current" />
                   </span>
@@ -906,10 +753,9 @@ export function UpdatesPage() {
         <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] pb-3">
           {(
             [
-              { id: 'all', label: 'All Updates' },
+              { id: 'all', label: 'All' },
               { id: 'image', label: 'Photos' },
               { id: 'video', label: 'Videos' },
-              { id: 'music', label: 'With Music' },
               { id: 'text', label: 'Text' },
             ] as const
           ).map((tab) => (
@@ -934,17 +780,14 @@ export function UpdatesPage() {
           {myStories.length === 0 ? (
             <button
               type="button"
-              onClick={() => {
-                resetCreateForm();
-                setShowCreate(true);
-              }}
+              onClick={openCreateChooser}
               className="flex w-full items-center gap-4 rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-4 text-left transition hover:border-[var(--accent)]"
             >
               <Avatar name={profile?.displayName || 'You'} photoURL={profile?.photoURL} size="md" />
               <div>
-                <p className="text-sm font-semibold">Create a 24-hour update</p>
+                <p className="text-sm font-semibold">Add a 24-hour update</p>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Add photos, videos, background songs, filters, fonts &amp; emoji stickers.
+                  Tap to choose a photo, video, or write a text update.
                 </p>
               </div>
             </button>
@@ -979,22 +822,100 @@ export function UpdatesPage() {
         </section>
       </div>
 
-      {/* Create Story Studio Modal */}
-      {showCreate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4">
+      {/* Clean Minimal Create Modal: Choose Photo/Video OR Text (nothing extra) */}
+      {showCreate && createStep === 'choose' && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => {
+            setShowCreate(false);
+            resetCreateForm();
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add update"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl"
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold">Add Update</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreate(false);
+                  resetCreateForm();
+                }}
+                aria-label="Close"
+                className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => mediaInputRef.current?.click()}
+                className="flex min-h-[60px] w-full items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-left transition hover:border-[var(--accent)]"
+              >
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)]/15 text-[var(--accent)]">
+                  <ImageIcon className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold text-[var(--text)]">Photo or Video</p>
+                  <p className="text-xs text-[var(--text-muted)]">Select from your phone or computer</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  clearVideoSelection();
+                  setImageDataUrl(null);
+                  setCreateError(null);
+                  setStoryType('text');
+                  setCreateStep('compose');
+                }}
+                className="flex min-h-[60px] w-full items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-left transition hover:border-[var(--accent)]"
+              >
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#00C8D7]/15 text-[#00C8D7]">
+                  <Type className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold text-[var(--text)]">Text</p>
+                  <p className="text-xs text-[var(--text-muted)]">Write a simple text update</p>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCreate && createStep === 'compose' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <form
             onSubmit={handleCreateStory}
             role="dialog"
             aria-modal="true"
-            className="flex max-h-[94dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]"
+            className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl"
           >
-            {/* Modal Header */}
-            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
-              <div>
-                <h2 className="font-display text-lg font-bold">Update Studio</h2>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Photos, videos, songs, filters, fonts &amp; stickers
-                </p>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateError(null);
+                    setCreateStep('choose');
+                  }}
+                  aria-label="Back"
+                  className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <h2 className="font-display text-lg font-bold">
+                  {storyType === 'image' ? 'Photo Update' : storyType === 'video' ? 'Video Update' : 'Text Update'}
+                </h2>
               </div>
               <button
                 type="button"
@@ -1003,573 +924,96 @@ export function UpdatesPage() {
                   resetCreateForm();
                 }}
                 aria-label="Close"
-                className="rounded-lg p-2 hover:bg-[var(--surface-2)]"
+                className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-4 sm:grid-cols-12 sm:p-5">
-              {/* Left Live Story Preview */}
-              <div className="flex flex-col items-center gap-3 sm:col-span-5">
-                <div
-                  style={{
-                    background:
-                      storyType === 'text' ? getStoryBackgroundStyle(gradientId) : '#080D0B',
-                  }}
-                  className="relative flex aspect-[9/15] w-full max-w-[240px] flex-col overflow-hidden rounded-2xl border border-white/15 text-white shadow-xl"
+            {storyType === 'image' && (
+              <div className="space-y-2.5">
+                {imageDataUrl ? (
+                  <div className="relative overflow-hidden rounded-2xl border border-[var(--border)] bg-black">
+                    <img src={imageDataUrl} alt="Selected preview" className="max-h-72 w-full object-contain" />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => mediaInputRef.current?.click()}
+                    className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text-muted)] hover:border-[var(--accent)]"
+                  >
+                    <ImageIcon className="h-7 w-7" />
+                    <span>Tap to select a photo</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => mediaInputRef.current?.click()}
+                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2 text-xs font-semibold hover:border-[var(--accent)]"
                 >
-                  {storyType === 'image' && imageDataUrl && (
-                    <img
-                      src={imageDataUrl}
-                      alt="Story preview"
-                      style={{ filter: getStoryFilterCss(mediaFilter) }}
-                      className="absolute inset-0 h-full w-full object-cover"
-                    />
-                  )}
-                  {storyType === 'video' && videoPreviewUrl && (
+                  Change Photo / Video
+                </button>
+              </div>
+            )}
+
+            {storyType === 'video' && (
+              <div className="space-y-2.5">
+                {videoPreviewUrl ? (
+                  <div className="relative overflow-hidden rounded-2xl border border-[var(--border)] bg-black">
                     <video
                       src={videoPreviewUrl}
-                      muted
-                      loop
-                      autoPlay
+                      controls
                       playsInline
-                      style={{ filter: getStoryFilterCss(mediaFilter) }}
-                      className="absolute inset-0 h-full w-full object-cover"
+                      className="max-h-72 w-full object-contain"
                     />
-                  )}
-                  {storyType === 'image' && !imageDataUrl && (
-                    <button
-                      type="button"
-                      onClick={() => fileRef.current?.click()}
-                      className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--bg)]/80 px-4 text-center text-xs text-[var(--text-muted)] hover:text-[var(--accent)]"
-                    >
-                      <ImageIcon className="h-8 w-8" />
-                      <span>Tap to pick a photo</span>
-                    </button>
-                  )}
-                  {storyType === 'video' && !videoPreviewUrl && (
-                    <button
-                      type="button"
-                      onClick={() => videoInputRef.current?.click()}
-                      className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--bg)]/80 px-4 text-center text-xs text-[var(--text-muted)] hover:text-[var(--accent)]"
-                    >
-                      <Video className="h-8 w-8" />
-                      <span>Tap to pick a video</span>
-                    </button>
-                  )}
-
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/65" />
-
-                  {/* Preview Music Floating Badge */}
-                  {selectedTrackMeta && (
-                    <button
-                      type="button"
-                      onClick={() => togglePresetPreview(selectedTrackMeta.id)}
-                      className="relative z-10 mx-auto mt-3 inline-flex max-w-[90%] items-center gap-1.5 rounded-full border border-white/20 bg-black/55 px-3 py-1 text-[10px] font-semibold text-white backdrop-blur-md"
-                    >
-                      <Music className="h-3 w-3 shrink-0 text-[#39E879]" />
-                      <span className="truncate">{selectedTrackMeta.title}</span>
-                      {previewingTrackId === selectedTrackMeta.id ? (
-                        <Square className="h-2.5 w-2.5 shrink-0 fill-current text-[#39E879]" />
-                      ) : (
-                        <Play className="h-2.5 w-2.5 shrink-0 fill-current text-white/80" />
-                      )}
-                    </button>
-                  )}
-
-                  {/* Preview Text & Sticker */}
-                  <div className={`pointer-events-none relative z-10 flex flex-1 flex-col items-center px-4 text-center ${composerTextAlignClass}`}>
-                    {sticker && <span className="mb-2 text-4xl drop-shadow-lg">{sticker}</span>}
-                    {text.trim() ? (
-                      <p
-                        className={`break-words whitespace-pre-wrap leading-snug drop-shadow ${getStoryFontClass(fontStyle)} ${
-                          storyType === 'text'
-                            ? 'text-lg'
-                            : 'rounded-xl bg-black/50 px-3 py-1.5 text-xs backdrop-blur-sm'
-                        }`}
-                      >
-                        {text}
-                      </p>
-                    ) : storyType === 'text' ? (
-                      <p className="text-xs text-white/55">Your status preview…</p>
-                    ) : null}
                   </div>
-                </div>
-
-                {/* Upload Media Quick Triggers */}
-                <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => void handleImagePick(e.target.files?.[0])} />
-                <input ref={videoInputRef} type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" className="hidden" onChange={(e) => void handleVideoPick(e.target.files?.[0])} />
-                <input ref={audioInputRef} type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm" className="hidden" onChange={(e) => void handleAudioPick(e.target.files?.[0])} />
-
-                {storyType === 'image' && (
-                  <div className="flex w-full max-w-[240px] gap-2">
-                    <button
-                      type="button"
-                      onClick={() => fileRef.current?.click()}
-                      className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2 text-xs font-semibold hover:border-[var(--accent)]"
-                    >
-                      {imageDataUrl ? 'Change Photo' : 'Pick Photo'}
-                    </button>
-                    {imageDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setImageDataUrl(null)}
-                        aria-label="Remove photo"
-                        className="rounded-xl border border-[var(--border)] px-3 text-xs text-[var(--danger)] hover:bg-[var(--danger-bg)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {storyType === 'video' && (
-                  <div className="w-full max-w-[240px] space-y-1.5">
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => videoInputRef.current?.click()}
-                        className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2 text-xs font-semibold hover:border-[var(--accent)]"
-                      >
-                        {videoFile ? 'Change Video' : 'Pick Video'}
-                      </button>
-                      {videoFile && (
-                        <button
-                          type="button"
-                          onClick={clearVideoSelection}
-                          aria-label="Remove video"
-                          className="rounded-xl border border-[var(--border)] px-3 text-xs text-[var(--danger)] hover:bg-[var(--danger-bg)]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                    {videoFile && (
-                      <p className="truncate text-center font-mono-tabular text-[10px] text-[var(--text-muted)]">
-                        {videoDuration > 0 ? `${formatDurationSeconds(videoDuration)} · ` : ''}
-                        {Math.round(videoFile.size / 1024)} KB
-                      </p>
-                    )}
-                    {videoPreviewUrl && (
-                      <video
-                        src={videoPreviewUrl}
-                        className="hidden"
-                        onLoadedMetadata={(e) => {
-                          if (Number.isFinite(e.currentTarget.duration)) setVideoDuration(e.currentTarget.duration);
-                        }}
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Right Studio Controls */}
-              <div className="flex min-w-0 flex-col gap-4 sm:col-span-7">
-                {/* Media Type Switcher */}
-                <div className="flex gap-1 rounded-xl bg-[var(--surface-2)] p-1">
-                  {(
-                    [
-                      { id: 'text', label: 'Text', icon: Type },
-                      { id: 'image', label: 'Photo', icon: ImageIcon },
-                      { id: 'video', label: 'Video', icon: Video },
-                    ] as const
-                  ).map(({ id, label, icon: Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        setStoryType(id);
-                        setCreateError(null);
-                      }}
-                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
-                        storyType === id
-                          ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm'
-                          : 'text-[var(--text-muted)]'
-                      }`}
-                    >
-                      <Icon className="h-4 w-4" /> {label}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Caption / Status Text Input */}
-                <textarea
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder={
-                    storyType === 'text'
-                      ? 'Write your 24-hour status…'
-                      : 'Add a caption or overlay text…'
-                  }
-                  maxLength={STORY_TEXT_MAX}
-                  rows={2}
-                  className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                />
-
-                {/* Studio Tool Tabs */}
-                <div className="flex gap-1.5 border-b border-[var(--border-subtle)] pb-2">
-                  {(
-                    [
-                      { id: 'style', label: storyType === 'text' ? 'Themes & Font' : 'Filters & Text', icon: Palette },
-                      { id: 'music', label: selectedTrackMeta ? 'Music ✓' : 'Songs & Music', icon: Music },
-                      { id: 'stickers', label: sticker ? `Sticker ${sticker}` : 'Stickers', icon: Smile },
-                    ] as const
-                  ).map(({ id, label, icon: Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setStudioTool(id)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-                        studioTool === id
-                          ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                          : 'text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" /> {label}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Tool Panel: Style / Themes / Filters */}
-                {studioTool === 'style' && (
-                  <div className="space-y-4">
-                    {storyType === 'text' ? (
-                      <div>
-                        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          Background Theme
-                        </p>
-                        <div className="grid grid-cols-5 gap-2">
-                          {STORY_BACKGROUNDS.map((bg) => (
-                            <button
-                              key={bg.id}
-                              type="button"
-                              onClick={() => setGradientId(bg.id)}
-                              title={bg.label}
-                              style={{ background: bg.backgroundCss }}
-                              className={`h-9 rounded-xl border-2 transition ${
-                                gradientId === bg.id
-                                  ? 'scale-105 border-[var(--accent)] shadow-md'
-                                  : 'border-white/10'
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    ) : (
-                      <div>
-                        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          {storyType === 'video' ? 'Video Filter' : 'Photo Filter'}
-                        </p>
-                        <div className="grid grid-cols-4 gap-1.5">
-                          {STORY_FILTERS.map((f) => (
-                            <button
-                              key={f.id}
-                              type="button"
-                              onClick={() => setMediaFilter(f.id)}
-                              className={`rounded-xl border px-2 py-2 text-[11px] font-semibold transition ${
-                                mediaFilter === f.id
-                                  ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
-                                  : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]'
-                              }`}
-                            >
-                              {f.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          Font Style
-                        </p>
-                        <div className="flex flex-wrap gap-1">
-                          {STORY_FONTS.map((f) => (
-                            <button
-                              key={f.id}
-                              type="button"
-                              onClick={() => setFontStyle(f.id)}
-                              className={`rounded-lg border px-2.5 py-1.5 text-[11px] transition ${f.className} ${
-                                fontStyle === f.id
-                                  ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
-                                  : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)]'
-                              }`}
-                            >
-                              {f.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div>
-                        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          Text Position
-                        </p>
-                        <div className="flex gap-1">
-                          {(['top', 'center', 'bottom'] as const).map((pos) => (
-                            <button
-                              key={pos}
-                              type="button"
-                              onClick={() => setTextPosition(pos)}
-                              className={`flex-1 rounded-lg border py-1.5 text-[11px] font-semibold capitalize transition ${
-                                textPosition === pos
-                                  ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
-                                  : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)]'
-                              }`}
-                            >
-                              {pos}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {storyType !== 'video' && (
-                      <div>
-                        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          Display Duration
-                        </p>
-                        <div className="flex gap-1.5">
-                          {[7, 15, 30].map((sec) => (
-                            <button
-                              key={sec}
-                              type="button"
-                              onClick={() => setDurationSec(sec)}
-                              className={`flex-1 rounded-lg border py-1.5 font-mono-tabular text-xs font-semibold transition ${
-                                durationSec === sec
-                                  ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
-                                  : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)]'
-                              }`}
-                            >
-                              {sec}s
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Tool Panel: Music & Uploaded Songs */}
-                {studioTool === 'music' && (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => audioInputRef.current?.click()}
-                        className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent)]/10 px-3 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/20"
-                      >
-                        <Upload className="h-3.5 w-3.5" />
-                        {audioFile ? 'Change Song File' : 'Upload Song (MP3, WAV, M4A, OGG)'}
-                      </button>
-                      {(selectedPresetMusic || audioFile) && (
-                        <button
-                          type="button"
-                          onClick={clearAudioSelection}
-                          className="min-h-[38px] rounded-xl border border-[var(--border)] px-3 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-bg)]"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-
-                    {audioFile && (
-                      <div className="space-y-2.5 rounded-xl border border-[var(--accent)]/35 bg-[var(--bg)] p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-bold text-[var(--text)]">{audioFile.name}</p>
-                            <p className="font-mono-tabular text-[10px] text-[var(--text-muted)]">
-                              {Math.round(audioFile.size / 1024)} KB
-                              {audioDuration > 0 ? ` · ${formatDurationSeconds(audioDuration)}` : ''}
-                              {audioFile.size <= MAX_INLINE_AUDIO_BYTES ? ' · Instant' : ' · Cloud Upload'}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => togglePresetPreview('custom_upload')}
-                            aria-label="Preview uploaded song"
-                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-fg)]"
-                          >
-                            {previewingTrackId === 'custom_upload' ? (
-                              <Square className="h-3 w-3 fill-current" />
-                            ) : (
-                              <Play className="h-3.5 w-3.5 fill-current" />
-                            )}
-                          </button>
-                        </div>
-                        {audioPreviewUrl && (
-                          <audio
-                            src={audioPreviewUrl}
-                            className="hidden"
-                            onLoadedMetadata={(e) => {
-                              if (Number.isFinite(e.currentTarget.duration)) {
-                                setAudioDuration(e.currentTarget.duration);
-                              }
-                            }}
-                          />
-                        )}
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          <input
-                            type="text"
-                            value={audioTitle}
-                            onChange={(e) => setAudioTitle(e.target.value)}
-                            maxLength={80}
-                            placeholder="Song title"
-                            className="min-h-[34px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs"
-                          />
-                          <input
-                            type="text"
-                            value={audioArtist}
-                            onChange={(e) => setAudioArtist(e.target.value)}
-                            maxLength={60}
-                            placeholder="Artist name"
-                            className="min-h-[34px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs"
-                          />
-                        </div>
-                        {audioDuration > 5 && (
-                          <label className="block text-[11px] text-[var(--text-muted)]">
-                            Start at: <strong className="font-mono-tabular text-[var(--text)]">{formatDurationSeconds(audioStartSec)}</strong>
-                            <input
-                              type="range"
-                              min={0}
-                              max={Math.max(0, Math.floor(audioDuration - 3))}
-                              value={audioStartSec}
-                              onChange={(e) => setAudioStartSec(Number(e.target.value))}
-                              className="mt-1 w-full accent-[var(--accent)]"
-                            />
-                          </label>
-                        )}
-                      </div>
-                    )}
-
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      Built-in Instant Music
-                    </p>
-                    <div className="grid max-h-48 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
-                      {STORY_MUSIC_TRACKS.map((track) => {
-                        const selected = selectedPresetMusic === track.id;
-                        const playing = previewingTrackId === track.id;
-                        return (
-                          <div
-                            key={track.id}
-                            className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition ${
-                              selected
-                                ? 'border-[var(--accent)] bg-[var(--accent)]/12'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg)] hover:border-[var(--border)]'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
-                                setAudioFile(null);
-                                setAudioPreviewUrl(null);
-                                setSelectedPresetMusic(selected ? '' : track.id);
-                                setAudioTitle(track.title);
-                                setAudioArtist(track.artist);
-                                if (!selected && storyType !== 'video') setDurationSec(15);
-                              }}
-                              className="min-w-0 flex-1 text-left"
-                            >
-                              <p className="truncate text-xs font-bold text-[var(--text)]">{track.title}</p>
-                              <p className="truncate text-[10px] text-[var(--text-muted)]">
-                                {track.artist} · {track.genre}
-                              </p>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => togglePresetPreview(track.id)}
-                              aria-label={playing ? `Stop ${track.title}` : `Preview ${track.title}`}
-                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                            >
-                              {playing ? (
-                                <Square className="h-3 w-3 fill-current" />
-                              ) : (
-                                <Play className="h-3 w-3 fill-current" />
-                              )}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Tool Panel: Stickers */}
-                {studioTool === 'stickers' && (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Stamp an Emoji Sticker
-                      </p>
-                      {sticker && (
-                        <button
-                          type="button"
-                          onClick={() => setSticker('')}
-                          className="text-xs font-semibold text-[var(--danger)] hover:underline"
-                        >
-                          Clear Sticker
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-8 gap-2">
-                      {STORY_STICKERS.map((emoji) => (
-                        <button
-                          key={emoji}
-                          type="button"
-                          onClick={() => setSticker(sticker === emoji ? '' : emoji)}
-                          className={`flex aspect-square items-center justify-center rounded-xl border text-xl transition hover:scale-110 ${
-                            sticker === emoji
-                              ? 'border-[var(--accent)] bg-[var(--accent)]/15'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg)]'
-                          }`}
-                        >
-                          {emoji}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Audience */}
-                <div className="mt-auto space-y-3 border-t border-[var(--border-subtle)] pt-3">
-                  <div>
-                    <label htmlFor="story-audience" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
-                      Audience
-                    </label>
-                    <select
-                      id="story-audience"
-                      value={audience}
-                      onChange={(e) => setAudience(e.target.value as 'everyone' | 'private')}
-                      className="min-h-[40px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs"
-                    >
-                      <option value="everyone">All signed-in HAXCHAT users</option>
-                      <option value="private">Only me (private draft)</option>
-                    </select>
-                  </div>
-
-                  {createError && (
-                    <p role="alert" className="rounded-lg bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger)]">
-                      {createError}
-                    </p>
-                  )}
-
+                ) : (
                   <button
-                    type="submit"
-                    disabled={creating}
-                    className="min-h-[44px] w-full rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    type="button"
+                    onClick={() => mediaInputRef.current?.click()}
+                    className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text-muted)] hover:border-[var(--accent)]"
                   >
-                    {creating
-                      ? uploadPct > 0
-                        ? `Uploading… ${uploadPct}%`
-                        : 'Publishing…'
-                      : 'Publish Update'}
+                    <Video className="h-7 w-7" />
+                    <span>Tap to select a video</span>
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => mediaInputRef.current?.click()}
+                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2 text-xs font-semibold hover:border-[var(--accent)]"
+                >
+                  Change Photo / Video
+                </button>
               </div>
-            </div>
+            )}
+
+            <textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={storyType === 'text' ? 'Write your update…' : 'Add a caption (optional)…'}
+              maxLength={STORY_TEXT_MAX}
+              rows={storyType === 'text' ? 5 : 2}
+              autoFocus={storyType === 'text'}
+              className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+
+            {createError && (
+              <p role="alert" className="rounded-lg bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger)]">
+                {createError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={creating}
+              className="min-h-[44px] w-full rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              {creating
+                ? uploadPct > 0
+                  ? `Uploading… ${uploadPct}%`
+                  : 'Publishing…'
+                : 'Publish'}
+            </button>
           </form>
         </div>
       )}

@@ -19,21 +19,21 @@ export interface PermissionMeta {
 export const PERMISSION_CATALOG: readonly PermissionMeta[] = [
   {
     name: 'notifications',
-    label: 'Notifications',
-    purpose: 'Show real-time alerts for new messages and incoming calls.',
+    label: 'Mobile & System Notifications',
+    purpose: 'Receive popup notifications on your phone/device for new messages and incoming calls — even when you switch apps.',
     whenRequested: 'Requested when you finish signing in, or anytime in Settings.',
   },
   {
     name: 'microphone',
     label: 'Audio / Microphone',
     purpose: 'Used for voice calls, video calls, and voice notes.',
-    whenRequested: 'Requested when you finish signing in, start a call, or record audio.',
+    whenRequested: 'Requested when you start a call or record audio, or in Settings.',
   },
   {
     name: 'camera',
     label: 'Video / Camera',
-    purpose: 'Used for video calls and scanning HAXCHAT QR codes.',
-    whenRequested: 'Requested when you finish signing in, start a video call, or scan a QR.',
+    purpose: 'Used for video calls, Go Live, and scanning HAXCHAT QR codes.',
+    whenRequested: 'Requested when you start a video call, go live, or scan a QR.',
   },
   {
     name: 'contacts',
@@ -43,7 +43,7 @@ export const PERMISSION_CATALOG: readonly PermissionMeta[] = [
   },
 ] as const;
 
-const PERMS_PROMPT_KEY_PREFIX = 'haxchat_permissions_prompted_v1:';
+const PERMS_PROMPT_KEY_PREFIX = 'haxchat_permissions_prompted_v2:';
 const CONTACTS_ACK_KEY_PREFIX = 'haxchat_contacts_perm_ack_v1:';
 
 export function hasPermissionsSetupCompleted(uid: string): boolean {

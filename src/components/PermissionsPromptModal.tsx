@@ -26,6 +26,8 @@ interface PermissionsPromptModalProps {
   open: boolean;
   onClose: () => void;
   onUpdated?: (states: Record<AppPermissionName, AppPermissionState>) => void;
+  onlyPermission?: AppPermissionName;
+  onlyPermissions?: AppPermissionName[];
 }
 
 const PERM_ICONS: Record<AppPermissionName, typeof Bell> = {
@@ -40,6 +42,8 @@ export function PermissionsPromptModal({
   open,
   onClose,
   onUpdated,
+  onlyPermission,
+  onlyPermissions,
 }: PermissionsPromptModalProps) {
   const [states, setStates] = useState<Record<AppPermissionName, AppPermissionState>>({
     notifications: 'not_requested',
@@ -92,12 +96,25 @@ export function PermissionsPromptModal({
     }
   };
 
+  const allowedList: AppPermissionName[] | null =
+    onlyPermissions && onlyPermissions.length > 0
+      ? onlyPermissions
+      : onlyPermission
+        ? [onlyPermission]
+        : null;
+
+  const visibleCatalog = allowedList
+    ? PERMISSION_CATALOG.filter((m) => allowedList.includes(m.name))
+    : PERMISSION_CATALOG;
+
   const handleAllowAll = async () => {
     setFeedback(null);
     setRequesting('all');
     try {
       const next: Record<AppPermissionName, AppPermissionState> = { ...states };
-      const order: AppPermissionName[] = ['notifications', 'microphone', 'camera', 'contacts'];
+      const order: AppPermissionName[] = allowedList
+        ? allowedList
+        : ['notifications', 'microphone', 'camera', 'contacts'];
       for (const perm of order) {
         if (next[perm] === 'granted' || next[perm] === 'unsupported') continue;
         const result = await requestSinglePermission(perm, uid);
@@ -128,9 +145,15 @@ export function PermissionsPromptModal({
     onClose();
   };
 
-  const allResolved = PERMISSION_CATALOG.every(
+  const allResolved = visibleCatalog.every(
     (m) => states[m.name] === 'granted' || states[m.name] === 'unsupported',
   );
+
+  const isSingleContacts = allowedList?.length === 1 && allowedList[0] === 'contacts';
+  const isNotifsAndContacts =
+    allowedList?.length === 2 &&
+    allowedList.includes('notifications') &&
+    allowedList.includes('contacts');
 
   return (
     <div className="fixed inset-0 z-[105] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-4">
@@ -148,10 +171,18 @@ export function PermissionsPromptModal({
             </span>
             <div>
               <h2 id="haxchat-perms-title" className="font-display text-lg font-bold leading-snug">
-                Enable App Permissions
+                {isSingleContacts
+                  ? 'Allow Contacts Permission'
+                  : isNotifsAndContacts
+                    ? 'Enable Notifications & Contacts'
+                    : 'Enable App Permissions'}
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                Allow notifications, audio, video, and contacts for full HAXCHAT calling and alerts.
+                {isSingleContacts
+                  ? 'Find friends who already use HAXCHAT by phone number and message them directly. Other permissions stay optional in Settings.'
+                  : isNotifsAndContacts
+                    ? 'Get popup message & call notifications directly on your phone, and find friends by phone number. Mic & Camera stay optional in Settings.'
+                    : 'Allow notifications, audio, video, and contacts for full HAXCHAT calling and alerts.'}
               </p>
             </div>
           </div>
@@ -167,7 +198,7 @@ export function PermissionsPromptModal({
 
         {/* Permission rows */}
         <div className="flex-1 space-y-2.5 overflow-y-auto px-5 py-4">
-          {PERMISSION_CATALOG.map((meta) => {
+          {visibleCatalog.map((meta) => {
             const Icon = PERM_ICONS[meta.name];
             const st = states[meta.name];
             const isBusy = requesting === meta.name || (requesting === 'all' && st === 'not_requested');
@@ -255,7 +286,11 @@ export function PermissionsPromptModal({
               className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-xs font-bold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
               {requesting === 'all' && <Loader2 className="h-4 w-4 animate-spin" />}
-              Allow All Permissions
+              {isSingleContacts
+                ? 'Allow Contacts'
+                : isNotifsAndContacts
+                  ? 'Allow Both'
+                  : 'Allow All Permissions'}
             </button>
           )}
         </div>
