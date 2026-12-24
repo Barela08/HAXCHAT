@@ -1,9 +1,11 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AdminShell } from './components/AdminShell';
+import { AppLockGate } from './components/AppLockGate';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineBanner } from './components/OfflineBanner';
 import { SessionLogoutModal } from './components/SessionLogoutModal';
+import { AppLockProvider } from './contexts/AppLockContext';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './contexts/ToastContext';
@@ -51,7 +53,8 @@ export default function App() {
       <ThemeProvider>
         <ToastProvider>
           <AuthProvider>
-            <BrowserRouter>
+            <AppLockProvider>
+              <BrowserRouter>
               <Routes>
                 {/* Public pages */}
                 <Route path="/" element={<LandingPage />} />
@@ -144,7 +147,9 @@ export default function App() {
               </Routes>
               <SessionLogoutModal />
               <OfflineBanner />
+              <AppLockGate />
             </BrowserRouter>
+            </AppLockProvider>
           </AuthProvider>
         </ToastProvider>
       </ThemeProvider>

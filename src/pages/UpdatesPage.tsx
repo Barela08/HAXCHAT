@@ -20,6 +20,7 @@ import {
   Eye,
   Globe,
   Image as ImageIcon,
+  Loader2,
   Lock,
   Music,
   Pause,
@@ -141,6 +142,36 @@ function isStorageUnavailableError(err: unknown): boolean {
 
 const MAX_INLINE_STORY_VIDEO_BYTES = 650 * 1024;
 const MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS = 890000;
+
+async function requestServerVideoTranscode(
+  file: File,
+  mode: 'preview' | 'inline',
+  getIdToken: () => Promise<string>,
+): Promise<{ file: File; durationSec: number } | null> {
+  try {
+    const token = await getIdToken();
+    const res = await fetch(`/api/media/transcode-story-video?mode=${mode}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': file.type && file.type.startsWith('video/') ? file.type : 'application/octet-stream',
+      },
+      body: file,
+    });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) return null;
+    const durHeader = Number.parseFloat(res.headers.get('X-Story-Duration') || '0');
+    const baseName = sanitizeFileName(file.name).replace(/\.[^.]+$/, '') || 'story_video';
+    const mp4File = new File([blob], `${baseName}.mp4`, { type: 'video/mp4' });
+    return {
+      file: mp4File,
+      durationSec: Number.isFinite(durHeader) && durHeader > 0 ? durHeader : 0,
+    };
+  } catch {
+    return null;
+  }
+}
 
 type VideoCompressResult =
   | { ok: true; blob: Blob; mimeType: 'video/mp4' | 'video/webm'; durationSec: number }
@@ -381,9 +412,9 @@ export function UpdatesPage() {
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
-  const [videoPreviewMime, setVideoPreviewMime] = useState<'video/mp4' | 'video/webm' | 'video/quicktime'>('video/mp4');
-  const [videoPreviewFallbackStage, setVideoPreviewFallbackStage] = useState<0 | 1 | 2>(0);
+  const [videoPreviewFallbackStage, setVideoPreviewFallbackStage] = useState<0 | 1 | 2 | 3>(0);
   const [videoPreviewError, setVideoPreviewError] = useState(false);
+  const [videoTranscoding, setVideoTranscoding] = useState(false);
   const [previewPaused, setPreviewPaused] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(true);
   const [videoDurationSec, setVideoDurationSec] = useState(0);
@@ -722,6 +753,7 @@ export function UpdatesPage() {
     setVideoPreviewUrl(null);
     setVideoPreviewFallbackStage(0);
     setVideoPreviewError(false);
+    setVideoTranscoding(false);
     setPreviewPaused(false);
     setPreviewMuted(true);
     setVideoDurationSec(0);
@@ -894,38 +926,75 @@ export function UpdatesPage() {
       URL.revokeObjectURL(activeObjectUrlRef.current);
       activeObjectUrlRef.current = null;
     }
-    const normalizedMime = normalizeStoryVideoMime(file);
-    const typedBlobUrl = URL.createObjectURL(new Blob([file], { type: normalizedMime }));
-    activeObjectUrlRef.current = typedBlobUrl;
+    setVideoTranscoding(false);
+    // Use the original File handle directly so Android gallery clips stream cleanly
+    const directUrl = URL.createObjectURL(file);
+    activeObjectUrlRef.current = directUrl;
 
     setImageDataUrl(null);
     setStoryType('video');
     setVideoFile(file);
-    setVideoPreviewMime(normalizedMime);
-    setVideoPreviewUrl(typedBlobUrl);
+    setVideoPreviewUrl(directUrl);
     setCreateStep('compose');
     setShowCreate(true);
   };
 
   const handlePreviewVideoError = () => {
-    if (!videoFile) {
-      setVideoPreviewError(true);
+    if (!videoFile || videoTranscoding) return;
+
+    // Stage 0 -> Stage 1: automatically convert HEVC/H.265/MOV/MKV/3GP to H.264 MP4 on the server for instant autoplay
+    if (videoPreviewFallbackStage === 0 && user) {
+      setVideoPreviewFallbackStage(1);
+      setVideoTranscoding(true);
+      setVideoPreviewError(false);
+      setCreateError(null);
+      const sourceFile = videoFile;
+      void requestServerVideoTranscode(sourceFile, 'preview', () => user.getIdToken())
+        .then((converted) => {
+          setVideoTranscoding(false);
+          if (converted) {
+            if (activeObjectUrlRef.current && activeObjectUrlRef.current.startsWith('blob:')) {
+              URL.revokeObjectURL(activeObjectUrlRef.current);
+            }
+            const nextUrl = URL.createObjectURL(converted.file);
+            activeObjectUrlRef.current = nextUrl;
+            setVideoFile(converted.file);
+            setVideoPreviewUrl(nextUrl);
+            if (converted.durationSec > 0) setVideoDurationSec(converted.durationSec);
+            setVideoPreviewError(false);
+            setPreviewPaused(false);
+            return;
+          }
+          // Server transcode unavailable -> try raw FileReader data URL fallback for small clips
+          if (sourceFile.size <= 4 * 1024 * 1024) {
+            setVideoPreviewFallbackStage(2);
+            void readBlobAsDataUrl(sourceFile, normalizeStoryVideoMime(sourceFile))
+              .then((dataUrl) => setVideoPreviewUrl(dataUrl))
+              .catch(() => {
+                setVideoPreviewFallbackStage(3);
+                setVideoPreviewError(true);
+              });
+          } else {
+            setVideoPreviewFallbackStage(3);
+            setVideoPreviewError(true);
+          }
+        });
       return;
     }
-    // Stage 0 -> Stage 1: retry with raw FileReader data URL for small clips (helps some Android WebViews)
-    if (videoPreviewFallbackStage === 0 && videoFile.size <= 4 * 1024 * 1024) {
-      setVideoPreviewFallbackStage(1);
-      void readBlobAsDataUrl(videoFile, videoPreviewMime)
-        .then((dataUrl) => {
-          setVideoPreviewUrl(dataUrl);
-        })
+
+    // Stage 1 -> Stage 2: fallback data URL retry if transcoded blob somehow triggers error
+    if (videoPreviewFallbackStage === 1 && videoFile.size <= 4 * 1024 * 1024) {
+      setVideoPreviewFallbackStage(2);
+      void readBlobAsDataUrl(videoFile, normalizeStoryVideoMime(videoFile))
+        .then((dataUrl) => setVideoPreviewUrl(dataUrl))
         .catch(() => {
-          setVideoPreviewFallbackStage(2);
+          setVideoPreviewFallbackStage(3);
           setVideoPreviewError(true);
         });
       return;
     }
-    setVideoPreviewFallbackStage(2);
+
+    setVideoPreviewFallbackStage(3);
     setVideoPreviewError(true);
   };
 
@@ -1095,52 +1164,71 @@ export function UpdatesPage() {
             if (!isStorageUnavailableError(storageErr)) {
               throw storageErr;
             }
-            // Cloud Storage not ready: run multi-pass trim & compress to fit inline Firestore limit
-            const passes = [
-              { maxDim: 480, fps: 18, bitrateFactor: 0.68, includeAudio: videoDurationSec > 0 && videoDurationSec <= 12, label: 'Optimizing video…' },
-              { maxDim: 360, fps: 14, bitrateFactor: 0.5, includeAudio: false, label: 'Compressing video…' },
-              { maxDim: 280, fps: 12, bitrateFactor: 0.36, includeAudio: false, label: 'Compressing further…' },
-            ];
-            let lastReason: 'unsupported' | 'decode_error' | 'too_large' = 'too_large';
-            for (const pass of passes) {
-              setUploadStatusLabel(needsTrim ? 'Trimming & optimizing…' : pass.label);
-              setUploadPct(12);
-              const compressed = await trimAndCompressVideo(videoFile, {
-                maxDurationSec: MAX_STORY_VIDEO_SECONDS,
-                maxBytes: MAX_INLINE_STORY_VIDEO_BYTES,
-                maxDim: pass.maxDim,
-                fps: pass.fps,
-                bitrateFactor: pass.bitrateFactor,
-                includeAudio: pass.includeAudio,
-                onProgress: (pct) => setUploadPct(pct),
-              });
-              if (compressed.ok) {
-                const compressedDataUrl = await readBlobAsDataUrl(compressed.blob, compressed.mimeType);
+            // Cloud Storage not ready: first try fast server-side ffmpeg H.264 compression (supports HEVC/H.265/MOV/MKV/3GP)
+            if (user) {
+              setUploadStatusLabel('Optimizing video…');
+              setUploadPct(28);
+              const serverInline = await requestServerVideoTranscode(fileToUpload, 'inline', () => user.getIdToken());
+              if (serverInline && serverInline.file.size <= MAX_INLINE_STORY_VIDEO_BYTES) {
+                const compressedDataUrl = await readBlobAsDataUrl(serverInline.file, 'video/mp4');
                 if (compressedDataUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
-                  payload.mediaMimeType = compressed.mimeType;
-                  payload.durationSec = compressed.durationSec;
+                  payload.mediaMimeType = 'video/mp4';
+                  if (serverInline.durationSec > 0) payload.durationSec = serverInline.durationSec;
                   payload.videoUrl = compressedDataUrl;
                   inlineSaved = true;
                   setUploadPct(100);
-                  break;
-                }
-                lastReason = 'too_large';
-              } else {
-                lastReason = compressed.reason;
-                if (compressed.reason === 'decode_error' || compressed.reason === 'unsupported') {
-                  break;
                 }
               }
             }
+
+            // Fallback: browser multi-pass trim & compress when server transcode endpoint isn't available
             if (!inlineSaved) {
-              if (lastReason === 'decode_error') {
+              const passes = [
+                { maxDim: 480, fps: 18, bitrateFactor: 0.68, includeAudio: videoDurationSec > 0 && videoDurationSec <= 12, label: 'Optimizing video…' },
+                { maxDim: 360, fps: 14, bitrateFactor: 0.5, includeAudio: false, label: 'Compressing video…' },
+                { maxDim: 280, fps: 12, bitrateFactor: 0.36, includeAudio: false, label: 'Compressing further…' },
+              ];
+              let lastReason: 'unsupported' | 'decode_error' | 'too_large' = 'too_large';
+              for (const pass of passes) {
+                setUploadStatusLabel(needsTrim ? 'Trimming & optimizing…' : pass.label);
+                setUploadPct(12);
+                const compressed = await trimAndCompressVideo(fileToUpload, {
+                  maxDurationSec: MAX_STORY_VIDEO_SECONDS,
+                  maxBytes: MAX_INLINE_STORY_VIDEO_BYTES,
+                  maxDim: pass.maxDim,
+                  fps: pass.fps,
+                  bitrateFactor: pass.bitrateFactor,
+                  includeAudio: pass.includeAudio,
+                  onProgress: (pct) => setUploadPct(pct),
+                });
+                if (compressed.ok) {
+                  const compressedDataUrl = await readBlobAsDataUrl(compressed.blob, compressed.mimeType);
+                  if (compressedDataUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
+                    payload.mediaMimeType = compressed.mimeType;
+                    payload.durationSec = compressed.durationSec;
+                    payload.videoUrl = compressedDataUrl;
+                    inlineSaved = true;
+                    setUploadPct(100);
+                    break;
+                  }
+                  lastReason = 'too_large';
+                } else {
+                  lastReason = compressed.reason;
+                  if (compressed.reason === 'decode_error' || compressed.reason === 'unsupported') {
+                    break;
+                  }
+                }
+              }
+              if (!inlineSaved) {
+                if (lastReason === 'decode_error') {
+                  throw new Error(
+                    `Could not convert "${videoFile.name}" (${formatFileSize(videoFile.size)}) automatically. Try a standard H.264 MP4 clip or enable Firebase Storage.`,
+                  );
+                }
                 throw new Error(
-                  `This browser could not decode "${videoFile.name}" (${formatFileSize(videoFile.size)}) to compress it. Export it as standard H.264 MP4 or enable Firebase Storage for direct upload.`,
+                  `This video (${formatFileSize(videoFile.size)}${videoDurationSec > 0 ? `, ${formatClipDuration(videoDurationSec)}` : ''}) exceeds the free inline limit without Firebase Storage enabled. Try a shorter clip or enable Firebase Storage.`,
                 );
               }
-              throw new Error(
-                `This video (${formatFileSize(videoFile.size)}${videoDurationSec > 0 ? `, ${formatClipDuration(videoDurationSec)}` : ''}) exceeds the free inline limit without Firebase Storage enabled. Try a shorter clip or enable Firebase Storage in Firebase Console.`,
-              );
             }
           }
         }
@@ -1247,10 +1335,12 @@ export function UpdatesPage() {
         )}
         {s.storyType === 'video' && s.videoUrl && (
           <video
-            src={s.videoUrl.startsWith('data:') ? s.videoUrl : `${s.videoUrl}${s.videoUrl.includes('#') ? '' : '#t=0.001'}`}
+            src={s.videoUrl}
+            autoPlay
+            loop
             muted
             playsInline
-            preload="metadata"
+            preload="auto"
             style={{ filter: filterCss }}
             className="absolute inset-0 h-full w-full object-cover"
           />
@@ -1567,7 +1657,15 @@ export function UpdatesPage() {
               </>
             )}
 
-            {storyType === 'video' && videoPreviewUrl && !videoPreviewError && (
+            {storyType === 'video' && videoTranscoding && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#09120D] px-8 text-center">
+                <Loader2 className="h-10 w-10 animate-spin text-[#39E879]" />
+                <p className="text-sm font-semibold text-white">Preparing video for playback…</p>
+                <p className="text-xs text-white/65">Converting format so it plays automatically on every phone.</p>
+              </div>
+            )}
+
+            {storyType === 'video' && videoPreviewUrl && !videoTranscoding && !videoPreviewError && (
               <div
                 onClick={togglePreviewPlayPause}
                 className="absolute inset-0 flex cursor-pointer items-center justify-center bg-black"
@@ -1575,6 +1673,7 @@ export function UpdatesPage() {
                 <video
                   ref={previewVideoRef}
                   key={`${videoPreviewFallbackStage}_${videoPreviewUrl}`}
+                  src={videoPreviewUrl}
                   autoPlay
                   loop
                   muted={previewMuted}
@@ -1586,6 +1685,12 @@ export function UpdatesPage() {
                       setVideoDurationSec(vid.duration);
                     }
                   }}
+                  onCanPlay={(e) => {
+                    const vid = e.currentTarget;
+                    if (vid.paused) {
+                      void vid.play().then(() => setPreviewPaused(false)).catch(() => setPreviewPaused(true));
+                    }
+                  }}
                   onPlay={() => setPreviewPaused(false)}
                   onPause={() => setPreviewPaused(true)}
                   onTimeUpdate={(e) => {
@@ -1595,10 +1700,7 @@ export function UpdatesPage() {
                   }}
                   onError={handlePreviewVideoError}
                   className="h-full w-full object-contain"
-                >
-                  <source src={videoPreviewUrl} type={videoPreviewMime} />
-                  <source src={videoPreviewUrl} />
-                </video>
+                />
                 {previewPaused && (
                   <span className="pointer-events-none flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md">
                     <Play className="ml-1 h-7 w-7 fill-current" />
@@ -1607,7 +1709,7 @@ export function UpdatesPage() {
               </div>
             )}
 
-            {storyType === 'video' && (!videoPreviewUrl || videoPreviewError) && (
+            {storyType === 'video' && !videoTranscoding && (!videoPreviewUrl || videoPreviewError) && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#09120D] px-8 text-center">
                 <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white/10 text-[#39E879]">
                   <Video className="h-8 w-8" />
@@ -1617,7 +1719,7 @@ export function UpdatesPage() {
                 </p>
                 <p className="text-xs leading-relaxed text-white/70">
                   {videoPreviewError
-                    ? 'This video codec (such as HEVC/H.265) cannot be previewed in this browser. Pick a standard H.264 MP4/WebM clip to see the live preview.'
+                    ? 'Could not play this video format automatically. Please choose another MP4/WebM clip.'
                     : 'Tap below to choose a video clip for your 24-hour update.'}
                 </p>
                 <button
@@ -1796,10 +1898,10 @@ export function UpdatesPage() {
 
                 <button
                   type="submit"
-                  disabled={creating}
+                  disabled={creating || videoTranscoding}
                   className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-[#39E879] px-6 text-sm font-bold text-[#080D0B] shadow-lg transition hover:bg-[#2DD66B] disabled:opacity-60"
                 >
-                  <span>{creating ? 'Sending…' : 'Publish'}</span>
+                  <span>{creating ? 'Sending…' : videoTranscoding ? 'Preparing…' : 'Publish'}</span>
                   <Send className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
@@ -1846,7 +1948,13 @@ export function UpdatesPage() {
                 autoPlay
                 playsInline
                 muted={isMuted}
+                preload="auto"
                 style={{ filter: getStoryFilterCss(activeStory.mediaFilter) }}
+                onCanPlay={(e) => {
+                  if (!isPaused && e.currentTarget.paused) {
+                    void e.currentTarget.play().catch(() => {});
+                  }
+                }}
                 onTimeUpdate={(e) => {
                   const vid = e.currentTarget;
                   const rawDur = vid.duration;

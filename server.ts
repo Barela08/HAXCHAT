@@ -1,6 +1,9 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import dotenv from 'dotenv';
 import express, { type Request, type Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
@@ -16,6 +19,8 @@ import {
   signVerificationReceipt,
 } from './src/lib/otpLogic.ts';
 import { parseDeviceLabel, SlidingWindowLimiter } from './src/lib/rateLimit.ts';
+
+const execFileAsync = promisify(execFile);
 
 dotenv.config();
 
@@ -173,6 +178,7 @@ async function startServer() {
   const adminApiLimiter = new SlidingWindowLimiter(30, 60_000);
   const pairCreateLimiter = new SlidingWindowLimiter(30, 5 * 60_000);
   const pairApproveLimiter = new SlidingWindowLimiter(20, 5 * 60_000);
+  const videoTranscodeLimiter = new SlidingWindowLimiter(20, 5 * 60_000);
 
   app.use('/api', (req: Request, res: Response, next: express.NextFunction) => {
     if (req.path.startsWith('/devices/pair/status/')) {
@@ -569,6 +575,177 @@ async function startServer() {
       firebaseProjectId: projectId,
     });
   });
+
+  // Transcode any uploaded story video (including HEVC/H.265, MOV, 3GP, MKV) into universally playable H.264 MP4.
+  // Temp files are stored strictly in os.tmpdir() and removed immediately after the response finishes.
+  app.post(
+    '/api/media/transcode-story-video',
+    createRateLimitMiddleware(videoTranscodeLimiter, 'Too many video conversion requests'),
+    express.raw({ type: ['video/*', 'application/octet-stream'], limit: '30mb' }),
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const decoded = await verifyBearerToken(req);
+      if (!decoded) {
+        res.status(401).json({ error: 'Authentication required to optimize video.' });
+        return;
+      }
+
+      const raw = req.body;
+      if (!Buffer.isBuffer(raw) || raw.length === 0) {
+        res.status(400).json({ error: 'Empty video payload.' });
+        return;
+      }
+      if (raw.length > 30 * 1024 * 1024) {
+        res.status(413).json({ error: 'Video must be 30 MB or smaller.' });
+        return;
+      }
+      // Block executable binary headers defensively
+      if (
+        (raw.length >= 2 && raw[0] === 0x4d && raw[1] === 0x5a) ||
+        (raw.length >= 4 && raw[0] === 0x7f && raw[1] === 0x45 && raw[2] === 0x4c && raw[3] === 0x46) ||
+        (raw.length >= 2 && raw[0] === 0x23 && raw[1] === 0x21)
+      ) {
+        res.status(400).json({ error: 'Unsupported binary file.' });
+        return;
+      }
+
+      const mode = req.query.mode === 'inline' ? 'inline' : 'preview';
+      const MAX_INLINE_BYTES = 645_000;
+      const MAX_DURATION_SEC = 30;
+      const token = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+      const inPath = path.join(os.tmpdir(), `hax_in_${token}.bin`);
+      const outPath = path.join(os.tmpdir(), `hax_out_${token}.mp4`);
+
+      const cleanup = () => {
+        try {
+          if (fs.existsSync(inPath)) fs.unlinkSync(inPath);
+        } catch {
+          // ignore
+        }
+        try {
+          if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+        } catch {
+          // ignore
+        }
+      };
+
+      try {
+        fs.writeFileSync(inPath, raw);
+
+        // Probe input duration safely (no shell)
+        let probedDuration = 0;
+        try {
+          const { stdout } = await execFileAsync(
+            'ffprobe',
+            [
+              '-v', 'error',
+              '-show_entries', 'format=duration',
+              '-of', 'default=noprint_wrappers=1:nokey=1',
+              inPath,
+            ],
+            { timeout: 10_000 },
+          );
+          const parsed = Number.parseFloat(stdout.trim());
+          if (Number.isFinite(parsed) && parsed > 0) {
+            probedDuration = parsed;
+          }
+        } catch {
+          probedDuration = 0;
+        }
+
+        const effectiveDuration = Math.max(
+          1,
+          Math.min(MAX_DURATION_SEC, probedDuration > 0 ? probedDuration : 15),
+        );
+
+        const buildVideoFilter = (maxW: number) =>
+          `scale='min(${maxW},iw)':'-2',scale=trunc(iw/2)*2:trunc(ih/2)*2`;
+
+        if (mode === 'preview') {
+          await execFileAsync(
+            'ffmpeg',
+            [
+              '-y',
+              '-i', inPath,
+              '-t', String(MAX_DURATION_SEC),
+              '-vf', buildVideoFilter(540),
+              '-c:v', 'libx264',
+              '-profile:v', 'baseline',
+              '-level', '3.0',
+              '-preset', 'veryfast',
+              '-crf', '28',
+              '-pix_fmt', 'yuv420p',
+              '-c:a', 'aac',
+              '-b:a', '64k',
+              '-ar', '44100',
+              '-ac', '1',
+              '-movflags', '+faststart',
+              outPath,
+            ],
+            { timeout: 45_000 },
+          );
+        } else {
+          // Inline mode: target ~575 KB MP4 so base64 data URL stays comfortably under 900,000 chars
+          const tryInlinePass = async (maxW: number, targetBytes: number, withAudio: boolean, fps: number) => {
+            const totalKbps = Math.max(85, Math.floor((targetBytes * 8) / effectiveDuration / 1000));
+            const audioKbps = withAudio ? 32 : 0;
+            const videoKbps = Math.max(55, Math.floor((totalKbps - audioKbps) * 0.85));
+            const args = [
+              '-y',
+              '-i', inPath,
+              '-t', String(MAX_DURATION_SEC),
+              '-vf', buildVideoFilter(maxW),
+              '-r', String(fps),
+              '-c:v', 'libx264',
+              '-profile:v', 'baseline',
+              '-level', '3.0',
+              '-preset', 'veryfast',
+              '-b:v', `${videoKbps}k`,
+              '-maxrate', `${Math.round(videoKbps * 1.25)}k`,
+              '-bufsize', `${Math.round(videoKbps * 2)}k`,
+              '-pix_fmt', 'yuv420p',
+            ];
+            if (withAudio) {
+              args.push('-c:a', 'aac', '-b:a', `${audioKbps}k`, '-ar', '22050', '-ac', '1');
+            } else {
+              args.push('-an');
+            }
+            args.push('-movflags', '+faststart', outPath);
+            await execFileAsync('ffmpeg', args, { timeout: 45_000 });
+            return fs.statSync(outPath).size;
+          };
+
+          const size1 = await tryInlinePass(420, 560_000, effectiveDuration <= 22, 20);
+          if (size1 > MAX_INLINE_BYTES) {
+            const size2 = await tryInlinePass(320, 490_000, false, 15);
+            if (size2 > MAX_INLINE_BYTES) {
+              const size3 = await tryInlinePass(240, 430_000, false, 12);
+              if (size3 > MAX_INLINE_BYTES) {
+                res.status(422).json({
+                  error: 'Clip is still too large after compression. Try a shorter clip.',
+                });
+                return;
+              }
+            }
+          }
+        }
+
+        const outBuffer = fs.readFileSync(outPath);
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('X-Story-Mime', 'video/mp4');
+        res.setHeader('X-Story-Duration', String(Math.max(1, Math.min(MAX_DURATION_SEC, Math.round(effectiveDuration)))));
+        res.status(200).send(outBuffer);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[VIDEO TRANSCODE ERROR]', msg.slice(0, 240));
+        res.status(422).json({
+          error: 'Could not convert this video. Try a standard MP4 or WebM clip.',
+        });
+      } finally {
+        cleanup();
+      }
+    },
+  );
 
   // Mount Vite middleware in development or serve built dist/ in production
   const isProd = process.env.NODE_ENV === 'production';

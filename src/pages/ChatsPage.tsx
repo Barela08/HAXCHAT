@@ -48,6 +48,7 @@ import {
   ShieldCheck,
   Smile,
   Trash2,
+  Unlock,
   User,
   UserPlus,
   Video,
@@ -70,6 +71,7 @@ import { GifLogoIcon } from '../components/GifLogoIcon';
 import { LocationMessageCard } from '../components/LocationMessageCard';
 import { MessageStatusIcon, type MessageDeliveryStatus } from '../components/MessageStatusIcon';
 import { UserProfileModal } from '../components/UserProfileModal';
+import { useAppLock } from '../contexts/AppLockContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useCall } from '../contexts/CallContext';
 import {
@@ -147,6 +149,20 @@ const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', 
 export function ChatsPage() {
   const { user, profile } = useAuth();
   const { startCallByPeer } = useCall();
+  const {
+    hasPasscode,
+    lockedChatIds,
+    vaultUnlocked,
+    isChatLocked,
+    isChatUnlockedInSession,
+    lockVaultNow,
+    markVaultUnlocked,
+    markChatUnlocked,
+    addLockedChat,
+    removeLockedChat,
+    openSetupModal,
+    openVerifyModal,
+  } = useAppLock();
   const { conversationId: activeConvId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -155,6 +171,7 @@ export function ChatsPage() {
   const [convMap, setConvMap] = useState<Record<string, Conversation>>({});
   const [loadingChats, setLoadingChats] = useState(true);
   const [filterMode, setFilterMode] = useState<'all' | 'unread' | 'archived'>('all');
+  const [showLockedVault, setShowLockedVault] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [rowRequestBusyId, setRowRequestBusyId] = useState<string | null>(null);
   const [showClearChatConfirm, setShowClearChatConfirm] = useState(false);
@@ -1258,13 +1275,41 @@ export function ChatsPage() {
     }
   };
 
+  // Close vault view automatically whenever vault re-locks or no locked chats remain
+  useEffect(() => {
+    if (!vaultUnlocked || lockedChatIds.length === 0) {
+      setShowLockedVault(false);
+    }
+  }, [vaultUnlocked, lockedChatIds.length]);
+
+  const lockedChats = useMemo(
+    () => chats.filter((c) => lockedChatIds.includes(c.conversationId)),
+    [chats, lockedChatIds],
+  );
+  const lockedUnreadCount = useMemo(
+    () => lockedChats.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
+    [lockedChats],
+  );
+
   const visibleChats = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (showLockedVault && vaultUnlocked) {
+      return lockedChats.filter((c) => {
+        if (!q) return true;
+        return (
+          resolveName(c.peerUid, c.peerDisplayName).toLowerCase().includes(q) ||
+          c.peerDisplayName.toLowerCase().includes(q) ||
+          c.peerUsername.toLowerCase().includes(q) ||
+          (c.lastMessageText || '').toLowerCase().includes(q)
+        );
+      });
+    }
     return chats.filter((c) => {
+      if (lockedChatIds.includes(c.conversationId)) return false;
       if (filterMode === 'archived' && !c.archived) return false;
       if (filterMode === 'all' && c.archived) return false;
       if (filterMode === 'unread' && (c.archived || c.unreadCount <= 0)) return false;
-      if (!searchText.trim()) return true;
-      const q = searchText.trim().toLowerCase();
+      if (!q) return true;
       return (
         resolveName(c.peerUid, c.peerDisplayName).toLowerCase().includes(q) ||
         c.peerDisplayName.toLowerCase().includes(q) ||
@@ -1272,7 +1317,10 @@ export function ChatsPage() {
         (c.lastMessageText || '').toLowerCase().includes(q)
       );
     });
-  }, [chats, filterMode, searchText, aliases]);
+  }, [chats, lockedChats, lockedChatIds, showLockedVault, vaultUnlocked, filterMode, searchText, aliases]);
+
+  const activeChatIsLocked = Boolean(activeConvId && isChatLocked(activeConvId));
+  const activeChatNeedsUnlock = Boolean(activeConvId && activeChatIsLocked && !isChatUnlockedInSession(activeConvId));
 
   const clearedAtMs = activeChat?.clearedAt?.toMillis() ?? 0;
   const visibleMessages = useMemo(() => {
@@ -1298,6 +1346,7 @@ export function ChatsPage() {
   };
 
   const showSupportRow = useMemo(() => {
+    if (showLockedVault && vaultUnlocked) return false;
     if (filterMode === 'archived') return false;
     const unread = supportThread?.userUnreadCount || 0;
     if (filterMode === 'unread' && unread <= 0) return false;
@@ -1309,7 +1358,7 @@ export function ChatsPage() {
       'hackifypro'.includes(q) ||
       (supportThread?.lastMessageText || '').toLowerCase().includes(q)
     );
-  }, [filterMode, searchText, supportThread]);
+  }, [showLockedVault, vaultUnlocked, filterMode, searchText, supportThread]);
 
   const stopLiveLocation = async (targetMsgId?: string) => {
     if (liveLocWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -1633,30 +1682,97 @@ export function ChatsPage() {
               type="search"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder="Filter conversations…"
+              placeholder={showLockedVault && vaultUnlocked ? 'Search locked chats…' : 'Filter conversations…'}
               aria-label="Filter conversations"
               className="min-h-[40px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] pl-9 pr-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
             />
           </div>
-          <div className="flex gap-1 rounded-lg bg-[var(--surface-2)] p-1">
-            {(['all', 'unread', 'archived'] as const).map((tab) => (
+          {showLockedVault && vaultUnlocked ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--accent)]/12 px-2.5 py-2">
               <button
-                key={tab}
                 type="button"
-                onClick={() => setFilterMode(tab)}
-                className={`flex-1 rounded-md py-1.5 text-xs font-semibold capitalize transition ${
-                  filterMode === tab
-                    ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-                }`}
+                onClick={() => setShowLockedVault(false)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text)] hover:text-[var(--accent)]"
               >
-                {tab}
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Locked chats ({lockedChats.length})
               </button>
-            ))}
-          </div>
+              <button
+                type="button"
+                onClick={() => {
+                  lockVaultNow();
+                  setShowLockedVault(false);
+                  if (activeConvId && isChatLocked(activeConvId)) navigate('/app/chats');
+                  notify('Locked chats hidden again.');
+                }}
+                className="inline-flex items-center gap-1 rounded-md bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--surface-2)]"
+              >
+                <Lock className="h-3 w-3" />
+                Lock now
+              </button>
+            </div>
+          ) : (
+            <div className="flex gap-1 rounded-lg bg-[var(--surface-2)] p-1">
+              {(['all', 'unread', 'archived'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilterMode(tab)}
+                  className={`flex-1 rounded-md py-1.5 text-xs font-semibold capitalize transition ${
+                    filterMode === tab
+                      ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto">
+          {!showLockedVault && lockedChats.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (vaultUnlocked) {
+                  setShowLockedVault(true);
+                } else {
+                  openVerifyModal({
+                    title: 'Locked chats',
+                    subtitle: 'Enter your passcode to view your locked chats.',
+                    confirmLabel: 'Unlock',
+                    onSuccess: () => {
+                      markVaultUnlocked();
+                      setShowLockedVault(true);
+                    },
+                  });
+                }
+              }}
+              className="flex w-full items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface)]/60 px-4 py-3 text-left transition hover:bg-[var(--surface-2)]/70"
+            >
+              <span className="flex min-w-0 items-center gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent)]/12 text-[var(--accent)]">
+                  {vaultUnlocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+                </span>
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-semibold text-[var(--text)]">
+                    Locked chats
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-muted)]">
+                    {lockedChats.length} {lockedChats.length === 1 ? 'chat' : 'chats'}
+                    {vaultUnlocked ? ' · Unlocked' : ' · Tap to unlock'}
+                  </span>
+                </span>
+              </span>
+              {lockedUnreadCount > 0 && (
+                <span className="font-mono-tabular inline-flex min-w-[20px] items-center justify-center rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-fg)]">
+                  {lockedUnreadCount}
+                </span>
+              )}
+            </button>
+          )}
           {loadingChats ? (
             <div className="space-y-3 p-4">
               {[1, 2, 3].map((n) => (
@@ -1781,6 +1897,9 @@ export function ChatsPage() {
                             {c.lastMessageText || `@${c.peerUsername}`}
                           </p>
                           <span className="flex shrink-0 items-center gap-1.5">
+                            {lockedChatIds.includes(c.conversationId) && (
+                              <Lock className="h-3 w-3 text-[var(--accent)]" aria-label="Locked" />
+                            )}
                             {c.pinned && <Pin className="h-3 w-3 text-[var(--text-muted)]" aria-label="Pinned" />}
                             {c.muted && <VolumeX className="h-3 w-3 text-[var(--text-muted)]" aria-label="Muted" />}
                             {c.unreadCount > 0 && (
@@ -1850,6 +1969,40 @@ export function ChatsPage() {
               <UserPlus className="h-4 w-4" aria-hidden="true" />
               New Chat
             </button>
+          </div>
+        ) : activeChatNeedsUnlock ? (
+          <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+            <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[var(--accent)]/12 text-[var(--accent)]">
+              <Lock className="h-8 w-8" aria-hidden="true" />
+            </span>
+            <h2 className="mt-4 font-display text-xl font-bold">This chat is locked</h2>
+            <p className="mt-1.5 max-w-sm text-sm text-[var(--text-muted)]">
+              Enter your passcode to read messages and reply in this chat.
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  openVerifyModal({
+                    title: 'Unlock chat',
+                    subtitle: 'Enter your passcode to open this conversation.',
+                    confirmLabel: 'Open Chat',
+                    onSuccess: () => markChatUnlocked(activeConvId),
+                  })
+                }
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+              >
+                <Unlock className="h-4 w-4" />
+                Unlock Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/app/chats')}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 text-sm font-semibold hover:bg-[var(--surface-2)]"
+              >
+                Back to Chats
+              </button>
+            </div>
           </div>
         ) : (
           <>
@@ -1940,6 +2093,46 @@ export function ChatsPage() {
                       </button>
                       <button type="button" onClick={() => { setShowChatMenu(false); setShowWallpaperModal(true); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
                         <Palette className="h-3.5 w-3.5" /> Chat wallpaper
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowChatMenu(false);
+                          if (!activeConvId) return;
+                          const label = resolveName(
+                            activeChat.peerUid,
+                            peerProfile?.displayName || activeChat.peerDisplayName,
+                          );
+                          if (activeChatIsLocked) {
+                            openVerifyModal({
+                              title: 'Unlock chat',
+                              subtitle: `Remove lock from ${label} and move it back to Chats.`,
+                              confirmLabel: 'Unlock Chat',
+                              onSuccess: () => {
+                                removeLockedChat(activeConvId);
+                                notify('Chat unlocked and moved back to Chats.');
+                              },
+                            });
+                          } else if (!hasPasscode) {
+                            openSetupModal({
+                              purpose: 'chat_lock',
+                              chatIdToLock: activeConvId,
+                              chatName: label,
+                              onSuccess: () => {
+                                navigate('/app/chats');
+                                notify('Chat locked! Open "Locked chats" to view it.');
+                              },
+                            });
+                          } else {
+                            addLockedChat(activeConvId);
+                            navigate('/app/chats');
+                            notify('Chat locked! Open "Locked chats" to view it.');
+                          }
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10"
+                      >
+                        {activeChatIsLocked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                        {activeChatIsLocked ? 'Unlock chat' : 'Lock chat'}
                       </button>
                       <button type="button" onClick={() => void toggleChatFlag('pinned')} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--surface-2)]">
                         <Pin className="h-3.5 w-3.5" /> {activeChat.pinned ? 'Unpin chat' : 'Pin chat'}

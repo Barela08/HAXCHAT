@@ -32,6 +32,7 @@ import {
   Star,
   Sun,
   Trash2,
+  Unlock,
   Upload,
   User,
 } from 'lucide-react';
@@ -42,9 +43,11 @@ import { ChatEventLegend } from '../components/ChatEventIndicators';
 import { MessageStatusLegend } from '../components/MessageStatusIcon';
 import { PermissionsPromptModal } from '../components/PermissionsPromptModal';
 import { QrScannerModal } from '../components/QrScannerModal';
+import { useAppLock } from '../contexts/AppLockContext';
 import { useAuth } from '../contexts/AuthContext';
 import { AboutLogo } from '../components/AboutLogo';
 import { useTheme } from '../contexts/ThemeContext';
+import { AUTO_LOCK_OPTIONS, type AutoLockTimeout } from '../lib/appLock';
 import {
   fetchConsentHistory,
   getLatestConsentMap,
@@ -121,6 +124,18 @@ export function SettingsPage() {
     deleteAccount,
     logout,
   } = useAuth();
+  const {
+    config: lockConfig,
+    hasPasscode,
+    appLockEnabled,
+    lockedChatIds,
+    lockAppNow,
+    setAppLockEnabled,
+    setAutoLockTimeout,
+    disableAllLocks,
+    openSetupModal,
+    openVerifyModal,
+  } = useAppLock();
   const { preference, setPreference } = useTheme();
   const navigate = useNavigate();
   const { section: routeSection } = useParams<{ section?: string }>();
@@ -812,7 +827,7 @@ export function SettingsPage() {
     { id: 'account', label: 'Account', icon: User },
     { id: 'privacy', label: 'Privacy', icon: Shield },
     { id: 'permissions', label: 'Permissions', icon: KeyRound },
-    { id: 'security', label: 'Security', icon: Lock },
+    { id: 'security', label: 'App Lock & Security', icon: Lock },
     { id: 'appearance', label: 'Appearance', icon: Sun },
     { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'storage', label: 'Storage', icon: HardDrive },
@@ -1280,34 +1295,192 @@ export function SettingsPage() {
           )}
 
           {section === 'security' && (
-            <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-              <h2 className="font-display text-lg font-bold">Security & Session</h2>
-              <div className="space-y-3 text-sm text-[var(--text-muted)]">
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
-                  <p className="font-semibold text-[var(--text)]">Message Privacy</p>
-                  <p className="mt-1 text-xs leading-relaxed">
-                    Private messages are transmitted over HTTPS and restricted strictly to conversation participants.
-                  </p>
+            <div className="space-y-6">
+              {/* App Lock Controls */}
+              <div className="space-y-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)]/14 text-[var(--accent)]">
+                      <Lock className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div>
+                      <h2 className="font-display text-lg font-bold">App Lock</h2>
+                      <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                        Protect HAXCHAT with a quick 4–6 digit PIN or custom password on this device.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!appLockEnabled) {
+                        if (hasPasscode) {
+                          setAppLockEnabled(true);
+                          flash('App Lock turned ON.');
+                        } else {
+                          openSetupModal({
+                            purpose: 'app_lock',
+                            onSuccess: () => flash('App Lock is now ON!'),
+                          });
+                        }
+                      } else {
+                        openVerifyModal({
+                          title: 'Turn off App Lock',
+                          subtitle: 'Confirm your current passcode to disable App Lock.',
+                          confirmLabel: 'Turn Off',
+                          onSuccess: () => {
+                            setAppLockEnabled(false);
+                            flash('App Lock turned OFF.');
+                          },
+                        });
+                      }
+                    }}
+                    className={`min-h-[40px] shrink-0 rounded-xl px-4 text-xs font-bold transition ${
+                      appLockEnabled
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]'
+                        : 'border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    {appLockEnabled ? 'ON · Turn Off' : 'OFF · Turn On'}
+                  </button>
                 </div>
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
-                  <p className="font-semibold text-[var(--text)]">Email Verification</p>
-                  <p className="mt-1 text-xs">
-                    {user?.email} — {user?.emailVerified ? 'Verified' : 'Not verified'}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
-                  <p className="font-semibold text-[var(--text)]">Current Device</p>
-                  <p className="mt-1 break-all text-xs">{navigator.userAgent}</p>
-                </div>
+
+                {(appLockEnabled || hasPasscode) && (
+                  <div className="space-y-4 border-t border-[var(--border-subtle)] pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <label htmlFor="auto-lock-select" className="text-sm font-semibold text-[var(--text)]">
+                          Auto-lock timer
+                        </label>
+                        <p className="text-xs text-[var(--text-muted)]">
+                          {AUTO_LOCK_OPTIONS.find((o) => o.value === lockConfig.autoLockTimeout)?.description}
+                        </p>
+                      </div>
+                      <select
+                        id="auto-lock-select"
+                        value={lockConfig.autoLockTimeout}
+                        onChange={(e) => {
+                          setAutoLockTimeout(e.target.value as AutoLockTimeout);
+                          flash('Auto-lock timer updated.');
+                        }}
+                        className="min-h-[40px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-medium"
+                      >
+                        {AUTO_LOCK_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {appLockEnabled && (
+                        <button
+                          type="button"
+                          onClick={lockAppNow}
+                          className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          Lock App Now
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          openVerifyModal({
+                            title: 'Verify Passcode',
+                            subtitle: 'Enter your current passcode to set a new one.',
+                            confirmLabel: 'Continue',
+                            onSuccess: () => {
+                              openSetupModal({
+                                purpose: 'change',
+                                onSuccess: () => flash('Lock passcode updated.'),
+                              });
+                            },
+                          });
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-xs font-semibold hover:border-[var(--accent)]"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        Change {lockConfig.mode === 'pin' ? 'PIN' : 'Password'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          openVerifyModal({
+                            title: 'Remove All Locks',
+                            subtitle: 'This turns off App Lock and unlocks every locked chat on this device.',
+                            confirmLabel: 'Remove Locks',
+                            onSuccess: () => {
+                              disableAllLocks();
+                              flash('App Lock and all chat locks removed.');
+                            },
+                          });
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-4 text-xs font-semibold text-[var(--danger)]"
+                      >
+                        <Unlock className="h-3.5 w-3.5" />
+                        Reset Lock Passcode
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => void logout().then(() => navigate('/login'))}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--border)] px-5 text-sm font-semibold hover:bg-[var(--surface-2)]"
-              >
-                <LogOut className="h-4 w-4" />
-                Sign Out
-              </button>
+
+              {/* Chat Lock Info & Quick Status */}
+              <div className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base font-bold">Chat Lock</h2>
+                    <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                      {lockedChatIds.length === 0
+                        ? 'No locked chats yet. Open any chat, tap the ⋮ menu, and select "Lock chat".'
+                        : `${lockedChatIds.length} locked ${lockedChatIds.length === 1 ? 'chat' : 'chats'} hidden safely inside the "Locked chats" section in Chats.`}
+                    </p>
+                  </div>
+                  <Link
+                    to="/app/chats"
+                    className="inline-flex min-h-[38px] shrink-0 items-center rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-xs font-semibold hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  >
+                    Open Chats →
+                  </Link>
+                </div>
+                <p className="rounded-xl bg-[var(--bg)] px-3.5 py-2.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  Locked chats hide message previews in notifications and use the same passcode as App Lock.
+                  {hasPasscode ? ` Current mode: ${lockConfig.mode === 'pin' ? 'PIN' : 'Password'}.` : ''}
+                </p>
+              </div>
+
+              {/* Existing Session & Account Security */}
+              <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <h2 className="font-display text-lg font-bold">Security & Session</h2>
+                <div className="space-y-3 text-sm text-[var(--text-muted)]">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
+                    <p className="font-semibold text-[var(--text)]">Message Privacy</p>
+                    <p className="mt-1 text-xs leading-relaxed">
+                      Private messages are transmitted over HTTPS and restricted strictly to conversation participants.
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
+                    <p className="font-semibold text-[var(--text)]">Email Verification</p>
+                    <p className="mt-1 text-xs">
+                      {user?.email} — {user?.emailVerified ? 'Verified' : 'Not verified'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4">
+                    <p className="font-semibold text-[var(--text)]">Current Device</p>
+                    <p className="mt-1 break-all text-xs">{navigator.userAgent}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void logout().then(() => navigate('/login'))}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--border)] px-5 text-sm font-semibold hover:bg-[var(--surface-2)]"
+                >
+                  <LogOut className="h-4 w-4" />
+                  Sign Out
+                </button>
+              </div>
             </div>
           )}
 

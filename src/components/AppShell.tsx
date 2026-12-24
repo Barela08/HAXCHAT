@@ -4,6 +4,7 @@ import {
   CircleDashed,
   Laptop,
   LifeBuoy,
+  Lock,
   LogOut,
   Megaphone,
   MessageSquare,
@@ -18,8 +19,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useAppLock } from '../contexts/AppLockContext';
 import { useAuth } from '../contexts/AuthContext';
 import { CallProvider } from '../contexts/CallContext';
+import { isChatIdLocked } from '../lib/appLock';
 import { db } from '../lib/firebase';
 import {
   hasPermissionsSetupCompleted,
@@ -57,6 +60,7 @@ const MOBILE_NAV_ITEMS = [
 
 export function AppShell() {
   const { user, profile, privateInfo, authReady, needsProfileSetup, logout } = useAuth();
+  const { appLockEnabled, isAppLocked, lockAppNow } = useAppLock();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -230,13 +234,14 @@ export function AppShell() {
             continue;
           }
           const tsKey = chat.updatedAt?.toMillis?.() ?? 0;
+          const chatIsLocked = isChatIdLocked(uid, chat.conversationId);
           dispatchAlert({
             dedupeKey: `msg_${chat.conversationId}_${tsKey}`,
             tag: `chat_${chat.conversationId}`,
-            title: chat.peerDisplayName || `@${chat.peerUsername}`,
-            body: chat.lastMessageText || 'New message',
+            title: chatIsLocked || isAppLocked ? 'HAXCHAT' : chat.peerDisplayName || `@${chat.peerUsername}`,
+            body: chatIsLocked || isAppLocked ? 'New locked message' : chat.lastMessageText || 'New message',
             targetPath: `/app/chats/${chat.conversationId}`,
-            photoURL: chat.peerPhotoURL,
+            photoURL: chatIsLocked || isAppLocked ? undefined : chat.peerPhotoURL,
             conversationId: chat.conversationId,
             isMessage: true,
           });
@@ -283,6 +288,7 @@ export function AppShell() {
     privateInfo?.notificationSettings?.messagePreview,
     privateInfo?.notificationSettings?.vibration,
     privateInfo?.notificationSettings?.sound,
+    isAppLocked,
     location.pathname,
     navigate,
   ]);
@@ -481,7 +487,22 @@ export function AppShell() {
                       <MenuLink to="/app/blocked" icon={Ban} label="Blocked Users" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/linked-devices" icon={Laptop} label="Linked Devices" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/help" icon={LifeBuoy} label="Help & Support" onClick={() => setMenuOpen(false)} />
+                      <MenuLink to="/app/settings/security" icon={Lock} label="App Lock & Security" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/settings" icon={Settings} label="Settings" onClick={() => setMenuOpen(false)} />
+                      {appLockEnabled && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            lockAppNow();
+                          }}
+                          className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 text-sm font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10"
+                        >
+                          <Lock className="h-4 w-4" />
+                          Lock App Now
+                        </button>
+                      )}
                       <button
                         type="button"
                         role="menuitem"
