@@ -12,7 +12,6 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
 import {
   ChevronLeft,
   ChevronRight,
@@ -48,7 +47,8 @@ import {
 } from '../components/StoryPrivacyModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useContactAliases } from '../lib/contactAliases';
-import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { hardDeleteMedia, hardDeleteUpdate, isSupabaseConfigured, uploadMediaToSupabase } from '../lib/dataService';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { compressImageToDataUrl } from '../lib/media';
 import {
   sanitizeFileName,
@@ -66,6 +66,7 @@ import {
   STORY_QUICK_REACTIONS,
   type PresetAudioHandle,
 } from '../lib/storyStudio';
+import { mirrorRecordToSupabase } from '../lib/supabaseMirror';
 import type { Story, StoryAudience, StoryReply, StoryView, UserChatMeta } from '../lib/types';
 import { formatRelativeTime, generateSafeId, STORY_TEXT_MAX } from '../lib/validation';
 
@@ -221,7 +222,15 @@ async function trimAndCompressVideo(
   if (!preferredMime) return { ok: false, reason: 'unsupported' };
 
   const normalizedMime = normalizeStoryVideoMime(file);
-  const url = URL.createObjectURL(new Blob([file], { type: normalizedMime }));
+  let sourceBlob: Blob = new Blob([file], { type: normalizedMime });
+  try {
+    // Reading bytes into memory resolves Android Chrome content:// URI playback issues
+    const buf = await file.arrayBuffer();
+    sourceBlob = new Blob([buf], { type: normalizedMime });
+  } catch {
+    // Fallback to direct File-backed blob
+  }
+  const url = URL.createObjectURL(sourceBlob);
   const video = document.createElement('video');
   video.muted = !options.includeAudio;
   video.volume = options.includeAudio ? 1 : 0;
@@ -415,7 +424,7 @@ export function UpdatesPage() {
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
-  const [videoPreviewFallbackStage, setVideoPreviewFallbackStage] = useState<0 | 1 | 2 | 3>(0);
+  const [videoPreviewFallbackStage, setVideoPreviewFallbackStage] = useState<0 | 1 | 2 | 3 | 4>(0);
   const [videoPreviewError, setVideoPreviewError] = useState(false);
   const [videoTranscoding, setVideoTranscoding] = useState(false);
   const [previewPaused, setPreviewPaused] = useState(false);
@@ -1042,14 +1051,39 @@ export function UpdatesPage() {
 
   const handlePreviewVideoError = () => {
     if (!videoFile || videoTranscoding) return;
+    const sourceFile = videoFile;
 
-    // Stage 0 -> Stage 1: automatically convert HEVC/H.265/MOV/MKV/3GP to H.264 MP4 on the server for instant autoplay
-    if (videoPreviewFallbackStage === 0 && user) {
+    // Stage 0 -> Stage 1: copy bytes into a fresh ArrayBuffer-backed Blob with normalized MIME
+    // (fixes Android Chrome gallery content:// URI and missing MIME preview errors immediately)
+    if (videoPreviewFallbackStage === 0) {
       setVideoPreviewFallbackStage(1);
+      setVideoPreviewError(false);
+      setCreateError(null);
+      void sourceFile
+        .arrayBuffer()
+        .then((buf) => {
+          const freshBlob = new Blob([buf], { type: normalizeStoryVideoMime(sourceFile) });
+          const freshUrl = URL.createObjectURL(freshBlob);
+          if (activeObjectUrlRef.current && activeObjectUrlRef.current.startsWith('blob:')) {
+            URL.revokeObjectURL(activeObjectUrlRef.current);
+          }
+          activeObjectUrlRef.current = freshUrl;
+          setVideoPreviewUrl(freshUrl);
+          setPreviewPaused(false);
+        })
+        .catch(() => {
+          setVideoPreviewFallbackStage(2);
+          setVideoPreviewError(true);
+        });
+      return;
+    }
+
+    // Stage 1 -> Stage 2: automatically convert HEVC/H.265/MOV/MKV/3GP to H.264 MP4 on the server for instant autoplay
+    if (videoPreviewFallbackStage === 1 && user) {
+      setVideoPreviewFallbackStage(2);
       setVideoTranscoding(true);
       setVideoPreviewError(false);
       setCreateError(null);
-      const sourceFile = videoFile;
       void requestServerVideoTranscode(sourceFile, 'preview', () => user.getIdToken())
         .then((converted) => {
           setVideoTranscoding(false);
@@ -1066,36 +1100,36 @@ export function UpdatesPage() {
             setPreviewPaused(false);
             return;
           }
-          // Server transcode unavailable -> try raw FileReader data URL fallback for small clips
-          if (sourceFile.size <= 4 * 1024 * 1024) {
-            setVideoPreviewFallbackStage(2);
+          // Server transcode unavailable -> try raw FileReader data URL fallback for clips <= 6 MB
+          if (sourceFile.size <= 6 * 1024 * 1024) {
+            setVideoPreviewFallbackStage(3);
             void readBlobAsDataUrl(sourceFile, normalizeStoryVideoMime(sourceFile))
               .then((dataUrl) => setVideoPreviewUrl(dataUrl))
               .catch(() => {
-                setVideoPreviewFallbackStage(3);
+                setVideoPreviewFallbackStage(4);
                 setVideoPreviewError(true);
               });
           } else {
-            setVideoPreviewFallbackStage(3);
+            setVideoPreviewFallbackStage(4);
             setVideoPreviewError(true);
           }
         });
       return;
     }
 
-    // Stage 1 -> Stage 2: fallback data URL retry if transcoded blob somehow triggers error
-    if (videoPreviewFallbackStage === 1 && videoFile.size <= 4 * 1024 * 1024) {
-      setVideoPreviewFallbackStage(2);
-      void readBlobAsDataUrl(videoFile, normalizeStoryVideoMime(videoFile))
+    // Stage 2 -> Stage 3: fallback data URL retry if transcoded blob somehow triggers error
+    if (videoPreviewFallbackStage === 2 && sourceFile.size <= 6 * 1024 * 1024) {
+      setVideoPreviewFallbackStage(3);
+      void readBlobAsDataUrl(sourceFile, normalizeStoryVideoMime(sourceFile))
         .then((dataUrl) => setVideoPreviewUrl(dataUrl))
         .catch(() => {
-          setVideoPreviewFallbackStage(3);
+          setVideoPreviewFallbackStage(4);
           setVideoPreviewError(true);
         });
       return;
     }
 
-    setVideoPreviewFallbackStage(3);
+    setVideoPreviewFallbackStage(4);
     setVideoPreviewError(true);
   };
 
@@ -1123,37 +1157,32 @@ export function UpdatesPage() {
     if (mediaInputRef.current) mediaInputRef.current.value = '';
   };
 
-  const uploadMediaToStorage = (
-    storyId: string,
+  /**
+   * Uploads story video/media EXCLUSIVELY to Supabase Storage (`haxchat-media` bucket).
+   * Firebase Storage is never used.
+   */
+  const uploadMediaToStorage = async (
+    _storyId: string,
     file: File,
     contentType: string,
   ): Promise<{ downloadUrl: string; storagePath: string }> => {
-    const safeName = sanitizeFileName(file.name);
-    const storagePath = `users/${uid}/stories/${storyId}_video_${safeName}`;
-    const storageRef = ref(storage, storagePath);
-    const task = uploadBytesResumable(storageRef, file, { contentType });
-
-    return new Promise((resolve, reject) => {
-      task.on(
-        'state_changed',
-        (snap) => {
-          if (snap.totalBytes > 0) {
-            setUploadPct(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
-          }
-        },
-        (err) => {
-          reject(err);
-        },
-        async () => {
-          try {
-            const downloadUrl = await getDownloadURL(task.snapshot.ref);
-            resolve({ downloadUrl, storagePath });
-          } catch (err) {
-            reject(err);
-          }
-        },
-      );
+    if (!isSupabaseConfigured()) {
+      throw Object.assign(new Error('Supabase Storage (haxchat-media) is not configured yet.'), {
+        code: 'storage/bucket-not-found',
+      });
+    }
+    setUploadPct(25);
+    const uploaded = await uploadMediaToSupabase({
+      file,
+      fileName: sanitizeFileName(file.name),
+      contentType,
+      folder: 'updates',
     });
+    setUploadPct(95);
+    return {
+      downloadUrl: uploaded.media_url,
+      storagePath: uploaded.media_path,
+    };
   };
 
   const handleCreateStory = async (e: FormEvent) => {
@@ -1243,100 +1272,136 @@ export function UpdatesPage() {
         }
 
         payload.mediaMimeType = vMime;
-        let inlineSaved = false;
-        if (fileToUpload.size <= MAX_INLINE_STORY_VIDEO_BYTES) {
+        let mediaSaved = false;
+
+        // 1. Primary: Upload directly to Supabase Storage (`haxchat-media` bucket) whenever configured.
+        //    Handles up to 50 MB videos (including HEVC/MOV/3GP) instantly with zero compression errors.
+        if (isSupabaseConfigured()) {
+          setUploadStatusLabel('Uploading to Supabase Storage…');
+          try {
+            const uploadedVideo = await uploadMediaToStorage(storyId, fileToUpload, vMime);
+            payload.videoUrl = uploadedVideo.downloadUrl;
+            payload.storagePath = uploadedVideo.storagePath;
+            mediaSaved = true;
+            setUploadPct(100);
+          } catch (storageErr) {
+            if (!isStorageUnavailableError(storageErr)) {
+              throw storageErr;
+            }
+          }
+        }
+
+        // 2. Preview fallback (when Supabase Storage isn't configured yet): direct inline data URL for clips <= 650 KB
+        if (!mediaSaved && fileToUpload.size <= MAX_INLINE_STORY_VIDEO_BYTES) {
           setUploadStatusLabel('Preparing video…');
           setUploadPct(80);
           const inlineUrl = await readBlobAsDataUrl(fileToUpload, vMime);
           if (inlineUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
             payload.videoUrl = inlineUrl;
-            inlineSaved = true;
+            mediaSaved = true;
             setUploadPct(100);
           }
         }
 
-        if (!inlineSaved) {
-          setUploadStatusLabel('Uploading video…');
-          try {
-            const uploadedVideo = await uploadMediaToStorage(storyId, fileToUpload, vMime);
-            payload.videoUrl = uploadedVideo.downloadUrl;
-            payload.storagePath = uploadedVideo.storagePath;
-          } catch (storageErr) {
-            if (!isStorageUnavailableError(storageErr)) {
-              throw storageErr;
+        // 3. Server-side ffmpeg H.264 inline compression (converts HEVC/H.265/MOV/MKV/3GP/MP4 to compact MP4)
+        if (!mediaSaved && user) {
+          setUploadStatusLabel('Optimizing video…');
+          setUploadPct(35);
+          const serverInline = await requestServerVideoTranscode(fileToUpload, 'inline', () => user.getIdToken());
+          if (serverInline && serverInline.file.size <= MAX_INLINE_STORY_VIDEO_BYTES) {
+            const compressedDataUrl = await readBlobAsDataUrl(serverInline.file, 'video/mp4');
+            if (compressedDataUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
+              payload.mediaMimeType = 'video/mp4';
+              if (serverInline.durationSec > 0) payload.durationSec = serverInline.durationSec;
+              payload.videoUrl = compressedDataUrl;
+              mediaSaved = true;
+              setUploadPct(100);
             }
-            // Cloud Storage not ready: first try fast server-side ffmpeg H.264 compression (supports HEVC/H.265/MOV/MKV/3GP)
-            if (user) {
-              setUploadStatusLabel('Optimizing video…');
-              setUploadPct(28);
-              const serverInline = await requestServerVideoTranscode(fileToUpload, 'inline', () => user.getIdToken());
-              if (serverInline && serverInline.file.size <= MAX_INLINE_STORY_VIDEO_BYTES) {
-                const compressedDataUrl = await readBlobAsDataUrl(serverInline.file, 'video/mp4');
-                if (compressedDataUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
-                  payload.mediaMimeType = 'video/mp4';
-                  if (serverInline.durationSec > 0) payload.durationSec = serverInline.durationSec;
-                  payload.videoUrl = compressedDataUrl;
-                  inlineSaved = true;
-                  setUploadPct(100);
-                }
-              }
-            }
+          }
+        }
 
-            // Fallback: browser multi-pass trim & compress when server transcode endpoint isn't available
-            if (!inlineSaved) {
-              const passes = [
-                { maxDim: 480, fps: 18, bitrateFactor: 0.68, includeAudio: videoDurationSec > 0 && videoDurationSec <= 12, label: 'Optimizing video…' },
-                { maxDim: 360, fps: 14, bitrateFactor: 0.5, includeAudio: false, label: 'Compressing video…' },
-                { maxDim: 280, fps: 12, bitrateFactor: 0.36, includeAudio: false, label: 'Compressing further…' },
-              ];
-              let lastReason: 'unsupported' | 'decode_error' | 'too_large' = 'too_large';
-              for (const pass of passes) {
-                setUploadStatusLabel(needsTrim ? 'Trimming & optimizing…' : pass.label);
-                setUploadPct(12);
-                const compressed = await trimAndCompressVideo(fileToUpload, {
-                  maxDurationSec: MAX_STORY_VIDEO_SECONDS,
-                  maxBytes: MAX_INLINE_STORY_VIDEO_BYTES,
-                  maxDim: pass.maxDim,
-                  fps: pass.fps,
-                  bitrateFactor: pass.bitrateFactor,
-                  includeAudio: pass.includeAudio,
-                  onProgress: (pct) => setUploadPct(pct),
-                });
-                if (compressed.ok) {
-                  const compressedDataUrl = await readBlobAsDataUrl(compressed.blob, compressed.mimeType);
-                  if (compressedDataUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
-                    payload.mediaMimeType = compressed.mimeType;
-                    payload.durationSec = compressed.durationSec;
-                    payload.videoUrl = compressedDataUrl;
-                    inlineSaved = true;
-                    setUploadPct(100);
-                    break;
-                  }
-                  lastReason = 'too_large';
-                } else {
-                  lastReason = compressed.reason;
-                  if (compressed.reason === 'decode_error' || compressed.reason === 'unsupported') {
-                    break;
-                  }
-                }
+        // 4. Browser multi-pass trim & compress fallback when server transcode isn't available
+        if (!mediaSaved) {
+          const passes = [
+            { maxDim: 480, fps: 18, bitrateFactor: 0.68, includeAudio: videoDurationSec > 0 && videoDurationSec <= 12, label: 'Optimizing video…' },
+            { maxDim: 360, fps: 14, bitrateFactor: 0.5, includeAudio: false, label: 'Compressing video…' },
+            { maxDim: 280, fps: 12, bitrateFactor: 0.36, includeAudio: false, label: 'Compressing further…' },
+          ];
+          let lastReason: 'unsupported' | 'decode_error' | 'too_large' = 'too_large';
+          for (const pass of passes) {
+            setUploadStatusLabel(needsTrim ? 'Trimming & optimizing…' : pass.label);
+            setUploadPct(12);
+            const compressed = await trimAndCompressVideo(fileToUpload, {
+              maxDurationSec: MAX_STORY_VIDEO_SECONDS,
+              maxBytes: MAX_INLINE_STORY_VIDEO_BYTES,
+              maxDim: pass.maxDim,
+              fps: pass.fps,
+              bitrateFactor: pass.bitrateFactor,
+              includeAudio: pass.includeAudio,
+              onProgress: (pct) => setUploadPct(pct),
+            });
+            if (compressed.ok) {
+              const compressedDataUrl = await readBlobAsDataUrl(compressed.blob, compressed.mimeType);
+              if (compressedDataUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
+                payload.mediaMimeType = compressed.mimeType;
+                payload.durationSec = compressed.durationSec;
+                payload.videoUrl = compressedDataUrl;
+                mediaSaved = true;
+                setUploadPct(100);
+                break;
               }
-              if (!inlineSaved) {
-                if (lastReason === 'decode_error') {
-                  throw new Error(
-                    `Could not convert "${videoFile.name}" (${formatFileSize(videoFile.size)}) automatically. Try a standard H.264 MP4 clip or enable Firebase Storage.`,
-                  );
-                }
-                throw new Error(
-                  `This video (${formatFileSize(videoFile.size)}${videoDurationSec > 0 ? `, ${formatClipDuration(videoDurationSec)}` : ''}) exceeds the free inline limit without Firebase Storage enabled. Try a shorter clip or enable Firebase Storage.`,
-                );
+              lastReason = 'too_large';
+            } else {
+              lastReason = compressed.reason;
+              if (compressed.reason === 'decode_error' || compressed.reason === 'unsupported') {
+                break;
               }
             }
+          }
+          if (!mediaSaved) {
+            if (lastReason === 'decode_error') {
+              throw new Error(
+                `Could not preview or compress "${videoFile.name}" (${formatFileSize(videoFile.size)}) in this browser. Configure Supabase Storage (haxchat-media) on Vercel to upload any video directly without compression, or pick a smaller H.264 MP4 clip.`,
+              );
+            }
+            throw new Error(
+              `This video (${formatFileSize(videoFile.size)}${videoDurationSec > 0 ? `, ${formatClipDuration(videoDurationSec)}` : ''}) exceeds the 650 KB inline limit. Configure Supabase Storage (haxchat-media) on Vercel to upload videos up to 50 MB.`,
+            );
           }
         }
       }
 
       setUploadStatusLabel('Publishing…');
       await setDoc(doc(db, 'stories', storyId), payload);
+
+      // Non-blocking mirror to Supabase PostgreSQL `updates` table
+      const nowIso = new Date().toISOString();
+      const expIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      void mirrorRecordToSupabase('updates', {
+        id: storyId,
+        author_uid: uid,
+        author_username: profile.username,
+        author_display_name: profile.displayName,
+        author_photo_url: typeof profile.photoURL === 'string' && profile.photoURL.length <= 450_000 ? profile.photoURL : null,
+        story_type: storyType,
+        text: text.trim().slice(0, STORY_TEXT_MAX),
+        background_color: bgPreset.solidColor,
+        media_url: (payload.videoUrl as string | undefined) || (payload.imageDataUrl as string | undefined) || null,
+        media_path: (payload.storagePath as string | undefined) || null,
+        media_mime: (payload.mediaMimeType as string | undefined) || null,
+        gradient: bgPreset.id,
+        font_style: 'display',
+        media_filter: 'none',
+        text_position: storyType === 'text' ? 'center' : 'bottom',
+        duration_sec: effectiveDuration,
+        audience: audienceFields.audience,
+        allowed_uids: audienceFields.allowedUids || [],
+        excluded_uids: audienceFields.excludedUids || [],
+        created_at: nowIso,
+        expires_at: expIso,
+        updated_at: nowIso,
+      });
+
       const localStory: Story = {
         ...(payload as unknown as Story),
         createdAt: Timestamp.now(),
@@ -1361,7 +1426,7 @@ export function UpdatesPage() {
         );
       } else if (isStorageUnavailableError(err)) {
         setCreateError(
-          'Cloud video storage is not active yet. Please pick a lighter video clip or a photo to publish immediately.',
+          'Supabase Storage (haxchat-media) is not active yet. Set VITE_SUPABASE_URL, SUPABASE_URL, and SUPABASE_SECRET_KEY on Vercel to upload full videos.',
         );
       } else {
         setCreateError(err instanceof Error ? err.message : 'Unable to publish update.');
@@ -1377,6 +1442,14 @@ export function UpdatesPage() {
     if (story.authorUid !== uid) return;
     try {
       await deleteDoc(doc(db, 'stories', story.storyId));
+      // Hard delete from Firebase RTDB, Supabase PostgreSQL, and Supabase Storage (`haxchat-media`)
+      void hardDeleteUpdate({
+        updateId: story.storyId,
+        mediaPath: story.storagePath,
+      });
+      if (story.audioStoragePath) {
+        void hardDeleteMedia(story.audioStoragePath);
+      }
       setOptimisticStories((prev) => prev.filter((s) => s.storyId !== story.storyId));
       setActiveStory(null);
     } catch (err) {
@@ -1997,9 +2070,11 @@ export function UpdatesPage() {
                 <p className="max-w-full truncate text-sm font-semibold text-white">
                   {videoFile?.name || 'No video selected'}
                 </p>
-                <p className="text-xs leading-relaxed text-white/70">
+                <p className="text-xs leading-relaxed text-white/75">
                   {videoPreviewError
-                    ? 'Could not play this video format automatically. Please choose another MP4/WebM clip.'
+                    ? isSupabaseConfigured()
+                      ? 'Live preview is unavailable for this phone codec in this browser, but you can still tap Publish to upload it directly to Supabase Storage.'
+                      : 'This video codec could not be previewed automatically. Tap Publish to optimize it, or choose a standard H.264 MP4/WebM clip.'
                     : 'Tap below to choose a video clip for your 24-hour update.'}
                 </p>
                 <button
