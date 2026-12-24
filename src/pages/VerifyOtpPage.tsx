@@ -75,7 +75,12 @@ export function VerifyOtpPage() {
   useEffect(() => {
     let active = true;
     fetch('/api/otp/status')
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Status check failed'))))
+      .then((res) => {
+        const ct = res.headers.get('content-type') || '';
+        return res.ok && ct.includes('application/json')
+          ? res.json()
+          : Promise.reject(new Error('Status check unavailable'));
+      })
       .then((data: OtpStatusResponse) => {
         if (active) setSmtpStatus(data);
       })

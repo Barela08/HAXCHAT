@@ -12,7 +12,16 @@ const FIREBASE_USERS_URL =
   'https://console.firebase.google.com/project/haxchat-855fb/authentication/users';
 
 export function AdminLoginPage() {
-  const { user, isAdmin, adminChecking, loginWithEmail, loginWithGoogle, logAdminAudit } = useAuth();
+  const {
+    user,
+    isAdmin,
+    adminChecking,
+    loginWithEmail,
+    loginWithGoogle,
+    resendVerificationEmail,
+    refreshUser,
+    logAdminAudit,
+  } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -20,6 +29,8 @@ export function AdminLoginPage() {
   const [showPass, setShowPass] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -27,6 +38,44 @@ export function AdminLoginPage() {
       navigate('/admin/dashboard', { replace: true });
     }
   }, [user, isAdmin, adminChecking, navigate]);
+
+  useEffect(() => {
+    if (!user || user.emailVerified) return;
+    const id = window.setInterval(() => {
+      void refreshUser().catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [user, refreshUser]);
+
+  const handleSendVerification = async () => {
+    setError(null);
+    setVerifyNotice(null);
+    setVerifyBusy(true);
+    try {
+      await resendVerificationEmail();
+      setVerifyNotice('Verification email sent to your inbox. Open the link (check Spam/Promotions too), and this screen will unlock automatically.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send verification email.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    setError(null);
+    setVerifyNotice(null);
+    setVerifyBusy(true);
+    try {
+      const verified = await refreshUser();
+      if (!verified) {
+        setVerifyNotice('Email is not verified yet. Click the verification link in your inbox first, then tap Check Again.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to refresh verification status.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -100,6 +149,11 @@ export function AdminLoginPage() {
 
           <div className="mt-5">
             {error && <AuthErrorAlert message={error} showConsoleLink />}
+            {verifyNotice && (
+              <div role="status" className="mb-4 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 p-3 text-xs leading-relaxed text-[var(--text)]">
+                {verifyNotice}
+              </div>
+            )}
             {isInvalidCred && (
               <div className="mb-4 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-xs leading-relaxed text-[var(--text-muted)]">
                 You can sign in instantly with <strong>Continue with Google</strong> using your authorized admin email, or make sure the account exists inside Firebase Authentication with Email/Password sign-in enabled.{' '}
@@ -115,17 +169,29 @@ export function AdminLoginPage() {
               </div>
             )}
             {user && !adminChecking && !isAdmin && (
-              <div role="alert" className="mb-4 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] p-3 text-xs text-[var(--danger)]">
+              <div role="alert" className="mb-4 space-y-2.5 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] p-3.5 text-xs text-[var(--danger)]">
                 <p>
                   Signed in as <strong>{user.email}</strong>, which is {!user.emailVerified ? 'not yet email-verified' : 'not authorized for admin access'}.
                 </p>
                 {!user.emailVerified && (
-                  <Link
-                    to="/verify-otp"
-                    className="mt-2 inline-block font-semibold text-[var(--text)] underline"
-                  >
-                    Verify this email address
-                  </Link>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={verifyBusy}
+                      onClick={() => void handleSendVerification()}
+                      className="inline-flex min-h-[36px] items-center justify-center rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                    >
+                      {verifyBusy ? 'Sending…' : 'Send Verification Email'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={verifyBusy}
+                      onClick={() => void handleRefreshVerification()}
+                      className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-60"
+                    >
+                      Check Again
+                    </button>
+                  </div>
                 )}
               </div>
             )}

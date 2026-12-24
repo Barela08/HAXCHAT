@@ -33,9 +33,12 @@ const ADMIN_NAV = [
 ] as const;
 
 export function AdminShell() {
-  const { user, authReady, isAdmin, adminChecking, logout } = useAuth();
+  const { user, authReady, isAdmin, adminChecking, logout, resendVerificationEmail, refreshUser } = useAuth();
   const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
+  const [verifyErr, setVerifyErr] = useState<string | null>(null);
 
   if (!authReady || (user && adminChecking)) {
     return (
@@ -53,6 +56,36 @@ export function AdminShell() {
   }
 
   if (!user.emailVerified || !isAdmin) {
+    const handleSendVerify = async () => {
+      setVerifyErr(null);
+      setVerifyMsg(null);
+      setVerifyBusy(true);
+      try {
+        await resendVerificationEmail();
+        setVerifyMsg('Verification email sent. Check your inbox (and Spam/Promotions), click the link, then tap Check Again.');
+      } catch (err) {
+        setVerifyErr(err instanceof Error ? err.message : 'Could not send verification email.');
+      } finally {
+        setVerifyBusy(false);
+      }
+    };
+
+    const handleRefreshVerify = async () => {
+      setVerifyErr(null);
+      setVerifyMsg(null);
+      setVerifyBusy(true);
+      try {
+        const verified = await refreshUser();
+        if (!verified) {
+          setVerifyMsg('Still waiting for verification. Open the link in your email inbox first, then try again.');
+        }
+      } catch (err) {
+        setVerifyErr(err instanceof Error ? err.message : 'Could not refresh verification status.');
+      } finally {
+        setVerifyBusy(false);
+      }
+    };
+
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-4 text-[var(--text)]">
         <div className="w-full max-w-md rounded-2xl border border-[var(--danger)]/40 bg-[var(--surface)] p-6 text-center">
@@ -60,17 +93,39 @@ export function AdminShell() {
           <h1 className="mt-3 font-display text-xl font-bold">Access Restricted</h1>
           <p className="mt-2 text-sm leading-relaxed text-[var(--text-muted)]">
             {!user.emailVerified
-              ? 'Your administrator email address must be verified before opening the console.'
+              ? `Your administrator email (${user.email}) must be verified before opening the console.`
               : `The signed-in account (${user.email}) is not authorized to access the HAXCHAT Admin Panel.`}
           </p>
+          {verifyMsg && (
+            <p className="mt-3 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 py-2 text-xs text-[var(--text)]">
+              {verifyMsg}
+            </p>
+          )}
+          {verifyErr && (
+            <p className="mt-3 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger)]">
+              {verifyErr}
+            </p>
+          )}
           <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
             {!user.emailVerified && (
-              <Link
-                to="/verify-otp"
-                className="flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
-              >
-                Verify Email
-              </Link>
+              <>
+                <button
+                  type="button"
+                  disabled={verifyBusy}
+                  onClick={() => void handleSendVerify()}
+                  className="flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                >
+                  {verifyBusy ? 'Please wait…' : 'Send Verification Email'}
+                </button>
+                <button
+                  type="button"
+                  disabled={verifyBusy}
+                  onClick={() => void handleRefreshVerify()}
+                  className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[var(--accent)]/50 bg-[var(--accent)]/10 text-sm font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/15 disabled:opacity-60"
+                >
+                  I&apos;ve Verified — Check Again
+                </button>
+              </>
             )}
             <Link
               to="/app/chats"
