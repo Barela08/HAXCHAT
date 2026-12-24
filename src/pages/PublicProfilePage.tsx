@@ -3,6 +3,7 @@ import { MessageSquare, UserX } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
+import { LinkifiedText } from '../components/LinkifiedText';
 import { PublicLayout } from '../components/PublicLayout';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/firebase';
@@ -76,7 +77,9 @@ export function PublicProfilePage() {
             <h1 className="mt-4 font-display text-2xl font-bold">{profile.displayName}</h1>
             <p className="mt-0.5 text-sm text-[var(--accent)]">@{profile.username}</p>
             {profile.bio && (
-              <p className="mt-4 text-sm leading-relaxed text-[var(--text-muted)]">{profile.bio}</p>
+              <p className="mt-4 text-sm leading-relaxed text-[var(--text-muted)]">
+                <LinkifiedText text={profile.bio} />
+              </p>
             )}
             <button
               type="button"

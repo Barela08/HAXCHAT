@@ -18,6 +18,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { AvatarUpload } from '../components/AvatarUpload';
+import { LinkifiedText } from '../components/LinkifiedText';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { db } from '../lib/firebase';
@@ -240,7 +241,9 @@ export function ProfilePage() {
               <h2 className="mt-4 font-display text-2xl font-bold">{publicUser.displayName}</h2>
               <p className="text-sm text-[var(--accent)]">@{publicUser.username}</p>
               {publicUser.bio && (
-                <p className="mt-3 text-sm leading-relaxed text-[var(--text-muted)]">{publicUser.bio}</p>
+                <p className="mt-3 text-sm leading-relaxed text-[var(--text-muted)]">
+                  <LinkifiedText text={publicUser.bio} />
+                </p>
               )}
               <p className="mt-3 text-xs text-[var(--text-muted)]">
                 Public handle profile — private email is never displayed.

@@ -40,6 +40,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
+import { LinkifiedText } from '../components/LinkifiedText';
 import {
   StoryPrivacyModal,
   type StoryAudienceContact,
@@ -2894,7 +2895,7 @@ export function UpdatesPage() {
                       : 'rounded-xl bg-black/55 px-3.5 py-2 text-sm backdrop-blur-sm'
                   }`}
                 >
-                  {activeStory.text}
+                  <LinkifiedText text={activeStory.text} variant="story" />
                 </p>
               )}
               {reactionToast && (

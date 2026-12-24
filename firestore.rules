@@ -1120,6 +1120,36 @@ service cloud.firestore {
       }
     }
 
+    // ---------- Shareable Group/Community/Channel Invite Previews ----------
+    match /groupInvites/{inviteCode} {
+      allow get: if isSignedIn() && inviteCode.matches('^[A-Z0-9]{6,16}$');
+      allow list: if false;
+      allow create, update: if isVerified()
+        && inviteCode.matches('^[A-Z0-9]{6,16}$')
+        && incoming().inviteCode == inviteCode
+        && incoming().communityId is string && isValidId(incoming().communityId)
+        && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 60
+        && isOptionalString(incoming(), 'description', 300)
+        && (!('kind' in incoming()) || incoming().kind in ['community', 'group', 'channel'])
+        && isOptionalString(incoming(), 'iconColor', 16)
+        && isValidSpacePhotoUrl(incoming())
+        && isValidId(incoming().ownerUid)
+        && incoming().isPublic is bool
+        && incoming().memberCount is int && incoming().memberCount >= 1 && incoming().memberCount <= 100000
+        && incoming().updatedAt == request.time
+        && (
+          incoming().ownerUid == request.auth.uid
+          || isCommunityAdmin(incoming().communityId)
+        );
+      allow delete: if isVerified()
+        && inviteCode.matches('^[A-Z0-9]{6,16}$')
+        && (
+          existing().ownerUid == request.auth.uid
+          || isCommunityAdmin(existing().communityId)
+          || isAdmin()
+        );
+    }
+
     // ---------- Admin Role Registry (Server/Console managed only) ----------
     match /admins/{uid} {
       allow get: if (isOwner(uid) || isAdmin()) && isValidId(uid);

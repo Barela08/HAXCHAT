@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { AdminShell } from './components/AdminShell';
 import { AppLockGate } from './components/AppLockGate';
 import { AppShell } from './components/AppShell';
@@ -51,6 +51,13 @@ import { ShareQrPage } from './pages/ShareQrPage';
 import { UpdatesPage } from './pages/UpdatesPage';
 import { VerifyOtpPage } from './pages/VerifyOtpPage';
 
+function JoinInviteRedirect() {
+  const { inviteCode = '' } = useParams<{ inviteCode?: string }>();
+  const clean = inviteCode.trim().toUpperCase();
+  if (!clean) return <Navigate to="/app/groups" replace />;
+  return <Navigate to={`/app/join/${encodeURIComponent(clean)}`} replace />;
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -89,6 +96,9 @@ export default function App() {
                 <Route path="/install" element={<Navigate to="/haxchatinstall" replace />} />
                 <Route path="/download" element={<Navigate to="/haxchatinstall" replace />} />
 
+                {/* Short WhatsApp-style invite link route */}
+                <Route path="/join/:inviteCode" element={<JoinInviteRedirect />} />
+
                 {/* Default /app entry redirects into protected chats */}
                 <Route path="/app" element={<Navigate to="/app/chats" replace />} />
 
@@ -105,6 +115,8 @@ export default function App() {
                   <Route path="/app/calls/:callId" element={<CallsPage />} />
                   <Route path="/app/groups" element={<CommunitiesPage defaultKind="group" />} />
                   <Route path="/app/groups/create" element={<CommunitiesPage defaultKind="group" />} />
+                  <Route path="/app/groups/:communityId" element={<CommunitiesPage defaultKind="group" />} />
+                  <Route path="/app/join/:inviteCode" element={<CommunitiesPage />} />
                   <Route path="/app/channels" element={<CommunitiesPage defaultKind="channel" />} />
                   <Route path="/app/channels/create" element={<CommunitiesPage defaultKind="channel" />} />
                   <Route path="/app/communities" element={<CommunitiesPage defaultKind="community" />} />

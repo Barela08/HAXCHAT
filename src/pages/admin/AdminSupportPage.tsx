@@ -24,6 +24,7 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
+import { LinkifiedText } from '../../components/LinkifiedText';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Avatar } from '../../components/Avatar';
 import { useAuth } from '../../contexts/AuthContext';
@@ -645,7 +646,7 @@ export function AdminSupportPage() {
                               : 'rounded-tl-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
                           }`}
                         >
-                          {msg.text}
+                          <LinkifiedText text={msg.text} variant={isAdminMsg ? 'outgoing' : 'default'} showInviteCards />
                         </div>
                         <span className="mt-1 px-1 text-[10px] text-[var(--text-muted)]">
                           {formatShortTime(msg.createdAt)}

@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -48,6 +49,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { Avatar } from '../components/Avatar';
+import { LinkifiedText } from '../components/LinkifiedText';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { compressImageToDataUrl } from '../lib/media';
@@ -69,6 +72,7 @@ import type {
   CommunityRef,
   CommunityRole,
   SpaceKind,
+  UserChatMeta,
   UsernameReservation,
 } from '../lib/types';
 import {
@@ -165,9 +169,10 @@ function isPermissionDeniedError(err: unknown): boolean {
 export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {}) {
   const { user, profile } = useAuth();
   const location = useLocation();
-  const { communityId: paramCommunityId, channelId: paramChannelId } = useParams<{
+  const { communityId: paramCommunityId, channelId: paramChannelId, inviteCode: paramInviteCode } = useParams<{
     communityId?: string;
     channelId?: string;
+    inviteCode?: string;
   }>();
   const uid = user?.uid || '';
 
@@ -225,6 +230,11 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   const [msgError, setMsgError] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [inviteStatusMsg, setInviteStatusMsg] = useState<string | null>(null);
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [recentChats, setRecentChats] = useState<UserChatMeta[]>([]);
+  const [loadingInviteChats, setLoadingInviteChats] = useState(false);
+  const [sendingInviteTo, setSendingInviteTo] = useState<string | null>(null);
+  const [sentInviteChatIds, setSentInviteChatIds] = useState<Record<string, boolean>>({});
   const [lightboxUrl, setLightboxUrl] = useState<{ url: string; name: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const createPhotoInputRef = useRef<HTMLInputElement>(null);
@@ -417,12 +427,17 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     return allSpaces;
   }, [allSpaces, tab, joinedIdSet]);
 
-  // Open route param space OR ?join=<id> invite link directly via getDoc if not in allSpaces yet
+  // Open route param space OR /app/join/<code> OR ?join=<id> invite link directly
   const targetInviteId = paramCommunityId || searchParams.get('join') || '';
+  const targetInviteCode = (paramInviteCode || searchParams.get('code') || '').trim().toUpperCase();
   useEffect(() => {
-    if (!targetInviteId || !uid) return;
+    if ((!targetInviteId && !targetInviteCode) || !uid) return;
     setInviteLookupError(null);
-    const match = allSpaces.find((c) => c.communityId === targetInviteId);
+    const match = allSpaces.find(
+      (c) =>
+        (targetInviteId && c.communityId === targetInviteId) ||
+        (targetInviteCode && c.inviteCode?.toUpperCase() === targetInviteCode),
+    );
     if (match && match.ownerUid) {
       setActiveCommunity(match);
       return;
@@ -432,35 +447,83 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     }
     let cancelled = false;
     setResolvingInvite(true);
-    void getDoc(doc(db, 'communities', targetInviteId))
-      .then((snap) => {
+
+    const resolveInvite = async () => {
+      // 1. Try groupInvites/{code} first (works for private AND public groups!)
+      let resolvedId = targetInviteId;
+      let invitePreview: Community | null = null;
+      if (targetInviteCode) {
+        try {
+          const invSnap = await getDoc(doc(db, 'groupInvites', targetInviteCode));
+          if (invSnap.exists()) {
+            const d = invSnap.data() as Partial<Community> & { communityId: string };
+            resolvedId = d.communityId || resolvedId;
+            invitePreview = {
+              communityId: d.communityId,
+              name: d.name || 'HAXCHAT Group',
+              description: d.description || '',
+              kind: d.kind || 'group',
+              iconColor: d.iconColor || '#39E879',
+              photoURL: d.photoURL,
+              ownerUid: d.ownerUid || '',
+              isPublic: Boolean(d.isPublic),
+              inviteCode: targetInviteCode,
+              memberCount: typeof d.memberCount === 'number' ? d.memberCount : 1,
+            } as Community;
+          }
+        } catch {
+          // Fallback to direct community doc below (e.g., rules not published yet)
+        }
+      }
+
+      if (!resolvedId) {
+        if (!cancelled) {
+          setInviteLookupError('This invite link is invalid, expired, or was reset by an admin.');
+        }
+        return;
+      }
+
+      try {
+        const snap = await getDoc(doc(db, 'communities', resolvedId));
         if (cancelled) return;
         if (snap.exists()) {
           const docData = snap.data() as Community;
           setJoinedDocs((prev) => ({ ...prev, [docData.communityId]: docData }));
           setActiveCommunity(docData);
           setInviteLookupError(null);
-        } else {
-          setInviteLookupError('This invite link is invalid or the space was deleted.');
+          return;
         }
-      })
-      .catch((err) => {
+        if (invitePreview) {
+          setActiveCommunity(invitePreview);
+          setInviteLookupError(null);
+          return;
+        }
+        setInviteLookupError('This invite link is invalid or the space was deleted.');
+      } catch (err) {
         if (cancelled) return;
+        // Private group preview succeeded via groupInvites/{code} — allow joining directly!
+        if (invitePreview) {
+          setActiveCommunity(invitePreview);
+          setInviteLookupError(null);
+          return;
+        }
         if (isPermissionDeniedError(err)) {
           setInviteLookupError(
-            'This space is private. Ask an admin to make it Public (so anyone with the link can join) or add you directly by @username.',
+            'This space is private. Ask an admin to publish the latest database rules, make it Public, or add you directly by @username.',
           );
         } else {
           setInviteLookupError('Unable to open this invite link right now.');
         }
-      })
-      .finally(() => {
-        if (!cancelled) setResolvingInvite(false);
-      });
+      }
+    };
+
+    void resolveInvite().finally(() => {
+      if (!cancelled) setResolvingInvite(false);
+    });
     return () => {
       cancelled = true;
     };
-  }, [targetInviteId, uid]);
+  }, [targetInviteId, targetInviteCode, uid]);
 
   // Keep activeCommunity in sync with live updates (including live status, photo, name)
   useEffect(() => {
@@ -638,65 +701,151 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     });
   };
 
-  // Reusable real-user search helper
-  const searchRegisteredUsers = async (rawQuery: string): Promise<UsernameReservation[]> => {
+  // Best-effort sync of groupInvites/{code} preview doc (enables private group invite links)
+  const syncGroupInviteDoc = useCallback(async (c: {
+    communityId: string;
+    inviteCode: string;
+    name: string;
+    description?: string;
+    kind?: SpaceKind;
+    iconColor?: string;
+    photoURL?: string;
+    ownerUid: string;
+    isPublic: boolean;
+    memberCount: number;
+  }) => {
+    if (!c.inviteCode) return;
+    try {
+      await setDoc(doc(db, 'groupInvites', c.inviteCode.toUpperCase()), {
+        inviteCode: c.inviteCode.toUpperCase(),
+        communityId: c.communityId,
+        name: c.name,
+        description: (c.description || '').slice(0, COMMUNITY_DESC_MAX),
+        kind: c.kind || 'group',
+        iconColor: c.iconColor || COLOR_SWATCHES[0],
+        ...(c.photoURL ? { photoURL: c.photoURL } : {}),
+        ownerUid: c.ownerUid,
+        isPublic: c.isPublic,
+        memberCount: c.memberCount,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking: works smoothly once latest firestore.rules are published
+    }
+  }, []);
+
+  // Reusable real-user search helper (exact @username works for ALL users; list uses safe single-field query)
+  const searchRegisteredUsers = useCallback(async (rawQuery: string): Promise<UsernameReservation[]> => {
     const clean = normalizeUsername(rawQuery);
     if (!clean) return [];
     const found: UsernameReservation[] = [];
-    const exactSnap = await getDoc(doc(db, 'usernames', clean));
-    if (exactSnap.exists()) {
-      found.push(exactSnap.data() as UsernameReservation);
-    }
-    const prefixQ = query(collection(db, 'usernames'), where('searchable', '==', true), limit(30));
-    const listSnap = await getDocs(prefixQ);
-    listSnap.docs.forEach((d) => {
-      const u = d.data() as UsernameReservation;
-      if (
-        u.uid !== uid &&
-        !found.some((f) => f.uid === u.uid) &&
-        (u.username.toLowerCase().includes(clean) || u.displayName.toLowerCase().includes(clean))
-      ) {
-        found.push(u);
+    try {
+      const exactSnap = await getDoc(doc(db, 'usernames', clean));
+      if (exactSnap.exists()) {
+        found.push(exactSnap.data() as UsernameReservation);
       }
-    });
-    return found.filter((u) => u.uid !== uid);
-  };
+    } catch {
+      // continue to list search
+    }
+    try {
+      const listQ = query(collection(db, 'usernames'), where('searchable', '==', true), limit(100));
+      const listSnap = await getDocs(listQ);
+      listSnap.docs.forEach((d) => {
+        const u = d.data() as UsernameReservation;
+        if (
+          u.uid !== uid &&
+          !found.some((f) => f.uid === u.uid) &&
+          (u.username.toLowerCase().includes(clean) || (u.displayName || '').toLowerCase().includes(clean))
+        ) {
+          found.push(u);
+        }
+      });
+    } catch {
+      // keep exact match if list search fails
+    }
+    return found.filter((u) => u.uid !== uid).slice(0, 15);
+  }, [uid]);
 
-  const handleSearchInitMembers = async () => {
-    if (!initMemberQuery.trim()) return;
+  const handleSearchInitMembers = useCallback(async (raw?: string) => {
+    const qText = (raw ?? initMemberQuery).trim();
+    if (!qText) {
+      setInitMemberResults([]);
+      return;
+    }
     setInitSearching(true);
     setCreateError(null);
     try {
-      const results = await searchRegisteredUsers(initMemberQuery);
+      const results = await searchRegisteredUsers(qText);
       setInitMemberResults(results);
-      if (results.length === 0) setCreateError(`No user found matching "${initMemberQuery.trim()}".`);
+      if (results.length === 0 && raw === undefined) {
+        setCreateError(`No user found matching "${qText}".`);
+      }
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : 'Search failed.');
     } finally {
       setInitSearching(false);
     }
-  };
+  }, [initMemberQuery, searchRegisteredUsers]);
+
+  // Live debounced @username search while creating a group
+  useEffect(() => {
+    if (!showCreate) return;
+    const clean = normalizeUsername(initMemberQuery);
+    if (clean.length < 2) {
+      if (!initMemberQuery.trim()) setInitMemberResults([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void handleSearchInitMembers(initMemberQuery);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [initMemberQuery, showCreate, handleSearchInitMembers]);
+
+  const runMemberSearch = useCallback(async (rawText: string, explicitSubmit = false) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      setMemberSearchResults([]);
+      return;
+    }
+    setSearchingMembers(true);
+    if (explicitSubmit) setMemberActionMsg(null);
+    try {
+      const results = await searchRegisteredUsers(trimmed);
+      const existingUids = new Set(members.map((m) => m.uid));
+      const filtered = results.filter((u) => !existingUids.has(u.uid));
+      setMemberSearchResults(filtered);
+      if (filtered.length === 0 && explicitSubmit) {
+        setMemberActionMsg(
+          results.length > 0 ? 'Matching user is already a member.' : `No user found matching "${trimmed}".`,
+        );
+      } else if (filtered.length > 0 && !explicitSubmit) {
+        setMemberActionMsg(null);
+      }
+    } catch (err) {
+      if (explicitSubmit) setMemberActionMsg(err instanceof Error ? err.message : 'Could not search users.');
+    } finally {
+      setSearchingMembers(false);
+    }
+  }, [members, searchRegisteredUsers]);
+
+  // Live debounced @username search inside active group Members drawer
+  useEffect(() => {
+    if (!showMembers || !activeCommunity || !isAdmin) return;
+    const clean = normalizeUsername(memberQuery);
+    if (clean.length < 2) {
+      if (!memberQuery.trim()) setMemberSearchResults([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runMemberSearch(memberQuery, false);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [memberQuery, showMembers, activeCommunity, isAdmin, runMemberSearch]);
 
   const handleSearchAddMembers = async (e: FormEvent) => {
     e.preventDefault();
     if (!memberQuery.trim()) return;
-    setSearchingMembers(true);
-    setMemberActionMsg(null);
-    try {
-      const results = await searchRegisteredUsers(memberQuery);
-      const existingUids = new Set(members.map((m) => m.uid));
-      const filtered = results.filter((u) => !existingUids.has(u.uid));
-      setMemberSearchResults(filtered);
-      if (filtered.length === 0) {
-        setMemberActionMsg(
-          results.length > 0 ? 'Matching user is already a member.' : `No user found matching "${memberQuery.trim()}".`,
-        );
-      }
-    } catch (err) {
-      setMemberActionMsg(err instanceof Error ? err.message : 'Could not search users.');
-    } finally {
-      setSearchingMembers(false);
-    }
+    await runMemberSearch(memberQuery, true);
   };
 
   const handleCreateSpace = async (e: FormEvent) => {
@@ -850,6 +999,18 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
       const createdSnap = await getDoc(doc(db, 'communities', communityId));
       if (createdSnap.exists()) {
         const created = createdSnap.data() as Community;
+        void syncGroupInviteDoc({
+          communityId: created.communityId,
+          inviteCode: created.inviteCode,
+          name: created.name,
+          description: created.description,
+          kind: created.kind,
+          iconColor: created.iconColor,
+          photoURL: created.photoURL,
+          ownerUid: created.ownerUid,
+          isPublic: created.isPublic,
+          memberCount: created.memberCount,
+        });
         setJoinedDocs((prev) => ({ ...prev, [communityId]: created }));
         setActiveCommunity(created);
       }
@@ -1165,6 +1326,101 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     }
   };
 
+  const openInviteModal = async () => {
+    if (!activeCommunity || !uid) return;
+    setShowInviteModal(true);
+    setSentInviteChatIds({});
+    // Ensure groupInvites/{code} preview doc exists for private/legacy groups
+    if (isAdmin && activeCommunity.inviteCode) {
+      void syncGroupInviteDoc({
+        communityId: activeCommunity.communityId,
+        inviteCode: activeCommunity.inviteCode,
+        name: activeCommunity.name,
+        description: activeCommunity.description,
+        kind: activeCommunity.kind,
+        iconColor: activeCommunity.iconColor,
+        photoURL: activeCommunity.photoURL,
+        ownerUid: activeCommunity.ownerUid,
+        isPublic: activeCommunity.isPublic,
+        memberCount: activeCommunity.memberCount,
+      });
+    }
+    setLoadingInviteChats(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, 'chats'), orderBy('lastMessageAt', 'desc'), limit(25)),
+      );
+      setRecentChats(snap.docs.map((d) => d.data() as UserChatMeta));
+    } catch {
+      setRecentChats([]);
+    } finally {
+      setLoadingInviteChats(false);
+    }
+  };
+
+  const handleSendInviteToChat = async (chat: UserChatMeta) => {
+    if (!activeCommunity || !uid || !profile || sendingInviteTo) return;
+    setSendingInviteTo(chat.conversationId);
+    const url = buildInviteUrl(activeCommunity);
+    const kindLabel =
+      activeCommunity.kind === 'channel'
+        ? 'channel'
+        : activeCommunity.kind === 'community'
+          ? 'community'
+          : 'group';
+    const text = `Join my ${kindLabel} "${activeCommunity.name}" on HAXCHAT:\n${url}`;
+    const msgId = generateSafeId('msg');
+    const previewText = `Invite: ${activeCommunity.name}`.slice(0, 120);
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'conversations', chat.conversationId, 'messages', msgId), {
+        messageId: msgId,
+        senderUid: uid,
+        senderUsername: profile.username,
+        text,
+        messageType: 'text',
+        createdAt: serverTimestamp(),
+        readBy: [uid],
+      });
+      batch.update(doc(db, 'conversations', chat.conversationId), {
+        lastMessageText: previewText,
+        lastMessageSenderUid: uid,
+        lastMessageAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(
+        doc(db, 'users', uid, 'chats', chat.conversationId),
+        {
+          lastMessageText: previewText,
+          lastMessageSenderUid: uid,
+          lastMessageAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      batch.set(
+        doc(db, 'users', chat.peerUid, 'chats', chat.conversationId),
+        {
+          lastMessageText: previewText,
+          lastMessageSenderUid: uid,
+          lastMessageAt: serverTimestamp(),
+          unreadCount: increment(1),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      await batch.commit();
+      setSentInviteChatIds((prev) => ({ ...prev, [chat.conversationId]: true }));
+      setInviteStatusMsg(`Invite sent to ${chat.peerDisplayName}!`);
+      window.setTimeout(() => setInviteStatusMsg(null), 2400);
+    } catch (err) {
+      setInviteStatusMsg(err instanceof Error ? err.message : 'Could not send invite.');
+      window.setTimeout(() => setInviteStatusMsg(null), 3000);
+    } finally {
+      setSendingInviteTo(null);
+    }
+  };
+
   const handlePickSpacePhoto = async (
     file: File | undefined,
     target: 'create' | 'settings',
@@ -1272,6 +1528,18 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
             }
           : prev,
       );
+      void syncGroupInviteDoc({
+        communityId: cId,
+        inviteCode: activeCommunity.inviteCode,
+        name: cleanName,
+        description: editDesc.trim().slice(0, COMMUNITY_DESC_MAX),
+        kind: activeCommunity.kind,
+        iconColor: editColor,
+        photoURL: editPhotoUrl,
+        ownerUid: activeCommunity.ownerUid,
+        isPublic: editPublic,
+        memberCount: activeCommunity.memberCount,
+      });
       setSettingsMsg({ kind: 'ok', text: 'Settings saved!' });
     } catch (err) {
       if (isPermissionDeniedError(err)) {
@@ -1292,6 +1560,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
 
   const handleRegenerateInvite = async () => {
     if (!activeCommunity || !isAdmin) return;
+    const oldCode = (activeCommunity.inviteCode || '').toUpperCase();
     const nextCode = generateInviteCode();
     setSettingsMsg(null);
     try {
@@ -1299,8 +1568,25 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         inviteCode: nextCode,
         updatedAt: serverTimestamp(),
       });
+      void syncGroupInviteDoc({
+        communityId: activeCommunity.communityId,
+        inviteCode: nextCode,
+        name: activeCommunity.name,
+        description: activeCommunity.description,
+        kind: activeCommunity.kind,
+        iconColor: activeCommunity.iconColor,
+        photoURL: activeCommunity.photoURL,
+        ownerUid: activeCommunity.ownerUid,
+        isPublic: activeCommunity.isPublic,
+        memberCount: activeCommunity.memberCount,
+      });
+      if (oldCode && oldCode !== nextCode) {
+        void deleteDoc(doc(db, 'groupInvites', oldCode)).catch(() => {});
+      }
       setActiveCommunity((prev) => (prev ? { ...prev, inviteCode: nextCode } : prev));
       setSettingsMsg({ kind: 'ok', text: 'New invite link generated.' });
+      setInviteStatusMsg('New invite link generated. Old link no longer works.');
+      window.setTimeout(() => setInviteStatusMsg(null), 2600);
     } catch (err) {
       setSettingsMsg({
         kind: 'err',
@@ -1616,7 +1902,9 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
             <p className="text-xs font-semibold text-[var(--accent)]">{activeKindMeta.label}</p>
             <h2 className="mt-1 font-display text-2xl font-bold">{activeCommunity.name}</h2>
             {activeCommunity.description && (
-              <p className="mt-2 max-w-md text-sm text-[var(--text-muted)]">{activeCommunity.description}</p>
+              <p className="mt-2 max-w-md text-sm text-[var(--text-muted)]">
+                <LinkifiedText text={activeCommunity.description} />
+              </p>
             )}
             <p className="mt-3 text-xs text-[var(--text-muted)]">
               {activeCommunity.memberCount} member{activeCommunity.memberCount === 1 ? '' : 's'}
@@ -1696,7 +1984,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                 ) : null}
                 <button
                   type="button"
-                  onClick={() => void handleCopyInvite()}
+                  onClick={() => void openInviteModal()}
                   title="Share invite link"
                   aria-label="Share invite link"
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[var(--border)] px-2.5 text-xs font-semibold hover:bg-[var(--surface-2)]"
@@ -2753,7 +3041,9 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                 {channelMessages.slice(-40).map((m) => (
                   <div key={`live_${m.messageId}`} className="rounded-lg bg-white/5 px-2.5 py-1.5">
                     <span className="font-semibold text-[#39E879]">{m.senderUid === uid ? 'You' : m.senderDisplayName}: </span>
-                    <span className="text-white/90">{m.text}</span>
+                    <span className="text-white/90">
+                      <LinkifiedText text={m.text} variant="outgoing" />
+                    </span>
                   </div>
                 ))}
                 {channelMessages.length === 0 && (
@@ -2779,6 +3069,133 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                 </button>
               </form>
             </aside>
+          </div>
+        </div>
+      )}
+
+      {/* WhatsApp-style Invite Link Modal */}
+      {showInviteModal && activeCommunity && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setShowInviteModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Invite to ${activeCommunity.name}`}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <SpaceAvatar space={activeCommunity} size="sm" />
+                <div className="min-w-0">
+                  <h2 className="truncate font-display text-base font-bold">{activeCommunity.name}</h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Invite link · {activeCommunity.memberCount} member{activeCommunity.memberCount === 1 ? '' : 's'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInviteModal(false)}
+                aria-label="Close invite modal"
+                className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+              <p className="mb-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                Anyone with this link can tap to open &amp; join
+              </p>
+              <p className="break-all font-mono text-xs text-[var(--accent)]">
+                {buildInviteUrl(activeCommunity)}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyRawLink()}
+                  className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)]"
+                >
+                  {copiedInvite ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedInvite ? 'Copied!' : 'Copy Link'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyInvite()}
+                  className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-semibold hover:bg-[var(--surface-2)]"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share
+                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRegenerateInvite()}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <p className="mb-2 text-xs font-semibold">Send link via HAXCHAT chat</p>
+              {loadingInviteChats ? (
+                <p className="py-4 text-center text-xs text-[var(--text-muted)]">Loading chats…</p>
+              ) : recentChats.length === 0 ? (
+                <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3 text-center text-xs text-[var(--text-muted)]">
+                  No recent 1:1 chats yet. Copy or share the link above!
+                </p>
+              ) : (
+                <ul className="max-h-56 space-y-1.5 overflow-y-auto">
+                  {recentChats.map((chat) => {
+                    const alreadySent = Boolean(sentInviteChatIds[chat.conversationId]);
+                    const isSending = sendingInviteTo === chat.conversationId;
+                    return (
+                      <li
+                        key={chat.conversationId}
+                        className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] px-3 py-2"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <Avatar name={chat.peerDisplayName} photoURL={chat.peerPhotoURL} size="sm" />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold">{chat.peerDisplayName}</p>
+                            <p className="truncate text-[10px] text-[var(--text-muted)]">@{chat.peerUsername}</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={alreadySent || isSending}
+                          onClick={() => void handleSendInviteToChat(chat)}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+                            alreadySent
+                              ? 'bg-[#39E879]/15 text-[#39E879]'
+                              : 'bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-50'
+                          }`}
+                        >
+                          {alreadySent ? (
+                            <>
+                              <Check className="h-3 w-3" /> Sent
+                            </>
+                          ) : isSending ? (
+                            'Sending…'
+                          ) : (
+                            <>
+                              <Send className="h-3 w-3" /> Send
+                            </>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
           </div>
         </div>
       )}

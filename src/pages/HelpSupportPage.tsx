@@ -23,6 +23,7 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { LinkifiedText } from '../components/LinkifiedText';
 import { Link } from 'react-router-dom';
 import { PublicLayout } from '../components/PublicLayout';
 import { useAuth } from '../contexts/AuthContext';
@@ -516,7 +517,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                           : 'rounded-tl-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
                       }`}
                     >
-                      {msg.text}
+                      <LinkifiedText text={msg.text} variant={isMine ? 'outgoing' : 'default'} showInviteCards />
                     </div>
                     <span className="mt-1 px-1 text-[10px] text-[var(--text-muted)]">
                       {formatMessageTime(msg.createdAt)}

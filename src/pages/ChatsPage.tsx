@@ -61,6 +61,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { ChatAttachmentMenu, VoiceRecorderModal } from '../components/ChatAttachmentMenu';
 import { ChatCallTimelineCard } from '../components/ChatCallTimelineCard';
+import { LinkifiedText } from '../components/LinkifiedText';
 import {
   DeletedMessageBubble,
   UserBlockedBanner,
@@ -2658,7 +2659,15 @@ export function ChatsPage() {
                                 </span>
                               </div>
                             ) : (
-                              m.text && <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                              m.text && (
+                                <p className="whitespace-pre-wrap break-words">
+                                  <LinkifiedText
+                                    text={m.text}
+                                    variant={isMine ? 'outgoing' : 'default'}
+                                    showInviteCards
+                                  />
+                                </p>
+                              )
                             )}
                             <div className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${isMine ? 'text-white/65' : 'text-[var(--text-muted)]'}`}>
                               {m.edited && !locPayload && !quickGifCard && <span>edited</span>}
