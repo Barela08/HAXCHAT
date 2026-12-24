@@ -988,6 +988,183 @@ function isValidEmailAddress(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
+// api-src/admin/broadcast-email.ts
+async function loadAllUserEmails() {
+  const map = /* @__PURE__ */ new Map();
+  const supabase = getSupabaseAdminClient();
+  if (supabase) {
+    try {
+      const [{ data: privateRows, error: pErr }, { data: userRows }] = await Promise.all([
+        supabase.from("user_private_info").select("uid, email").limit(1e3),
+        supabase.from("users").select("id, display_name, username").limit(1e3)
+      ]);
+      if (!pErr && Array.isArray(privateRows)) {
+        const userMeta = /* @__PURE__ */ new Map();
+        for (const u of userRows || []) {
+          if (u.id) {
+            userMeta.set(String(u.id), {
+              displayName: typeof u.display_name === "string" && u.display_name.trim() ? u.display_name.trim() : "there",
+              username: typeof u.username === "string" ? u.username.trim() : void 0
+            });
+          }
+        }
+        for (const row of privateRows) {
+          const email = typeof row.email === "string" ? row.email.trim().toLowerCase() : "";
+          if (!isValidEmailAddress(email) || map.has(email)) continue;
+          const meta = userMeta.get(String(row.uid));
+          map.set(email, {
+            uid: String(row.uid || email),
+            email,
+            displayName: meta?.displayName || "there",
+            username: meta?.username
+          });
+        }
+      }
+      if (map.size > 0) {
+        return { recipients: Array.from(map.values()), source: "supabase" };
+      }
+    } catch {
+    }
+  }
+  try {
+    const auth = getFirebaseAdminAuth();
+    let nextPageToken;
+    do {
+      const page = await auth.listUsers(1e3, nextPageToken);
+      for (const u of page.users) {
+        const email = (u.email || "").trim().toLowerCase();
+        if (!isValidEmailAddress(email) || map.has(email)) continue;
+        map.set(email, {
+          uid: u.uid,
+          email,
+          displayName: (u.displayName || "").trim() || "there"
+        });
+      }
+      nextPageToken = page.pageToken;
+    } while (nextPageToken && map.size < 2e3);
+    if (map.size > 0) {
+      return { recipients: Array.from(map.values()), source: "firebase-auth" };
+    }
+  } catch (err) {
+    return {
+      recipients: [],
+      source: "none",
+      error: "Sync user_private_info to Supabase first (run supabase/schema.sql and click Sync All in Database & Sync) so all user emails can be loaded."
+    };
+  }
+  return { recipients: [], source: "none" };
+}
+async function handler(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  const decoded = await verifyBearerToken(req);
+  if (!decoded) {
+    sendJson(res, 401, { error: "Authentication required." });
+    return;
+  }
+  if (!isCallerAdmin(decoded)) {
+    sendJson(res, 403, { error: "Administrator privileges required." });
+    return;
+  }
+  if (req.method === "GET") {
+    const loaded2 = await loadAllUserEmails();
+    sendJson(res, 200, {
+      count: loaded2.recipients.length,
+      source: loaded2.source,
+      recipients: loaded2.recipients,
+      error: loaded2.error || null
+    });
+    return;
+  }
+  if (req.method !== "POST") {
+    sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+  let body;
+  try {
+    body = await readJsonBody(req, 128 * 1024);
+  } catch {
+    sendJson(res, 413, { error: "Payload too large." });
+    return;
+  }
+  const subject = typeof body.subject === "string" ? body.subject.trim().slice(0, 180) : "";
+  const message = typeof body.message === "string" ? body.message.trim().slice(0, 2e3) : "";
+  if (!subject || !message) {
+    sendJson(res, 400, { error: "Subject and message are required." });
+    return;
+  }
+  const includeAllUsers = body.includeAllUsers !== false;
+  const loaded = includeAllUsers ? await loadAllUserEmails() : { recipients: [], source: "none" };
+  const targetMap = /* @__PURE__ */ new Map();
+  for (const r of loaded.recipients) {
+    targetMap.set(r.email.toLowerCase(), r);
+  }
+  if (Array.isArray(body.extraEmails)) {
+    for (const raw of body.extraEmails) {
+      if (typeof raw !== "string") continue;
+      const email = raw.trim().toLowerCase();
+      if (!isValidEmailAddress(email) || targetMap.has(email)) continue;
+      targetMap.set(email, { uid: email, email, displayName: "there" });
+    }
+  }
+  const targets = Array.from(targetMap.values());
+  if (targets.length === 0) {
+    sendJson(res, 400, {
+      error: loaded.error || "No user emails found. Run supabase/schema.sql & sync users in Database & Sync, or add email addresses manually."
+    });
+    return;
+  }
+  const [brand, smtp] = await Promise.all([resolveBrandConfig(), resolveSmtpConfig()]);
+  if (!smtp.configured) {
+    sendJson(res, 400, {
+      error: `SMTP is not configured (missing: ${smtp.missing.join(", ")}).`
+    });
+    return;
+  }
+  let sent = 0;
+  let failed = 0;
+  const results = [];
+  const BATCH_SIZE = 5;
+  for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+    const batch = targets.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (recipient) => {
+        const built = buildEmailPayload({
+          category: "admin_custom",
+          recipientName: recipient.displayName || "there",
+          customSubject: subject,
+          messageBody: message,
+          referenceId: "",
+          statusLabel: "",
+          brand
+        });
+        const delivery = await deliverEmailViaSmtp({
+          smtp,
+          toEmail: recipient.email,
+          subject: built.subject,
+          text: built.text,
+          html: built.html,
+          bodyPreview: built.bodyPreview
+        });
+        if (delivery.sent) {
+          sent += 1;
+          results.push({ email: recipient.email, sent: true });
+        } else {
+          failed += 1;
+          results.push({ email: recipient.email, sent: false, error: delivery.errorMessage });
+        }
+      })
+    );
+  }
+  sendJson(res, 200, {
+    ok: failed < targets.length,
+    source: loaded.source,
+    total: targets.length,
+    sent,
+    failed,
+    results
+  });
+}
+
 // api-src/admin/smtp-config.ts
 function matchesStoredAccount(candidateHost, candidateUser, storedHost, storedUser) {
   if (!storedHost || !storedUser) return false;
@@ -1046,7 +1223,7 @@ async function resolveDraftOrActiveSmtp(body) {
     sourceLabel: validated.value.pass ? "Entered Form Credentials" : dbMatches ? "Encrypted Database Config" : "Deployment Environment Variables"
   };
 }
-async function handler(req, res) {
+async function handler2(req, res) {
   res.setHeader("Cache-Control", "no-store");
   try {
     await handleSmtpConfig(req, res);
@@ -1211,7 +1388,7 @@ async function handleSmtpConfig(req, res) {
 }
 
 // api-src/admin/smtp-status.ts
-async function handler2(req, res) {
+async function handler3(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1250,7 +1427,7 @@ async function handler2(req, res) {
 }
 
 // api-src/cron/cleanup-updates.ts
-async function handler3(req, res) {
+async function handler4(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET" && req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1274,7 +1451,7 @@ async function handler3(req, res) {
 }
 
 // api-src/email/send.ts
-async function handler4(req, res) {
+async function handler5(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1339,7 +1516,7 @@ async function handler4(req, res) {
 }
 
 // api-src/email/status.ts
-async function handler5(req, res) {
+async function handler6(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1371,7 +1548,7 @@ async function handler5(req, res) {
 }
 
 // api-src/health.ts
-function handler6(req, res) {
+function handler7(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1390,7 +1567,7 @@ function handler6(req, res) {
 }
 
 // api-src/hybrid/hard-delete.ts
-async function handler7(req, res) {
+async function handler8(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST" && req.method !== "DELETE") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1654,7 +1831,7 @@ var OWNER_SCOPED_COLUMNS = {
   support_messages: "sender_uid",
   email_logs: "triggered_by_uid"
 };
-async function handler8(req, res) {
+async function handler9(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1777,7 +1954,7 @@ var MIRRORED_TABLES = [
   "feedback",
   "email_logs"
 ];
-async function handler9(req, res) {
+async function handler10(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1933,7 +2110,7 @@ function pickAllowedFields(table, raw, uid) {
     updated_at: nowIso
   };
 }
-async function handler10(req, res) {
+async function handler11(req, res) {
   res.setHeader("Cache-Control", "no-store");
   const ip = extractClientIp(req);
   if (!checkRateLimitOrReject(res, hybridSyncLimiter, `hybrid-sync:${ip}`, "Too many sync requests")) {
@@ -2094,7 +2271,7 @@ function isOwnerPath(storagePath, uid) {
   const parts = storagePath.split("/");
   return parts.length >= 3 && ALLOWED_FOLDERS.has(parts[0]) && parts[1] === uid;
 }
-async function handler11(req, res) {
+async function handler12(req, res) {
   res.setHeader("Cache-Control", "no-store");
   const ip = extractClientIp(req);
   if (!checkRateLimitOrReject(res, mediaUploadLimiter, `media-upload:${ip}`, "Too many media requests")) {
@@ -2185,7 +2362,7 @@ async function handler11(req, res) {
 }
 
 // api-src/otp/status.ts
-async function handler12(req, res) {
+async function handler13(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -2207,20 +2384,303 @@ async function handler12(req, res) {
   });
 }
 
+// api-src/push/_webPush.ts
+import * as webpush from "web-push";
+function getVapidConfig() {
+  const publicKey = (process.env.VAPID_PUBLIC_KEY || process.env.VITE_VAPID_PUBLIC_KEY || "").trim();
+  const privateKey = (process.env.VAPID_PRIVATE_KEY || "").trim();
+  const subject = (process.env.VAPID_SUBJECT || "mailto:hackifypro@gmail.com").trim();
+  return {
+    configured: Boolean(publicKey && privateKey),
+    publicKey,
+    privateKey,
+    subject
+  };
+}
+var vapidInitializedKey = "";
+function ensureVapidReady() {
+  const cfg = getVapidConfig();
+  if (!cfg.configured) return false;
+  const sig = `${cfg.publicKey}|${cfg.privateKey.slice(0, 8)}|${cfg.subject}`;
+  if (vapidInitializedKey !== sig) {
+    webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+    vapidInitializedKey = sig;
+  }
+  return true;
+}
+function isValidPushSubscription(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const obj = raw;
+  if (typeof obj.endpoint !== "string" || !/^https:\/\/.+/i.test(obj.endpoint)) return false;
+  if (!obj.keys || typeof obj.keys !== "object" || Array.isArray(obj.keys)) return false;
+  const keys = obj.keys;
+  return typeof keys.p256dh === "string" && keys.p256dh.length > 10 && typeof keys.auth === "string" && keys.auth.length > 5;
+}
+async function sendWebPushToRecipients(params) {
+  if (!ensureVapidReady()) {
+    return {
+      ok: false,
+      configured: false,
+      sent: 0,
+      failed: 0,
+      pruned: 0,
+      error: "Web Push VAPID keys are not configured on the server."
+    };
+  }
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    return {
+      ok: false,
+      configured: true,
+      sent: 0,
+      failed: 0,
+      pruned: 0,
+      error: "Supabase server credentials are not configured."
+    };
+  }
+  try {
+    let query = supabase.from("push_subscriptions").select("id, uid, endpoint, p256dh, auth");
+    if (!params.broadcastAll) {
+      const targetUids = Array.from(
+        new Set(
+          (params.recipientUids || []).filter((u) => typeof u === "string" && u.trim().length > 0 && u !== params.excludeUid)
+        )
+      );
+      if (targetUids.length === 0) {
+        return { ok: true, configured: true, sent: 0, failed: 0, pruned: 0 };
+      }
+      query = query.in("uid", targetUids);
+    }
+    const { data, error } = await query.limit(1e3);
+    if (error) {
+      return {
+        ok: false,
+        configured: true,
+        sent: 0,
+        failed: 0,
+        pruned: 0,
+        error: error.message.includes("push_subscriptions") ? "Run the latest supabase/schema.sql to create the push_subscriptions table." : error.message
+      };
+    }
+    const rows = (data || []).filter((r) => !(params.excludeUid && r.uid === params.excludeUid));
+    if (rows.length === 0) {
+      return { ok: true, configured: true, sent: 0, failed: 0, pruned: 0 };
+    }
+    const jsonPayload = JSON.stringify({
+      title: params.payload.title.slice(0, 120),
+      body: params.payload.body.slice(0, 220),
+      url: params.payload.url || "/app/chats",
+      tag: params.payload.tag || "haxchat_msg",
+      icon: params.payload.icon || "/pwa-192x192.png",
+      kind: params.payload.kind || "message",
+      isCall: Boolean(params.payload.isCall),
+      conversationId: params.payload.conversationId || null,
+      callId: params.payload.callId || null,
+      requireInteraction: Boolean(params.payload.requireInteraction || params.payload.isCall)
+    });
+    let sent = 0;
+    let failed = 0;
+    const staleIds = [];
+    const BATCH_SIZE = 15;
+    for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+      const batch = rows.slice(i, i + BATCH_SIZE);
+      await Promise.all(
+        batch.map(async (row) => {
+          try {
+            await webpush.sendNotification(
+              {
+                endpoint: String(row.endpoint),
+                keys: {
+                  p256dh: String(row.p256dh),
+                  auth: String(row.auth)
+                }
+              },
+              jsonPayload,
+              {
+                TTL: params.payload.isCall ? 60 : 86400,
+                urgency: params.payload.isCall ? "high" : "normal"
+              }
+            );
+            sent += 1;
+          } catch (err) {
+            failed += 1;
+            const statusCode = typeof err === "object" && err !== null && "statusCode" in err ? Number(err.statusCode) : 0;
+            if (statusCode === 404 || statusCode === 410) {
+              staleIds.push(String(row.id));
+            }
+          }
+        })
+      );
+    }
+    if (staleIds.length > 0) {
+      await supabase.from("push_subscriptions").delete().in("id", staleIds);
+    }
+    return { ok: true, configured: true, sent, failed, pruned: staleIds.length };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      sent: 0,
+      failed: 0,
+      pruned: 0,
+      error: err instanceof Error ? err.message : "Web Push delivery failed."
+    };
+  }
+}
+
+// api-src/push/config.ts
+function handler14(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method !== "GET") {
+    sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+  const cfg = getVapidConfig();
+  sendJson(res, 200, {
+    enabled: cfg.configured,
+    publicKey: cfg.configured ? cfg.publicKey : null
+  });
+}
+
+// api-src/push/send.ts
+async function handler15(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method !== "POST") {
+    sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+  const decoded = await verifyBearerToken(req);
+  if (!decoded) {
+    sendJson(res, 401, { error: "Authentication required." });
+    return;
+  }
+  let body;
+  try {
+    body = await readJsonBody(req, 32 * 1024);
+  } catch {
+    sendJson(res, 413, { error: "Payload too large." });
+    return;
+  }
+  const broadcastAll = body.broadcastAll === true;
+  if (broadcastAll && !isCallerAdmin(decoded)) {
+    sendJson(res, 403, { error: "Administrator privileges required to broadcast notifications." });
+    return;
+  }
+  const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 120) : "HAXCHAT";
+  const msgBody = typeof body.body === "string" ? body.body.trim().slice(0, 220) : "";
+  if (!msgBody) {
+    sendJson(res, 400, { error: "Notification body is required." });
+    return;
+  }
+  const recipientUids = Array.isArray(body.recipientUids) ? body.recipientUids.filter((u) => typeof u === "string" && u.trim().length > 0).slice(0, 50) : [];
+  if (!broadcastAll && recipientUids.length === 0) {
+    sendJson(res, 400, { error: "Provide recipientUids or set broadcastAll: true." });
+    return;
+  }
+  const rawKind = typeof body.kind === "string" ? body.kind : "message";
+  const kind = rawKind === "call" || rawKind === "support" || rawKind === "broadcast" ? rawKind : "message";
+  const result = await sendWebPushToRecipients({
+    recipientUids,
+    broadcastAll,
+    excludeUid: broadcastAll ? void 0 : decoded.uid,
+    payload: {
+      title,
+      body: msgBody,
+      url: typeof body.url === "string" && body.url.startsWith("/") ? body.url.slice(0, 200) : "/app/chats",
+      tag: typeof body.tag === "string" ? body.tag.slice(0, 100) : kind === "support" ? "haxchat_support" : "haxchat_msg",
+      icon: typeof body.icon === "string" ? body.icon.slice(0, 400) : void 0,
+      kind,
+      isCall: kind === "call" || body.isCall === true,
+      conversationId: typeof body.conversationId === "string" ? body.conversationId.slice(0, 128) : void 0,
+      callId: typeof body.callId === "string" ? body.callId.slice(0, 128) : void 0,
+      requireInteraction: kind === "call" || body.requireInteraction === true
+    }
+  });
+  sendJson(res, 200, result);
+}
+
+// api-src/push/subscribe.ts
+import crypto4 from "node:crypto";
+async function handler16(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method !== "POST" && req.method !== "DELETE") {
+    sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+  const decoded = await verifyBearerToken(req);
+  if (!decoded) {
+    sendJson(res, 401, { error: "Authentication required." });
+    return;
+  }
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    sendJson(res, 503, { error: "Supabase server storage is not configured." });
+    return;
+  }
+  let body;
+  try {
+    body = await readJsonBody(req, 16 * 1024);
+  } catch {
+    sendJson(res, 413, { error: "Payload too large." });
+    return;
+  }
+  if (req.method === "DELETE") {
+    const endpoint = typeof body.endpoint === "string" ? body.endpoint.trim() : "";
+    if (!endpoint) {
+      sendJson(res, 400, { error: "endpoint is required." });
+      return;
+    }
+    const id2 = crypto4.createHash("sha256").update(`${decoded.uid}:${endpoint}`).digest("hex").slice(0, 48);
+    await supabase.from("push_subscriptions").delete().eq("id", id2).eq("uid", decoded.uid);
+    sendJson(res, 200, { ok: true, deleted: true });
+    return;
+  }
+  const sub = body.subscription;
+  if (!isValidPushSubscription(sub)) {
+    sendJson(res, 400, { error: "Valid PushSubscription object is required." });
+    return;
+  }
+  const id = crypto4.createHash("sha256").update(`${decoded.uid}:${sub.endpoint}`).digest("hex").slice(0, 48);
+  const userAgent = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 240) : null;
+  const { error } = await supabase.from("push_subscriptions").upsert(
+    {
+      id,
+      uid: decoded.uid,
+      endpoint: sub.endpoint,
+      p256dh: sub.keys.p256dh,
+      auth: sub.keys.auth,
+      user_agent: userAgent,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    },
+    { onConflict: "id" }
+  );
+  if (error) {
+    sendJson(res, 502, {
+      error: error.message.includes("push_subscriptions") ? "Run the latest supabase/schema.sql to create the push_subscriptions table." : error.message
+    });
+    return;
+  }
+  sendJson(res, 200, { ok: true, id });
+}
+
 // api-src/index.ts
 var ROUTES = {
-  "/api/health": handler6,
-  "/api/otp/status": handler12,
-  "/api/email/status": handler5,
-  "/api/email/send": handler4,
-  "/api/admin/smtp-status": handler2,
-  "/api/admin/smtp-config": handler,
-  "/api/hybrid/status": handler9,
-  "/api/hybrid/mirror": handler8,
-  "/api/hybrid/sync": handler10,
-  "/api/hybrid/hard-delete": handler7,
-  "/api/media/upload": handler11,
-  "/api/cron/cleanup-updates": handler3
+  "/api/health": handler7,
+  "/api/otp/status": handler13,
+  "/api/email/status": handler6,
+  "/api/email/send": handler5,
+  "/api/admin/broadcast-email": handler,
+  "/api/admin/smtp-status": handler3,
+  "/api/admin/smtp-config": handler2,
+  "/api/hybrid/status": handler10,
+  "/api/hybrid/mirror": handler9,
+  "/api/hybrid/sync": handler11,
+  "/api/hybrid/hard-delete": handler8,
+  "/api/media/upload": handler12,
+  "/api/cron/cleanup-updates": handler4,
+  "/api/push/config": handler14,
+  "/api/push/subscribe": handler16,
+  "/api/push/send": handler15
 };
 function resolveApiPath(req) {
   const rawUrl = typeof req.url === "string" && req.url.length > 0 ? req.url : "/";
@@ -2242,7 +2702,7 @@ function resolveApiPath(req) {
   const normalized = pathname.replace(/\/+$/, "");
   return normalized || "/";
 }
-async function handler13(req, res) {
+async function handler17(req, res) {
   res.setHeader("Cache-Control", "no-store");
   const routePath = resolveApiPath(req);
   const routeHandler = ROUTES[routePath];
@@ -2262,5 +2722,5 @@ async function handler13(req, res) {
   }
 }
 export {
-  handler13 as default
+  handler17 as default
 };

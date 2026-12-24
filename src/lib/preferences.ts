@@ -684,7 +684,7 @@ export async function showSystemNotification(options: {
       if (!reg || !reg.active) {
         reg = await Promise.race([
           navigator.serviceWorker.ready,
-          new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 1500)),
+          new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 4000)),
         ]);
       }
       if (reg && typeof reg.showNotification === 'function') {

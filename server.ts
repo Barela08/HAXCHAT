@@ -34,6 +34,7 @@ import {
   resolveSmtpConfig,
   type AllowedEmailCategory,
 } from './api-src/_shared.ts';
+import adminBroadcastEmailHandler from './api-src/admin/broadcast-email.ts';
 import smtpConfigHandler from './api-src/admin/smtp-config.ts';
 import cronCleanupHandler from './api-src/cron/cleanup-updates.ts';
 import hybridHardDeleteHandler from './api-src/hybrid/hard-delete.ts';
@@ -41,6 +42,9 @@ import hybridMirrorHandler from './api-src/hybrid/mirror.ts';
 import hybridStatusHandler from './api-src/hybrid/status.ts';
 import hybridSyncHandler from './api-src/hybrid/sync.ts';
 import mediaUploadHandler from './api-src/media/upload.ts';
+import pushConfigHandler from './api-src/push/config.ts';
+import pushSendHandler from './api-src/push/send.ts';
+import pushSubscribeHandler from './api-src/push/subscribe.ts';
 import { parseDeviceLabel, SlidingWindowLimiter } from './src/lib/rateLimit.ts';
 
 const execFileAsync = promisify(execFile);
@@ -218,6 +222,18 @@ async function startServer() {
   });
   app.all('/api/cron/cleanup-updates', (req: Request, res: Response) => {
     void cronCleanupHandler(req, res);
+  });
+  app.all('/api/admin/broadcast-email', (req: Request, res: Response) => {
+    void adminBroadcastEmailHandler(req, res);
+  });
+  app.all('/api/push/config', (req: Request, res: Response) => {
+    void pushConfigHandler(req, res);
+  });
+  app.all('/api/push/subscribe', (req: Request, res: Response) => {
+    void pushSubscribeHandler(req, res);
+  });
+  app.all('/api/push/send', (req: Request, res: Response) => {
+    void pushSendHandler(req, res);
   });
 
   // Authenticated WebRTC ICE server configuration (STUN + env-configured TURN relay)

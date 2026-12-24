@@ -35,7 +35,8 @@ import {
   playMessageAlertChime,
   showSystemNotification,
 } from '../lib/preferences';
-import type { UserChatMeta } from '../lib/types';
+import { syncWebPushSubscription } from '../lib/pushNotifications';
+import type { SupportThread, UserChatMeta } from '../lib/types';
 import { Avatar } from './Avatar';
 import { HaxchatLogo } from './HaxchatLogo';
 import { PermissionsPromptModal } from './PermissionsPromptModal';
@@ -148,6 +149,14 @@ export function AppShell() {
       cancelled = true;
     };
   }, [uid, user?.emailVerified, needsProfileSetup, profile?.onboardingCompleted, location.pathname]);
+
+  // Keep Web Push subscription synced for closed-app mobile notification bar delivery
+  useEffect(() => {
+    if (!uid || !user?.emailVerified) return;
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      void syncWebPushSubscription(user);
+    }
+  }, [uid, user]);
 
   // Low-latency OS / Mobile System Popup notification dispatch (respects master ON/OFF toggle)
   useEffect(() => {
@@ -277,9 +286,35 @@ export function AppShell() {
       () => {},
     );
 
+    let initialSupportLoaded = false;
+    const unsubSupport = onSnapshot(
+      doc(db, 'supportChats', uid),
+      (snap) => {
+        if (!initialSupportLoaded) {
+          initialSupportLoaded = true;
+          return;
+        }
+        if (!snap.exists() || !messageAlertsEnabled) return;
+        const thread = snap.data() as SupportThread;
+        if (thread.lastSenderRole !== 'admin' || !thread.lastMessageText) return;
+        if (location.pathname === '/app/help' && document.visibilityState === 'visible') return;
+        const tsKey = thread.updatedAt?.toMillis?.() ?? 0;
+        dispatchAlert({
+          dedupeKey: `support_${uid}_${tsKey}`,
+          tag: `support_${uid}`,
+          title: 'HackifyPro Support',
+          body: thread.lastMessageText,
+          targetPath: '/app/help',
+          isMessage: true,
+        });
+      },
+      () => {},
+    );
+
     return () => {
       unsubChats();
       unsubCalls();
+      unsubSupport();
     };
   }, [
     uid,

@@ -3,14 +3,18 @@ import {
   CheckCircle2,
   Clock,
   LifeBuoy,
+  Loader2,
   MessageSquare,
   RotateCcw,
   Search,
   Send,
+  Users,
+  X,
 } from 'lucide-react';
 import {
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -25,7 +29,8 @@ import { Avatar } from '../../components/Avatar';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import type { SupportMessage, SupportThread } from '../../lib/types';
+import { triggerWebPushNotification } from '../../lib/pushNotifications';
+import type { SupportMessage, SupportThread, UserPublicProfile } from '../../lib/types';
 
 function formatShortTime(ts: Timestamp | null | undefined): string {
   if (!ts) return '';
@@ -57,6 +62,12 @@ export function AdminSupportPage() {
   const [reply, setReply] = useState('');
   const [sending, setSending] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcastLoading, setBroadcastLoading] = useState(false);
+  const [broadcastSending, setBroadcastSending] = useState(false);
+  const [broadcastText, setBroadcastText] = useState('');
+  const [allUsers, setAllUsers] = useState<UserPublicProfile[]>([]);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -195,6 +206,14 @@ export function AdminSupportPage() {
       });
       await batch.commit();
       setReply('');
+      void triggerWebPushNotification(user, {
+        recipientUids: [selectedThread.ownerUid],
+        title: 'HackifyPro Support',
+        body: clean.slice(0, 140),
+        url: '/app/help',
+        tag: `support_${selectedThread.ownerUid}`,
+        kind: 'support',
+      });
       void logAdminAudit(
         'support_reply',
         'user',
@@ -210,6 +229,163 @@ export function AdminSupportPage() {
       }
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleOpenBroadcast = async () => {
+    setBroadcastOpen(true);
+    setBroadcastLoading(true);
+    try {
+      const snap = await getDocs(collection(db, 'users'));
+      const list = snap.docs
+        .map((d) => ({ ...(d.data() as UserPublicProfile), uid: (d.data() as UserPublicProfile).uid || d.id }))
+        .filter((u) => Boolean(u.uid));
+      setAllUsers(list);
+    } catch {
+      // Fallback to existing support threads if listing users fails
+      setAllUsers([]);
+      showToast('Could not load full user list; existing support threads will be used.', 'info');
+    } finally {
+      setBroadcastLoading(false);
+    }
+  };
+
+  const handleSendBroadcast = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    const clean = broadcastText.trim();
+    if (!clean) return;
+    if (clean.length > 2000) {
+      showToast('Message must be 2,000 characters or fewer.', 'error');
+      return;
+    }
+
+    const existingMap = new Map(threads.map((t) => [t.ownerUid, t]));
+    const targetMap = new Map<
+      string,
+      { uid: string; username: string; displayName: string; photoURL?: string; hasThread: boolean; currentUnread: number; currentStatus: 'open' | 'resolved' }
+    >();
+
+    for (const t of threads) {
+      targetMap.set(t.ownerUid, {
+        uid: t.ownerUid,
+        username: t.username || 'user',
+        displayName: t.displayName || 'HAXCHAT User',
+        photoURL: t.photoURL,
+        hasThread: true,
+        currentUnread: t.userUnreadCount || 0,
+        currentStatus: t.status || 'open',
+      });
+    }
+
+    for (const u of allUsers) {
+      if (!u.uid || targetMap.has(u.uid)) continue;
+      const existing = existingMap.get(u.uid);
+      targetMap.set(u.uid, {
+        uid: u.uid,
+        username: (u.username || 'user').slice(0, 30),
+        displayName: (u.displayName || u.username || 'HAXCHAT User').slice(0, 60),
+        photoURL: u.photoURL,
+        hasThread: Boolean(existing),
+        currentUnread: existing?.userUnreadCount || 0,
+        currentStatus: existing?.status || 'open',
+      });
+    }
+
+    const targets = Array.from(targetMap.values());
+    if (targets.length === 0) {
+      showToast('No users found to message.', 'error');
+      return;
+    }
+
+    setBroadcastSending(true);
+    let sentCount = 0;
+    let failedCount = 0;
+
+    try {
+      const BATCH_USERS = 100; // 2 writes per user = 200 ops (< 500 Firestore batch limit)
+      for (let i = 0; i < targets.length; i += BATCH_USERS) {
+        const chunk = targets.slice(i, i + BATCH_USERS);
+        const batch = writeBatch(db);
+        for (const target of chunk) {
+          const msgId = `smsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const threadRef = doc(db, 'supportChats', target.uid);
+          const msgRef = doc(db, 'supportChats', target.uid, 'messages', msgId);
+
+          batch.set(msgRef, {
+            messageId: msgId,
+            senderUid: user.uid,
+            senderRole: 'admin',
+            senderName: 'HackifyPro Support',
+            text: clean,
+            createdAt: serverTimestamp(),
+          });
+
+          if (target.hasThread) {
+            batch.update(threadRef, {
+              lastMessageText: clean.slice(0, 200),
+              lastSenderRole: 'admin',
+              status: target.currentStatus,
+              adminUnreadCount: 0,
+              userUnreadCount: Math.min(9999, target.currentUnread + 1),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const safeThread: Record<string, unknown> = {
+              ownerUid: target.uid,
+              username: target.username,
+              displayName: target.displayName,
+              status: 'open',
+              lastMessageText: clean.slice(0, 200),
+              lastSenderRole: 'admin',
+              adminUnreadCount: 0,
+              userUnreadCount: 1,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            if (typeof target.photoURL === 'string' && /^https:\/\//i.test(target.photoURL)) {
+              safeThread.photoURL = target.photoURL;
+            }
+            batch.set(threadRef, safeThread);
+          }
+        }
+        try {
+          await batch.commit();
+          sentCount += chunk.length;
+        } catch {
+          failedCount += chunk.length;
+        }
+      }
+
+      if (sentCount > 0) {
+        void triggerWebPushNotification(user, {
+          broadcastAll: true,
+          title: 'HackifyPro Support',
+          body: clean.slice(0, 140),
+          url: '/app/help',
+          tag: 'haxchat_support_broadcast',
+          kind: 'support',
+        });
+        void logAdminAudit(
+          'support_broadcast',
+          'user',
+          'all_users',
+          `Broadcast Help & Support message to ${sentCount}/${targets.length} users.`,
+        ).catch(() => {});
+        showToast(
+          `Support message sent to ${sentCount}/${targets.length} users${failedCount ? ` (${failedCount} failed — deploy updated firestore.rules for new threads)` : ''}.`,
+          'success',
+        );
+        setBroadcastOpen(false);
+        setBroadcastText('');
+      } else {
+        showToast(
+          'Broadcast failed due to Firestore permissions. Deploy the updated firestore.rules and try again.',
+          'error',
+        );
+      }
+    } finally {
+      setBroadcastSending(false);
     }
   };
 
@@ -256,7 +432,7 @@ export function AdminSupportPage() {
             Respond live to user Help &amp; Support messages as HackifyPro Support.
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs font-semibold">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
           <span className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--text)]">
             <Clock className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
             {openCount} Open
@@ -265,6 +441,14 @@ export function AdminSupportPage() {
             <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
             {totalUnread} Unread
           </span>
+          <button
+            type="button"
+            onClick={() => void handleOpenBroadcast()}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+          >
+            <Users className="h-3.5 w-3.5" aria-hidden="true" />
+            Message All Users
+          </button>
         </div>
       </div>
 
@@ -504,6 +688,95 @@ export function AdminSupportPage() {
           )}
         </section>
       </div>
+
+      {/* Broadcast Help & Support Message to All Users */}
+      {broadcastOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Broadcast support message to all users"
+          onClick={() => !broadcastSending && setBroadcastOpen(false)}
+        >
+          <form
+            onSubmit={handleSendBroadcast}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-[var(--text)]">
+                  Message All Users (Help &amp; Support)
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                  Deliver one message into every user&apos;s Help &amp; Support chat and trigger a push alert.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={broadcastSending}
+                onClick={() => setBroadcastOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                aria-label="Close modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-xs text-[var(--text-muted)]">
+              {broadcastLoading ? (
+                <span className="inline-flex items-center gap-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading users…
+                </span>
+              ) : (
+                <span>
+                  Target recipients:{' '}
+                  <strong className="text-[var(--accent)]">
+                    {new Set([...threads.map((t) => t.ownerUid), ...allUsers.map((u) => u.uid)]).size}
+                  </strong>{' '}
+                  users
+                </span>
+              )}
+            </div>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">Support Message</span>
+              <textarea
+                rows={5}
+                required
+                maxLength={2000}
+                value={broadcastText}
+                onChange={(e) => setBroadcastText(e.target.value)}
+                placeholder="Write the Help & Support message to send to all users…"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={broadcastSending}
+                onClick={() => setBroadcastOpen(false)}
+                className="min-h-[42px] rounded-xl border border-[var(--border)] px-4 text-xs font-semibold hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={broadcastSending || !broadcastText.trim()}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-60"
+              >
+                {broadcastSending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {broadcastSending ? 'Sending…' : 'Send to All Users'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

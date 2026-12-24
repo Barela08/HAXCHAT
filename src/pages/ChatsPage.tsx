@@ -106,6 +106,7 @@ import {
   type CallLogMeta,
   type ChatWallpaperSetting,
 } from '../lib/preferences';
+import { triggerWebPushNotification } from '../lib/pushNotifications';
 import { checkClientRateLimit } from '../lib/rateLimit';
 import { uploadConversationAttachment, type ActiveUploadHandle } from '../lib/storageUpload';
 import type {
@@ -1044,6 +1045,17 @@ export function ChatsPage() {
         }
       }
       void isFirstInBatch;
+      if (user && activeChat.peerUid) {
+        void triggerWebPushNotification(user, {
+          recipientUids: [activeChat.peerUid],
+          title: profile?.displayName || (profile?.username ? `@${profile.username}` : 'HAXCHAT'),
+          body: shortPreview,
+          url: `/app/chats/${activeConvId}`,
+          tag: `chat_${activeConvId}`,
+          kind: 'message',
+          conversationId: activeConvId,
+        });
+      }
     };
 
     try {

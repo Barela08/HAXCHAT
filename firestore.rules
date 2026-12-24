@@ -1171,11 +1171,12 @@ service cloud.firestore {
     match /supportChats/{ownerUid} {
       allow get: if isSignedIn() && isValidId(ownerUid) && (isOwner(ownerUid) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isOwner(ownerUid) && isVerified() && isValidId(ownerUid)
+      allow create: if isValidId(ownerUid)
         && isValidSupportThread(incoming(), ownerUid)
         && incoming().status == 'open'
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && ((isOwner(ownerUid) && isVerified()) || isAdmin());
       allow update: if isValidId(ownerUid) && (
         (isOwner(ownerUid) && isVerified()
           && isValidSupportThread(incoming(), ownerUid)

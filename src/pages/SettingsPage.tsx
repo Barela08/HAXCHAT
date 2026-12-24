@@ -650,6 +650,9 @@ export function SettingsPage() {
     const perm = await Notification.requestPermission();
     setBrowserNotifState(perm);
     setPermStates(await queryAllPermissions(uid));
+    if (perm === 'granted' && user) {
+      void import('../lib/pushNotifications').then((m) => m.syncWebPushSubscription(user));
+    }
     flash(
       perm === 'granted'
         ? 'Browser notifications enabled.'

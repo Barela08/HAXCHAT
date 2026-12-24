@@ -744,3 +744,24 @@ create policy "server_secrets_deny_all" on public.server_secrets
   using (false)
   with check (false);
 
+-- ---------- 30. Server-Only Web Push Subscriptions (Background Mobile Notifications) ----------
+create table if not exists public.push_subscriptions (
+  id text primary key,
+  uid text not null,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  user_agent text,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_push_subscriptions_uid on public.push_subscriptions (uid);
+
+alter table public.push_subscriptions enable row level security;
+
+drop policy if exists "push_subscriptions_deny_all" on public.push_subscriptions;
+create policy "push_subscriptions_deny_all" on public.push_subscriptions
+  for all to anon, authenticated
+  using (false)
+  with check (false);
+

@@ -11,6 +11,7 @@ import {
   Send,
   Server,
   Settings,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -106,6 +107,16 @@ export function AdminEmailsPage() {
   );
   const [sending, setSending] = useState(false);
   const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
+
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcastLoading, setBroadcastLoading] = useState(false);
+  const [broadcastSending, setBroadcastSending] = useState(false);
+  const [broadcastRecipientsCount, setBroadcastRecipientsCount] = useState<number>(0);
+  const [broadcastSource, setBroadcastSource] = useState<string>('none');
+  const [broadcastInfoError, setBroadcastInfoError] = useState<string | null>(null);
+  const [broadcastExtraEmails, setBroadcastExtraEmails] = useState('');
+  const [broadcastSubject, setBroadcastSubject] = useState('Important Update from HAXCHAT');
+  const [broadcastMessage, setBroadcastMessage] = useState('');
 
   const fetchSmtpStatus = useCallback(async () => {
     if (!user) return;
@@ -309,6 +320,100 @@ export function AdminEmailsPage() {
     }
   };
 
+  const handleOpenBroadcast = async () => {
+    setBroadcastOpen(true);
+    setBroadcastInfoError(null);
+    if (!user) return;
+    setBroadcastLoading(true);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/admin/broadcast-email', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        count?: number;
+        source?: string;
+        error?: string | null;
+      };
+      if (!res.ok) {
+        setBroadcastRecipientsCount(0);
+        setBroadcastSource('none');
+        setBroadcastInfoError(data.error || 'Unable to load user email list.');
+        return;
+      }
+      setBroadcastRecipientsCount(data.count || 0);
+      setBroadcastSource(data.source || 'none');
+      if (data.error) setBroadcastInfoError(data.error);
+    } catch {
+      setBroadcastInfoError('Could not reach broadcast email API.');
+    } finally {
+      setBroadcastLoading(false);
+    }
+  };
+
+  const handleSendBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    const subject = broadcastSubject.trim();
+    const message = broadcastMessage.trim();
+    if (!subject || !message) {
+      showToast('Subject and message are required.', 'error');
+      return;
+    }
+
+    const extraEmails = broadcastExtraEmails
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    setBroadcastSending(true);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/admin/broadcast-email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          subject,
+          message,
+          extraEmails,
+          includeAllUsers: true,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        total?: number;
+        sent?: number;
+        failed?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        showToast(data.error || 'Broadcast failed.', 'error');
+        return;
+      }
+      await logAdminAudit(
+        'email_broadcast',
+        'email',
+        `broadcast_${Date.now()}`,
+        `Broadcast email "${subject}" — ${data.sent ?? 0}/${data.total ?? 0} sent (${data.failed ?? 0} failed).`,
+      );
+      showToast(
+        `Broadcast finished: ${data.sent ?? 0}/${data.total ?? 0} emails sent${data.failed ? `, ${data.failed} failed` : ''}.`,
+        (data.sent ?? 0) > 0 ? 'success' : 'error',
+      );
+      if ((data.sent ?? 0) > 0) {
+        setBroadcastOpen(false);
+        setBroadcastMessage('');
+        setBroadcastExtraEmails('');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to send broadcast email.', 'error');
+    } finally {
+      setBroadcastSending(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -347,10 +452,18 @@ export function AdminEmailsPage() {
           <button
             type="button"
             onClick={() => handleOpenCompose('admin_custom')}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold hover:border-[var(--accent)]"
+          >
+            <Send className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            Compose Email
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleOpenBroadcast()}
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
           >
-            <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            Compose Email
+            <Users className="h-3.5 w-3.5" aria-hidden="true" />
+            Email All Users
           </button>
         </div>
       </div>
@@ -753,6 +866,116 @@ export function AdminEmailsPage() {
               >
                 {sending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {sending ? 'Sending…' : 'Send & Log Email'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Broadcast Email to All Users Modal */}
+      {broadcastOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Broadcast email to all users"
+          onClick={() => !broadcastSending && setBroadcastOpen(false)}
+        >
+          <form
+            onSubmit={handleSendBroadcast}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold">Email All Users</h2>
+                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                  Send one message to every registered user email simultaneously (no rate limit).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={broadcastSending}
+                onClick={() => setBroadcastOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                aria-label="Close broadcast modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-xs">
+              {broadcastLoading ? (
+                <span className="inline-flex items-center gap-2 text-[var(--text-muted)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading user emails…
+                </span>
+              ) : (
+                <div className="space-y-1">
+                  <p className="font-semibold text-[var(--text)]">
+                    Recipients found: <span className="text-[var(--accent)]">{broadcastRecipientsCount}</span>
+                    {broadcastSource !== 'none' ? (
+                      <span className="ml-1.5 font-normal text-[var(--text-muted)]">({broadcastSource})</span>
+                    ) : null}
+                  </p>
+                  {broadcastInfoError && (
+                    <p className="text-amber-300">{broadcastInfoError}</p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">Subject</span>
+              <input
+                type="text"
+                required
+                maxLength={140}
+                value={broadcastSubject}
+                onChange={(e) => setBroadcastSubject(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">Message</span>
+              <textarea
+                rows={5}
+                required
+                maxLength={2000}
+                value={broadcastMessage}
+                onChange={(e) => setBroadcastMessage(e.target.value)}
+                placeholder="Write the email message to send to all users…"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">Extra Emails (Optional, comma-separated)</span>
+              <input
+                type="text"
+                value={broadcastExtraEmails}
+                onChange={(e) => setBroadcastExtraEmails(e.target.value)}
+                placeholder="user1@gmail.com, user2@gmail.com"
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={broadcastSending}
+                onClick={() => setBroadcastOpen(false)}
+                className="min-h-[42px] rounded-xl border border-[var(--border)] px-4 text-xs font-semibold hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={broadcastSending}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-60"
+              >
+                {broadcastSending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {broadcastSending ? 'Sending to All…' : 'Send to All Users'}
               </button>
             </div>
           </form>

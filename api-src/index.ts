@@ -1,3 +1,4 @@
+import adminBroadcastEmailHandler from './admin/broadcast-email.js';
 import adminSmtpConfigHandler from './admin/smtp-config.js';
 import adminSmtpStatusHandler from './admin/smtp-status.js';
 import cronCleanupHandler from './cron/cleanup-updates.js';
@@ -10,6 +11,9 @@ import hybridStatusHandler from './hybrid/status.js';
 import hybridSyncHandler from './hybrid/sync.js';
 import mediaUploadHandler from './media/upload.js';
 import otpStatusHandler from './otp/status.js';
+import pushConfigHandler from './push/config.js';
+import pushSendHandler from './push/send.js';
+import pushSubscribeHandler from './push/subscribe.js';
 import { sendJson, type NodeLikeReq, type NodeLikeRes } from './_shared.js';
 
 type RouteHandler = (req: NodeLikeReq, res: NodeLikeRes) => void | Promise<void>;
@@ -19,6 +23,7 @@ const ROUTES: Record<string, RouteHandler> = {
   '/api/otp/status': otpStatusHandler,
   '/api/email/status': emailStatusHandler,
   '/api/email/send': emailSendHandler,
+  '/api/admin/broadcast-email': adminBroadcastEmailHandler,
   '/api/admin/smtp-status': adminSmtpStatusHandler,
   '/api/admin/smtp-config': adminSmtpConfigHandler,
   '/api/hybrid/status': hybridStatusHandler,
@@ -27,6 +32,9 @@ const ROUTES: Record<string, RouteHandler> = {
   '/api/hybrid/hard-delete': hybridHardDeleteHandler,
   '/api/media/upload': mediaUploadHandler,
   '/api/cron/cleanup-updates': cronCleanupHandler,
+  '/api/push/config': pushConfigHandler,
+  '/api/push/subscribe': pushSubscribeHandler,
+  '/api/push/send': pushSendHandler,
 };
 
 function resolveApiPath(req: NodeLikeReq): string {
