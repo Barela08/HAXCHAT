@@ -95,13 +95,31 @@ function formatSupabaseStorageError(rawMessage, fallback) {
   }
   return msg || fallback;
 }
+function getSupabaseAdminKeyCandidates() {
+  const entries = [
+    ["HAXCHAT_SUPABASE_SERVICE_ROLE_KEY", process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY],
+    ["SUPABASE_SERVICE_ROLE_KEY", process.env.SUPABASE_SERVICE_ROLE_KEY],
+    ["HAXCHAT_SUPABASE_SECRET_KEY", process.env.HAXCHAT_SUPABASE_SECRET_KEY],
+    ["SUPABASE_SECRET_KEY", process.env.SUPABASE_SECRET_KEY]
+  ];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const [name, raw] of entries) {
+    const value = cleanEnvValue(raw);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push({ name, value, format: detectSupabaseKeyFormat(value) });
+  }
+  return out;
+}
 function getSupabaseServerConfig() {
   const url = cleanEnvValue(
-    process.env.SUPABASE_URL || process.env.HAXCHAT_SUPABASE_URL || process.env.VITE_SUPABASE_URL
+    process.env.HAXCHAT_SUPABASE_URL || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
   ).replace(/\/+$/, "");
-  const secretKey = cleanEnvValue(
-    process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.HAXCHAT_SUPABASE_SECRET_KEY || process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY
-  );
+  const candidates = getSupabaseAdminKeyCandidates();
+  const primary = candidates[0];
+  const secretKey = primary?.value || "";
+  const secretKeySource = primary?.name || "missing";
   const bucket = cleanEnvValue(
     process.env.SUPABASE_MEDIA_BUCKET || process.env.SUPABASE_BUCKET || process.env.HAXCHAT_SUPABASE_MEDIA_BUCKET || process.env.HAXCHAT_SUPABASE_BUCKET || process.env.VITE_SUPABASE_MEDIA_BUCKET || process.env.VITE_SUPABASE_BUCKET || HYBRID_MEDIA_BUCKET_DEFAULT
   );
@@ -111,6 +129,7 @@ function getSupabaseServerConfig() {
     supabaseConfigured: Boolean(url && secretKey),
     supabaseUrl: url,
     supabaseSecretKey: secretKey,
+    secretKeySource,
     bucket,
     rtdbConfigured: Boolean(rtdbUrl),
     rtdbUrl,
@@ -124,19 +143,90 @@ function detectSupabaseKeyFormat(key) {
   if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(key)) return "legacy_jwt";
   return "other";
 }
+function isSupabaseKeyRejectedError(rawMessage) {
+  const msg = (rawMessage || "").trim();
+  return /invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key|invalid api key|must have required property 'authorization'/i.test(msg);
+}
 var cachedClient = null;
 var cachedKey = "";
+var verifiedKeyValue = "";
+var verifiedKeySource = "";
+function buildAdminClient(url, key) {
+  return createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+}
 function getSupabaseAdminClient() {
   const cfg = getSupabaseServerConfig();
   if (!cfg.supabaseConfigured) return null;
-  const cacheSignature = `${cfg.supabaseUrl}|${cfg.supabaseSecretKey.slice(0, 12)}|${cfg.supabaseSecretKey.length}`;
+  const activeKey = verifiedKeyValue && getSupabaseAdminKeyCandidates().some((c) => c.value === verifiedKeyValue) ? verifiedKeyValue : cfg.supabaseSecretKey;
+  const cacheSignature = `${cfg.supabaseUrl}|${activeKey.slice(0, 12)}|${activeKey.length}`;
   if (!cachedClient || cachedKey !== cacheSignature) {
-    cachedClient = createClient(cfg.supabaseUrl, cfg.supabaseSecretKey, {
-      auth: { persistSession: false, autoRefreshToken: false }
-    });
+    cachedClient = buildAdminClient(cfg.supabaseUrl, activeKey);
     cachedKey = cacheSignature;
   }
   return cachedClient;
+}
+async function resolveWorkingSupabaseClient(bucketName) {
+  const cfg = getSupabaseServerConfig();
+  const candidates = getSupabaseAdminKeyCandidates();
+  if (!cfg.supabaseUrl || candidates.length === 0) {
+    return {
+      ok: false,
+      client: null,
+      keySource: "missing",
+      keyFormat: "missing",
+      created: false,
+      error: "Missing SUPABASE_URL / HAXCHAT_SUPABASE_URL or server secret key."
+    };
+  }
+  const ordered = verifiedKeyValue ? [
+    ...candidates.filter((c) => c.value === verifiedKeyValue),
+    ...candidates.filter((c) => c.value !== verifiedKeyValue)
+  ] : candidates;
+  let lastError = "Unable to verify or create storage bucket.";
+  let lastCandidate = ordered[0];
+  for (const cand of ordered) {
+    lastCandidate = cand;
+    if (cand.format === "sb_publishable") {
+      lastError = `${cand.name} is a publishable key (sb_publishable_...). Use a service_role JWT (eyJ...) or secret key (sb_secret_...).`;
+      continue;
+    }
+    const client = buildAdminClient(cfg.supabaseUrl, cand.value);
+    const check = await ensureStorageBucketExists(client, bucketName);
+    if (check.ok) {
+      verifiedKeyValue = cand.value;
+      verifiedKeySource = cand.name;
+      cachedClient = client;
+      cachedKey = `${cfg.supabaseUrl}|${cand.value.slice(0, 12)}|${cand.value.length}`;
+      return {
+        ok: true,
+        client,
+        keySource: cand.name,
+        keyFormat: cand.format,
+        created: check.created
+      };
+    }
+    lastError = check.error || lastError;
+    if (!isSupabaseKeyRejectedError(check.error)) {
+      return {
+        ok: false,
+        client,
+        keySource: cand.name,
+        keyFormat: cand.format,
+        created: false,
+        error: lastError
+      };
+    }
+  }
+  return {
+    ok: false,
+    client: null,
+    keySource: lastCandidate.name,
+    keyFormat: lastCandidate.format,
+    created: false,
+    error: lastError
+  };
 }
 var HYBRID_MEDIA_ALLOWED_MIMES = [
   "image/jpeg",
@@ -368,7 +458,7 @@ function deriveEncryptionKey() {
   if (hmac) {
     return { key: crypto2.createHash("sha256").update(`haxchat-cfg:${hmac}`).digest(), source: "OTP_HMAC_SECRET" };
   }
-  const sbSecret = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.HAXCHAT_SUPABASE_SECRET_KEY || process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const sbSecret = (process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.HAXCHAT_SUPABASE_SECRET_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
   if (sbSecret) {
     return { key: crypto2.createHash("sha256").update(`haxchat-cfg:${sbSecret}`).digest(), source: "SUPABASE_SECRET_KEY" };
   }
@@ -2016,14 +2106,21 @@ async function handler10(req, res) {
   const cfg = getSupabaseServerConfig();
   const admin = isCallerAdmin(decoded);
   const missingEnv = [];
-  if (!cfg.supabaseUrl) missingEnv.push("SUPABASE_URL");
-  if (!cfg.supabaseSecretKey) missingEnv.push("SUPABASE_SECRET_KEY");
+  if (!cfg.supabaseUrl) missingEnv.push("SUPABASE_URL (or HAXCHAT_SUPABASE_URL)");
+  if (!cfg.supabaseSecretKey) missingEnv.push("SUPABASE_SECRET_KEY (or HAXCHAT_SUPABASE_SERVICE_ROLE_KEY)");
   const counts = {};
   const tableErrors = {};
   let storageAccessible = false;
   let storageError = null;
+  let activeKeySource = cfg.secretKeySource;
+  let activeKeyFormat = cfg.supabaseSecretKey ? "unknown" : "missing";
   if (admin && cfg.supabaseConfigured) {
-    const supabase = getSupabaseAdminClient();
+    const resolved = await resolveWorkingSupabaseClient(cfg.bucket);
+    storageAccessible = resolved.ok;
+    storageError = resolved.ok ? null : resolved.error || "Bucket check failed";
+    activeKeySource = resolved.keySource;
+    activeKeyFormat = resolved.keyFormat;
+    const supabase = resolved.client;
     if (supabase) {
       await Promise.all(
         MIRRORED_TABLES.map(async (table) => {
@@ -2042,20 +2139,12 @@ async function handler10(req, res) {
           }
         })
       );
-      const keyFmt = detectSupabaseKeyFormat(cfg.supabaseSecretKey);
-      if (keyFmt === "sb_publishable") {
-        storageAccessible = false;
-        storageError = "Vercel SUPABASE_SECRET_KEY is set to a publishable key (sb_publishable_...). Replace it with your Secret key (sb_secret_...) or legacy service_role JWT (eyJ...), then redeploy.";
-      } else {
-        const bucketCheck = await ensureStorageBucketExists(supabase, cfg.bucket);
-        storageAccessible = bucketCheck.ok;
-        storageError = bucketCheck.ok ? null : bucketCheck.error || "Bucket check failed";
-      }
     }
   }
   sendJson(res, 200, {
     supabaseConfigured: cfg.supabaseConfigured,
-    secretKeyFormat: admin ? detectSupabaseKeyFormat(cfg.supabaseSecretKey) : void 0,
+    secretKeySource: admin ? activeKeySource : void 0,
+    secretKeyFormat: admin ? activeKeyFormat : void 0,
     rtdbConfigured: cfg.rtdbConfigured,
     cronConfigured: Boolean(process.env.CRON_SECRET?.trim()),
     bucket: cfg.bucket,
@@ -2335,16 +2424,9 @@ async function handler12(req, res) {
     return;
   }
   const cfg = getSupabaseServerConfig();
-  const supabase = getSupabaseAdminClient();
-  if (!supabase) {
+  if (!cfg.supabaseConfigured) {
     sendJson(res, 503, {
-      error: "Supabase Storage is not configured on the server (missing SUPABASE_URL or SUPABASE_SECRET_KEY)."
-    });
-    return;
-  }
-  if (detectSupabaseKeyFormat(cfg.supabaseSecretKey) === "sb_publishable") {
-    sendJson(res, 502, {
-      error: "Vercel SUPABASE_SECRET_KEY is set to a publishable key (sb_publishable_...). Replace it with your Secret key (sb_secret_...) or legacy service_role JWT (eyJ...) from Supabase Dashboard \u2192 Settings \u2192 API Keys, then redeploy."
+      error: "Supabase Storage is not configured on the server (missing HAXCHAT_SUPABASE_URL/SUPABASE_URL or secret key)."
     });
     return;
   }
@@ -2361,6 +2443,11 @@ async function handler12(req, res) {
     const storagePath2 = sanitizeStoragePath(body.storagePath ?? body.media_path);
     if (!storagePath2 || !isOwnerPath(storagePath2, decoded.uid)) {
       sendJson(res, 403, { error: "You can only delete your own media files." });
+      return;
+    }
+    const delClient = getSupabaseAdminClient();
+    if (!delClient) {
+      sendJson(res, 503, { error: "Supabase Storage is not configured." });
       return;
     }
     const del = await deleteStorageObjects([storagePath2]);
@@ -2390,14 +2477,15 @@ async function handler12(req, res) {
   }
   const uniqueId = `${Date.now()}_${crypto3.randomBytes(6).toString("hex")}`;
   const storagePath = `${folder}/${decoded.uid}/${uniqueId}_${fileName}`;
-  const bucketReady = await ensureStorageBucketExists(supabase, cfg.bucket);
-  if (!bucketReady.ok) {
-    console.error("[SUPABASE BUCKET ENSURE ERROR]", bucketReady.error || "UNKNOWN");
+  const resolved = await resolveWorkingSupabaseClient(cfg.bucket);
+  if (!resolved.ok || !resolved.client) {
+    console.error("[SUPABASE BUCKET ENSURE ERROR]", resolved.keySource, resolved.error || "UNKNOWN");
     sendJson(res, 502, {
-      error: bucketReady.error || `Supabase Storage bucket "${cfg.bucket}" is missing and could not be created.`
+      error: resolved.error || `Supabase Storage bucket "${cfg.bucket}" is missing and could not be created.`
     });
     return;
   }
+  const supabase = resolved.client;
   const { data: signedData, error: signErr } = await supabase.storage.from(cfg.bucket).createSignedUploadUrl(storagePath);
   if (signErr || !signedData?.signedUrl) {
     console.error("[SUPABASE SIGNED UPLOAD ERROR]", signErr?.message || "UNKNOWN");

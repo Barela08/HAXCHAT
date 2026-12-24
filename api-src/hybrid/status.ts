@@ -8,12 +8,10 @@ import {
   type NodeLikeRes,
 } from '../_shared.js';
 import {
-  detectSupabaseKeyFormat,
-  ensureStorageBucketExists,
   formatSupabaseStorageError,
-  getSupabaseAdminClient,
   getSupabaseServerConfig,
   hybridSyncLimiter,
+  resolveWorkingSupabaseClient,
 } from '../_supabaseAdmin.js';
 
 export const MIRRORED_TABLES = [
@@ -68,16 +66,24 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   const cfg = getSupabaseServerConfig();
   const admin = isCallerAdmin(decoded);
   const missingEnv: string[] = [];
-  if (!cfg.supabaseUrl) missingEnv.push('SUPABASE_URL');
-  if (!cfg.supabaseSecretKey) missingEnv.push('SUPABASE_SECRET_KEY');
+  if (!cfg.supabaseUrl) missingEnv.push('SUPABASE_URL (or HAXCHAT_SUPABASE_URL)');
+  if (!cfg.supabaseSecretKey) missingEnv.push('SUPABASE_SECRET_KEY (or HAXCHAT_SUPABASE_SERVICE_ROLE_KEY)');
 
   const counts: Record<string, number | null> = {};
   const tableErrors: Record<string, string> = {};
   let storageAccessible = false;
   let storageError: string | null = null;
+  let activeKeySource = cfg.secretKeySource;
+  let activeKeyFormat: string = cfg.supabaseSecretKey ? 'unknown' : 'missing';
 
   if (admin && cfg.supabaseConfigured) {
-    const supabase = getSupabaseAdminClient();
+    const resolved = await resolveWorkingSupabaseClient(cfg.bucket);
+    storageAccessible = resolved.ok;
+    storageError = resolved.ok ? null : resolved.error || 'Bucket check failed';
+    activeKeySource = resolved.keySource;
+    activeKeyFormat = resolved.keyFormat;
+    const supabase = resolved.client;
+
     if (supabase) {
       await Promise.all(
         MIRRORED_TABLES.map(async (table) => {
@@ -101,22 +107,13 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
           }
         }),
       );
-      const keyFmt = detectSupabaseKeyFormat(cfg.supabaseSecretKey);
-      if (keyFmt === 'sb_publishable') {
-        storageAccessible = false;
-        storageError =
-          'Vercel SUPABASE_SECRET_KEY is set to a publishable key (sb_publishable_...). Replace it with your Secret key (sb_secret_...) or legacy service_role JWT (eyJ...), then redeploy.';
-      } else {
-        const bucketCheck = await ensureStorageBucketExists(supabase, cfg.bucket);
-        storageAccessible = bucketCheck.ok;
-        storageError = bucketCheck.ok ? null : bucketCheck.error || 'Bucket check failed';
-      }
     }
   }
 
   sendJson(res, 200, {
     supabaseConfigured: cfg.supabaseConfigured,
-    secretKeyFormat: admin ? detectSupabaseKeyFormat(cfg.supabaseSecretKey) : undefined,
+    secretKeySource: admin ? activeKeySource : undefined,
+    secretKeyFormat: admin ? activeKeyFormat : undefined,
     rtdbConfigured: cfg.rtdbConfigured,
     cronConfigured: Boolean(process.env.CRON_SECRET?.trim()),
     bucket: cfg.bucket,

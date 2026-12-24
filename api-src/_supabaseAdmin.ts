@@ -36,18 +36,40 @@ export function formatSupabaseStorageError(rawMessage: string | undefined, fallb
   return msg || fallback;
 }
 
+export interface SupabaseKeyCandidate {
+  name: string;
+  value: string;
+  format: SupabaseKeyFormat;
+}
+
+export function getSupabaseAdminKeyCandidates(): SupabaseKeyCandidate[] {
+  const entries: Array<[string, string | undefined]> = [
+    ['HAXCHAT_SUPABASE_SERVICE_ROLE_KEY', process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY],
+    ['SUPABASE_SERVICE_ROLE_KEY', process.env.SUPABASE_SERVICE_ROLE_KEY],
+    ['HAXCHAT_SUPABASE_SECRET_KEY', process.env.HAXCHAT_SUPABASE_SECRET_KEY],
+    ['SUPABASE_SECRET_KEY', process.env.SUPABASE_SECRET_KEY],
+  ];
+  const seen = new Set<string>();
+  const out: SupabaseKeyCandidate[] = [];
+  for (const [name, raw] of entries) {
+    const value = cleanEnvValue(raw);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push({ name, value, format: detectSupabaseKeyFormat(value) });
+  }
+  return out;
+}
+
 export function getSupabaseServerConfig() {
   const url = cleanEnvValue(
-    process.env.SUPABASE_URL ||
     process.env.HAXCHAT_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
     process.env.VITE_SUPABASE_URL,
   ).replace(/\/+$/, '');
-  const secretKey = cleanEnvValue(
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.HAXCHAT_SUPABASE_SECRET_KEY ||
-    process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY,
-  );
+  const candidates = getSupabaseAdminKeyCandidates();
+  const primary = candidates[0];
+  const secretKey = primary?.value || '';
+  const secretKeySource = primary?.name || 'missing';
   const bucket = cleanEnvValue(
     process.env.SUPABASE_MEDIA_BUCKET ||
     process.env.SUPABASE_BUCKET ||
@@ -64,6 +86,7 @@ export function getSupabaseServerConfig() {
     supabaseConfigured: Boolean(url && secretKey),
     supabaseUrl: url,
     supabaseSecretKey: secretKey,
+    secretKeySource,
     bucket,
     rtdbConfigured: Boolean(rtdbUrl),
     rtdbUrl,
@@ -81,27 +104,133 @@ export function detectSupabaseKeyFormat(key: string): SupabaseKeyFormat {
   return 'other';
 }
 
+export function isSupabaseKeyRejectedError(rawMessage: string | undefined): boolean {
+  const msg = (rawMessage || '').trim();
+  return /invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key|invalid api key|must have required property 'authorization'/i.test(msg);
+}
+
 let cachedClient: SupabaseClient | null = null;
 let cachedKey = '';
+let verifiedKeyValue = '';
+let verifiedKeySource = '';
+
+function buildAdminClient(url: string, key: string): SupabaseClient {
+  return createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
 
 /**
- * Server-only Supabase Admin Client using SUPABASE_SECRET_KEY.
+ * Server-only Supabase Admin Client.
+ * Prefers Vercel Marketplace integration vars (`HAXCHAT_SUPABASE_SERVICE_ROLE_KEY`,
+ * `HAXCHAT_SUPABASE_SECRET_KEY`) over manual fallbacks (`SUPABASE_SECRET_KEY`).
  * NEVER import this module from frontend src/ code.
- * Uses standard @supabase/supabase-js headers (apikey + Authorization Bearer) so the
- * Supabase API gateway can translate sb_secret_... keys and Storage's Fastify schema
- * validation always receives an Authorization header.
  */
 export function getSupabaseAdminClient(): SupabaseClient | null {
   const cfg = getSupabaseServerConfig();
   if (!cfg.supabaseConfigured) return null;
-  const cacheSignature = `${cfg.supabaseUrl}|${cfg.supabaseSecretKey.slice(0, 12)}|${cfg.supabaseSecretKey.length}`;
+  const activeKey =
+    verifiedKeyValue && getSupabaseAdminKeyCandidates().some((c) => c.value === verifiedKeyValue)
+      ? verifiedKeyValue
+      : cfg.supabaseSecretKey;
+  const cacheSignature = `${cfg.supabaseUrl}|${activeKey.slice(0, 12)}|${activeKey.length}`;
   if (!cachedClient || cachedKey !== cacheSignature) {
-    cachedClient = createClient(cfg.supabaseUrl, cfg.supabaseSecretKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    cachedClient = buildAdminClient(cfg.supabaseUrl, activeKey);
     cachedKey = cacheSignature;
   }
   return cachedClient;
+}
+
+export function getActiveSupabaseKeyMeta(): { source: string; format: SupabaseKeyFormat } {
+  const cfg = getSupabaseServerConfig();
+  if (verifiedKeyValue && verifiedKeySource) {
+    return { source: verifiedKeySource, format: detectSupabaseKeyFormat(verifiedKeyValue) };
+  }
+  return { source: cfg.secretKeySource, format: detectSupabaseKeyFormat(cfg.supabaseSecretKey) };
+}
+
+/**
+ * Verifies bucket access and automatically tries fallback server key env vars
+ * (e.g. HAXCHAT_SUPABASE_SERVICE_ROLE_KEY -> HAXCHAT_SUPABASE_SECRET_KEY -> SUPABASE_SECRET_KEY)
+ * if the primary key is rejected by Supabase.
+ */
+export async function resolveWorkingSupabaseClient(
+  bucketName: string,
+): Promise<{
+  ok: boolean;
+  client: SupabaseClient | null;
+  keySource: string;
+  keyFormat: SupabaseKeyFormat;
+  created: boolean;
+  error?: string;
+}> {
+  const cfg = getSupabaseServerConfig();
+  const candidates = getSupabaseAdminKeyCandidates();
+  if (!cfg.supabaseUrl || candidates.length === 0) {
+    return {
+      ok: false,
+      client: null,
+      keySource: 'missing',
+      keyFormat: 'missing',
+      created: false,
+      error: 'Missing SUPABASE_URL / HAXCHAT_SUPABASE_URL or server secret key.',
+    };
+  }
+
+  // Try previously verified key first when still present in env
+  const ordered = verifiedKeyValue
+    ? [
+        ...candidates.filter((c) => c.value === verifiedKeyValue),
+        ...candidates.filter((c) => c.value !== verifiedKeyValue),
+      ]
+    : candidates;
+
+  let lastError = 'Unable to verify or create storage bucket.';
+  let lastCandidate = ordered[0];
+
+  for (const cand of ordered) {
+    lastCandidate = cand;
+    if (cand.format === 'sb_publishable') {
+      lastError = `${cand.name} is a publishable key (sb_publishable_...). Use a service_role JWT (eyJ...) or secret key (sb_secret_...).`;
+      continue;
+    }
+    const client = buildAdminClient(cfg.supabaseUrl, cand.value);
+    const check = await ensureStorageBucketExists(client, bucketName);
+    if (check.ok) {
+      verifiedKeyValue = cand.value;
+      verifiedKeySource = cand.name;
+      cachedClient = client;
+      cachedKey = `${cfg.supabaseUrl}|${cand.value.slice(0, 12)}|${cand.value.length}`;
+      return {
+        ok: true,
+        client,
+        keySource: cand.name,
+        keyFormat: cand.format,
+        created: check.created,
+      };
+    }
+    lastError = check.error || lastError;
+    if (!isSupabaseKeyRejectedError(check.error)) {
+      // Non-auth failure (e.g., network/quota) — still cache this client and return error
+      return {
+        ok: false,
+        client,
+        keySource: cand.name,
+        keyFormat: cand.format,
+        created: false,
+        error: lastError,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    client: null,
+    keySource: lastCandidate.name,
+    keyFormat: lastCandidate.format,
+    created: false,
+    error: lastError,
+  };
 }
 
 const HYBRID_MEDIA_ALLOWED_MIMES = [

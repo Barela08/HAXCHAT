@@ -41,10 +41,10 @@ function deriveEncryptionKey(): { key: Buffer | null; source: string } {
     return { key: crypto.createHash('sha256').update(`haxchat-cfg:${hmac}`).digest(), source: 'OTP_HMAC_SECRET' };
   }
   const sbSecret = (
-    process.env.SUPABASE_SECRET_KEY ||
+    process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.HAXCHAT_SUPABASE_SECRET_KEY ||
-    process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
     ''
   ).trim();
   if (sbSecret) {

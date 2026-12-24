@@ -10,13 +10,12 @@ import {
 } from '../_shared.js';
 import {
   deleteStorageObjects,
-  detectSupabaseKeyFormat,
-  ensureStorageBucketExists,
   formatSupabaseStorageError,
   getSupabaseAdminClient,
   getSupabaseServerConfig,
   isSafeMediaMime,
   mediaUploadLimiter,
+  resolveWorkingSupabaseClient,
   sanitizeFileName,
   sanitizeStoragePath,
 } from '../_supabaseAdmin.js';
@@ -44,18 +43,9 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   }
 
   const cfg = getSupabaseServerConfig();
-  const supabase = getSupabaseAdminClient();
-  if (!supabase) {
+  if (!cfg.supabaseConfigured) {
     sendJson(res, 503, {
-      error: 'Supabase Storage is not configured on the server (missing SUPABASE_URL or SUPABASE_SECRET_KEY).',
-    });
-    return;
-  }
-
-  if (detectSupabaseKeyFormat(cfg.supabaseSecretKey) === 'sb_publishable') {
-    sendJson(res, 502, {
-      error:
-        'Vercel SUPABASE_SECRET_KEY is set to a publishable key (sb_publishable_...). Replace it with your Secret key (sb_secret_...) or legacy service_role JWT (eyJ...) from Supabase Dashboard → Settings → API Keys, then redeploy.',
+      error: 'Supabase Storage is not configured on the server (missing HAXCHAT_SUPABASE_URL/SUPABASE_URL or secret key).',
     });
     return;
   }
@@ -76,6 +66,11 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     const storagePath = sanitizeStoragePath(body.storagePath ?? body.media_path);
     if (!storagePath || !isOwnerPath(storagePath, decoded.uid)) {
       sendJson(res, 403, { error: 'You can only delete your own media files.' });
+      return;
+    }
+    const delClient = getSupabaseAdminClient();
+    if (!delClient) {
+      sendJson(res, 503, { error: 'Supabase Storage is not configured.' });
       return;
     }
     const del = await deleteStorageObjects([storagePath]);
@@ -112,14 +107,15 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   const uniqueId = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
   const storagePath = `${folder}/${decoded.uid}/${uniqueId}_${fileName}`;
 
-  const bucketReady = await ensureStorageBucketExists(supabase, cfg.bucket);
-  if (!bucketReady.ok) {
-    console.error('[SUPABASE BUCKET ENSURE ERROR]', bucketReady.error || 'UNKNOWN');
+  const resolved = await resolveWorkingSupabaseClient(cfg.bucket);
+  if (!resolved.ok || !resolved.client) {
+    console.error('[SUPABASE BUCKET ENSURE ERROR]', resolved.keySource, resolved.error || 'UNKNOWN');
     sendJson(res, 502, {
-      error: bucketReady.error || `Supabase Storage bucket "${cfg.bucket}" is missing and could not be created.`,
+      error: resolved.error || `Supabase Storage bucket "${cfg.bucket}" is missing and could not be created.`,
     });
     return;
   }
+  const supabase = resolved.client;
 
   const { data: signedData, error: signErr } = await supabase.storage
     .from(cfg.bucket)

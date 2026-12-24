@@ -9,16 +9,17 @@ export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), '');
   // Only expose PUBLIC client-safe Supabase URL and publishable/anon key — never secret, service-role, JWT, or Postgres creds.
   const publicSupabaseUrl = (
-    env.VITE_SUPABASE_URL ||
     env.HAXCHAT_SUPABASE_URL ||
     env.SUPABASE_URL ||
+    env.VITE_SUPABASE_URL ||
     ''
   ).trim();
   const publicSupabaseKey = (
+    env.HAXCHAT_SUPABASE_ANON_KEY ||
+    env.HAXCHAT_SUPABASE_PUBLISHABLE_KEY ||
+    env.NEXT_PUBLIC_HAXCHAT_SUPABASE_PUBLISHABLE_KEY ||
     env.VITE_SUPABASE_PUBLISHABLE_KEY ||
     env.VITE_SUPABASE_ANON_KEY ||
-    env.NEXT_PUBLIC_HAXCHAT_SUPABASE_PUBLISHABLE_KEY ||
-    env.HAXCHAT_SUPABASE_ANON_KEY ||
     ''
   ).trim();
 

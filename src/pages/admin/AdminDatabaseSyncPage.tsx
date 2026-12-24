@@ -20,6 +20,7 @@ import { syncAllFirebaseToSupabase, type TableSyncResult } from '../../lib/supab
 
 interface HybridStatusResponse {
   supabaseConfigured: boolean;
+  secretKeySource?: string;
   secretKeyFormat?: 'missing' | 'legacy_jwt' | 'sb_secret' | 'sb_publishable' | 'other';
   rtdbConfigured: boolean;
   cronConfigured: boolean;
@@ -283,7 +284,7 @@ export function AdminDatabaseSyncPage() {
             <div className="space-y-1">
               <p className="font-semibold text-amber-300">
                 {isKeyError
-                  ? `Supabase rejected SUPABASE_SECRET_KEY (format: ${status.secretKeyFormat || 'unknown'})`
+                  ? `Supabase rejected ${status.secretKeySource || 'SUPABASE_SECRET_KEY'} (format: ${status.secretKeyFormat || 'unknown'})`
                   : `Supabase tables not created yet (0/${MIRROR_ROWS.length} reachable)`}
               </p>
               {isKeyError ? (
