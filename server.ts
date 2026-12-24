@@ -180,7 +180,7 @@ async function startServer() {
   const emailSendLimiter = new SlidingWindowLimiter(25, 15 * 60_000);
 
   app.use('/api', (req: Request, res: Response, next: express.NextFunction) => {
-    if (req.path.startsWith('/devices/pair/status/')) {
+    if (req.path.startsWith('/devices/pair/status/') || req.path === '/email/send') {
       next();
       return;
     }
@@ -434,14 +434,13 @@ async function startServer() {
         from: admin && smtp.configured ? smtp.from : null,
         missing: admin ? smtp.missing : [],
         missingCount: smtp.missing.length,
-        rateLimiting: 'active',
+        rateLimiting: 'otp-only',
       });
     },
   );
 
   app.post(
     '/api/email/send',
-    createRateLimitMiddleware(emailSendLimiter, 'Too many email requests'),
     async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-store');
       const decoded = await verifyBearerToken(req);
@@ -451,13 +450,6 @@ async function startServer() {
       }
 
       const callerIsAdmin = isCallerAdmin(decoded);
-      if (!checkRateLimitOrReject(res, emailCooldownLimiter, `email-cd:${decoded.uid}`, 'Please wait a moment before sending another email')) {
-        return;
-      }
-      const userLimiter = callerIsAdmin ? emailSendAdminLimiter : emailSendUserLimiter;
-      if (!checkRateLimitOrReject(res, userLimiter, `email-send-uid:${decoded.uid}`, 'Email rate limit reached for your account')) {
-        return;
-      }
 
       const rawCategory = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
       if (!ALLOWED_EMAIL_CATEGORIES.includes(rawCategory as AllowedEmailCategory)) {

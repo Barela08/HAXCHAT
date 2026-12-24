@@ -24,8 +24,10 @@ interface HybridStatusResponse {
   cronConfigured: boolean;
   bucket: string;
   storageAccessible: boolean;
+  storageError?: string | null;
   missingEnv: string[];
   counts: Record<string, number | null>;
+  tableErrors?: Record<string, string>;
 }
 
 interface MirrorRowMeta {
@@ -271,6 +273,28 @@ export function AdminDatabaseSyncPage() {
         </div>
       )}
 
+      {!loading && status && status.supabaseConfigured && summary.syncedTables === 0 && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-[var(--text)]">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+          <div className="space-y-1">
+            <p className="font-semibold text-amber-300">
+              Supabase tables not created yet (0/{MIRROR_ROWS.length} reachable)
+            </p>
+            <p className="text-[var(--text-muted)]">
+              Open your Supabase Dashboard → <span className="font-semibold text-[var(--text)]">SQL Editor</span>, paste
+              and run <span className="font-mono text-xs text-[var(--text)]">supabase/schema.sql</span>, then click{' '}
+              <span className="font-semibold text-[var(--text)]">Refresh</span> and{' '}
+              <span className="font-semibold text-[var(--text)]">Sync All Firebase → Supabase</span>.
+            </p>
+            {status.tableErrors?.users && (
+              <p className="pt-1 font-mono text-xs text-amber-200/90">
+                Sample error (users): {status.tableErrors.users}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       {syncing && syncProgress && (
         <div className="flex items-center gap-3 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-4 py-3 text-sm text-[var(--text)]">
           <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent)]" />
@@ -311,8 +335,8 @@ export function AdminDatabaseSyncPage() {
           icon={<HardDrive className="h-4 w-4" />}
           title="Media Storage"
           ok={Boolean(status?.storageAccessible)}
-          label={statusError ? 'Unavailable' : status?.storageAccessible ? 'Ready' : status?.supabaseConfigured ? 'Bucket Missing' : 'Pending'}
-          sub={status?.bucket || 'haxchat-media'}
+          label={statusError ? 'Unavailable' : status?.storageAccessible ? 'Ready' : status?.supabaseConfigured ? 'Bucket Error' : 'Pending'}
+          sub={status?.storageError || status?.bucket || 'haxchat-media'}
         />
         <StatusCard
           icon={<Clock className="h-4 w-4" />}
@@ -406,11 +430,16 @@ export function AdminDatabaseSyncPage() {
                     </td>
                     <td className="px-5 py-3 text-right">
                       <span
-                        title={syncResult?.error}
+                        title={syncResult?.error || status?.tableErrors?.[row.supabaseTable]}
                         className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold ${badgeClass}`}
                       >
                         {badgeLabel}
                       </span>
+                      {syncResult?.status === 'error' && syncResult.error && (
+                        <p className="mt-1 max-w-[260px] ml-auto truncate font-mono text-[10px] text-[var(--danger)]/90">
+                          {syncResult.error}
+                        </p>
+                      )}
                     </td>
                   </tr>
                 );

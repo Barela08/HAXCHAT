@@ -154,7 +154,7 @@ export function AdminEmailsPage() {
       smtpPort: cfg.port || null,
       fromAddress: cfg.from || null,
       missing: Array.isArray(cfg.missing) ? cfg.missing : [],
-      rateLimiting: 'active',
+      rateLimiting: 'otp-only',
     });
     setSmtpLoading(false);
     setSmtpError(null);
@@ -380,7 +380,7 @@ export function AdminEmailsPage() {
             </p>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
               {smtpStatus?.configured
-                ? `Sending from ${smtpStatus.fromAddress || 'configured sender'}${smtpStatus.smtpPort ? ` (port ${smtpStatus.smtpPort})` : ''}${smtpStatus.source === 'database' ? ' via Encrypted Database Config' : smtpStatus.source === 'env' ? ' via Hosting Environment' : ''}.${smtpStatus.rateLimiting === 'active' ? ' Rate limiting is active.' : ''}`
+                ? `Sending from ${smtpStatus.fromAddress || 'configured sender'}${smtpStatus.smtpPort ? ` (port ${smtpStatus.smtpPort})` : ''}${smtpStatus.source === 'database' ? ' via Encrypted Database Config' : smtpStatus.source === 'env' ? ' via Hosting Environment' : ''}.${smtpStatus.rateLimiting === 'otp-only' ? ' Rate limiting applies to OTP / password reset only.' : ''}`
                 : smtpError ||
                   (smtpStatus?.missing && smtpStatus.missing.length > 0
                     ? `Missing: ${smtpStatus.missing.join(', ')}. Configure SMTP inside Admin → Settings or add them in Vercel Environment Variables.`

@@ -104,6 +104,52 @@ function getSupabaseAdminClient() {
   }
   return cachedClient;
 }
+var HYBRID_MEDIA_ALLOWED_MIMES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/3gpp",
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/ogg",
+  "audio/webm",
+  "audio/wav",
+  "application/pdf"
+];
+async function ensureStorageBucketExists(supabase, bucketName) {
+  try {
+    const { data: buckets, error: listErr } = await supabase.storage.listBuckets();
+    if (listErr) {
+      return { ok: false, created: false, error: listErr.message };
+    }
+    if (Array.isArray(buckets) && buckets.some((b) => b.name === bucketName || b.id === bucketName)) {
+      return { ok: true, created: false };
+    }
+    const { error: createErr } = await supabase.storage.createBucket(bucketName, {
+      public: true,
+      fileSizeLimit: 52428800,
+      allowedMimeTypes: HYBRID_MEDIA_ALLOWED_MIMES
+    });
+    if (createErr) {
+      if (/already exists|duplicate/i.test(createErr.message)) {
+        return { ok: true, created: false };
+      }
+      return { ok: false, created: false, error: createErr.message };
+    }
+    return { ok: true, created: true };
+  } catch (err) {
+    return {
+      ok: false,
+      created: false,
+      error: err instanceof Error ? err.message : "Unable to verify or create storage bucket."
+    };
+  }
+}
 function sanitizeStoragePath(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim().replace(/^\/+/, "");
@@ -1234,23 +1280,12 @@ async function handler4(req, res) {
     sendJson(res, 405, { error: "Method not allowed." });
     return;
   }
-  const ip = extractClientIp(req);
-  if (!checkRateLimitOrReject(res, emailSendIpLimiter, `email-send-ip:${ip}`, "Too many email requests from this network")) {
-    return;
-  }
   const decoded = await verifyBearerToken(req);
   if (!decoded) {
     sendJson(res, 401, { error: "Authentication required." });
     return;
   }
   const callerIsAdmin = isCallerAdmin(decoded);
-  if (!checkRateLimitOrReject(res, emailCooldownLimiter, `email-cd:${decoded.uid}`, "Please wait a moment before sending another email")) {
-    return;
-  }
-  const userLimiter = callerIsAdmin ? emailSendAdminLimiter : emailSendUserLimiter;
-  if (!checkRateLimitOrReject(res, userLimiter, `email-send-uid:${decoded.uid}`, "Email rate limit reached for your account")) {
-    return;
-  }
   let body;
   try {
     body = await readJsonBody(req);
@@ -1331,7 +1366,7 @@ async function handler5(req, res) {
     from: admin && smtp.configured ? smtp.from : null,
     missing: admin ? smtp.missing : [],
     missingCount: smtp.missing.length,
-    rateLimiting: "active"
+    rateLimiting: "otp-only"
   });
 }
 
@@ -1763,7 +1798,9 @@ async function handler9(req, res) {
   if (!cfg.supabaseUrl) missingEnv.push("SUPABASE_URL");
   if (!cfg.supabaseSecretKey) missingEnv.push("SUPABASE_SECRET_KEY");
   const counts = {};
+  const tableErrors = {};
   let storageAccessible = false;
+  let storageError = null;
   if (admin && cfg.supabaseConfigured) {
     const supabase = getSupabaseAdminClient();
     if (supabase) {
@@ -1771,18 +1808,21 @@ async function handler9(req, res) {
         MIRRORED_TABLES.map(async (table) => {
           try {
             const { count, error } = await supabase.from(table).select("*", { count: "exact", head: true });
-            counts[table] = error ? null : count ?? 0;
-          } catch {
+            if (error) {
+              counts[table] = null;
+              tableErrors[table] = error.message || error.code || "Table query failed";
+            } else {
+              counts[table] = count ?? 0;
+            }
+          } catch (err) {
             counts[table] = null;
+            tableErrors[table] = err instanceof Error ? err.message : "Table query failed";
           }
         })
       );
-      try {
-        const { data: buckets, error: bErr } = await supabase.storage.listBuckets();
-        storageAccessible = !bErr && Array.isArray(buckets) && buckets.some((b) => b.name === cfg.bucket);
-      } catch {
-        storageAccessible = false;
-      }
+      const bucketCheck = await ensureStorageBucketExists(supabase, cfg.bucket);
+      storageAccessible = bucketCheck.ok;
+      storageError = bucketCheck.ok ? null : bucketCheck.error || "Bucket check failed";
     }
   }
   sendJson(res, 200, {
@@ -1791,8 +1831,10 @@ async function handler9(req, res) {
     cronConfigured: Boolean(process.env.CRON_SECRET?.trim()),
     bucket: cfg.bucket,
     storageAccessible,
+    storageError: admin ? storageError : null,
     missingEnv: admin ? missingEnv : [],
-    counts: admin ? counts : {}
+    counts: admin ? counts : {},
+    tableErrors: admin ? tableErrors : {}
   });
 }
 
@@ -2113,6 +2155,14 @@ async function handler11(req, res) {
   }
   const uniqueId = `${Date.now()}_${crypto3.randomBytes(6).toString("hex")}`;
   const storagePath = `${folder}/${decoded.uid}/${uniqueId}_${fileName}`;
+  const bucketReady = await ensureStorageBucketExists(supabase, cfg.bucket);
+  if (!bucketReady.ok) {
+    console.error("[SUPABASE BUCKET ENSURE ERROR]", bucketReady.error || "UNKNOWN");
+    sendJson(res, 502, {
+      error: bucketReady.error || `Supabase Storage bucket "${cfg.bucket}" is missing and could not be created.`
+    });
+    return;
+  }
   const { data: signedData, error: signErr } = await supabase.storage.from(cfg.bucket).createSignedUploadUrl(storagePath);
   if (signErr || !signedData?.signedUrl) {
     console.error("[SUPABASE SIGNED UPLOAD ERROR]", signErr?.message || "UNKNOWN");

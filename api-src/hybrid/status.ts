@@ -8,6 +8,7 @@ import {
   type NodeLikeRes,
 } from '../_shared.js';
 import {
+  ensureStorageBucketExists,
   getSupabaseAdminClient,
   getSupabaseServerConfig,
   hybridSyncLimiter,
@@ -69,7 +70,9 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   if (!cfg.supabaseSecretKey) missingEnv.push('SUPABASE_SECRET_KEY');
 
   const counts: Record<string, number | null> = {};
+  const tableErrors: Record<string, string> = {};
   let storageAccessible = false;
+  let storageError: string | null = null;
 
   if (admin && cfg.supabaseConfigured) {
     const supabase = getSupabaseAdminClient();
@@ -80,18 +83,21 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
             const { count, error } = await supabase
               .from(table)
               .select('*', { count: 'exact', head: true });
-            counts[table] = error ? null : (count ?? 0);
-          } catch {
+            if (error) {
+              counts[table] = null;
+              tableErrors[table] = error.message || error.code || 'Table query failed';
+            } else {
+              counts[table] = count ?? 0;
+            }
+          } catch (err) {
             counts[table] = null;
+            tableErrors[table] = err instanceof Error ? err.message : 'Table query failed';
           }
         }),
       );
-      try {
-        const { data: buckets, error: bErr } = await supabase.storage.listBuckets();
-        storageAccessible = !bErr && Array.isArray(buckets) && buckets.some((b) => b.name === cfg.bucket);
-      } catch {
-        storageAccessible = false;
-      }
+      const bucketCheck = await ensureStorageBucketExists(supabase, cfg.bucket);
+      storageAccessible = bucketCheck.ok;
+      storageError = bucketCheck.ok ? null : bucketCheck.error || 'Bucket check failed';
     }
   }
 
@@ -101,7 +107,9 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     cronConfigured: Boolean(process.env.CRON_SECRET?.trim()),
     bucket: cfg.bucket,
     storageAccessible,
+    storageError: admin ? storageError : null,
     missingEnv: admin ? missingEnv : [],
     counts: admin ? counts : {},
+    tableErrors: admin ? tableErrors : {},
   });
 }

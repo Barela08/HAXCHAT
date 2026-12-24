@@ -3,13 +3,7 @@ import {
   ADMIN_EMAIL_CATEGORIES,
   ALLOWED_EMAIL_CATEGORIES,
   buildEmailPayload,
-  checkRateLimitOrReject,
   deliverEmailViaSmtp,
-  emailCooldownLimiter,
-  emailSendAdminLimiter,
-  emailSendIpLimiter,
-  emailSendUserLimiter,
-  extractClientIp,
   isCallerAdmin,
   isValidEmailAddress,
   readJsonBody,
@@ -28,11 +22,6 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     return;
   }
 
-  const ip = extractClientIp(req);
-  if (!checkRateLimitOrReject(res, emailSendIpLimiter, `email-send-ip:${ip}`, 'Too many email requests from this network')) {
-    return;
-  }
-
   const decoded = await verifyBearerToken(req);
   if (!decoded) {
     sendJson(res, 401, { error: 'Authentication required.' });
@@ -40,13 +29,6 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   }
 
   const callerIsAdmin = isCallerAdmin(decoded);
-  if (!checkRateLimitOrReject(res, emailCooldownLimiter, `email-cd:${decoded.uid}`, 'Please wait a moment before sending another email')) {
-    return;
-  }
-  const userLimiter = callerIsAdmin ? emailSendAdminLimiter : emailSendUserLimiter;
-  if (!checkRateLimitOrReject(res, userLimiter, `email-send-uid:${decoded.uid}`, 'Email rate limit reached for your account')) {
-    return;
-  }
 
   let body: Record<string, unknown>;
   try {

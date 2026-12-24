@@ -10,6 +10,7 @@ import {
 } from '../_shared.js';
 import {
   deleteStorageObjects,
+  ensureStorageBucketExists,
   getSupabaseAdminClient,
   getSupabaseServerConfig,
   isSafeMediaMime,
@@ -100,6 +101,15 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
 
   const uniqueId = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
   const storagePath = `${folder}/${decoded.uid}/${uniqueId}_${fileName}`;
+
+  const bucketReady = await ensureStorageBucketExists(supabase, cfg.bucket);
+  if (!bucketReady.ok) {
+    console.error('[SUPABASE BUCKET ENSURE ERROR]', bucketReady.error || 'UNKNOWN');
+    sendJson(res, 502, {
+      error: bucketReady.error || `Supabase Storage bucket "${cfg.bucket}" is missing and could not be created.`,
+    });
+    return;
+  }
 
   const { data: signedData, error: signErr } = await supabase.storage
     .from(cfg.bucket)

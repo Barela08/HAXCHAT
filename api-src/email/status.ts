@@ -41,6 +41,6 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     from: admin && smtp.configured ? smtp.from : null,
     missing: admin ? smtp.missing : [],
     missingCount: smtp.missing.length,
-    rateLimiting: 'active',
+    rateLimiting: 'otp-only',
   });
 }

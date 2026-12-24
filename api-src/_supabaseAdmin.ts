@@ -72,6 +72,51 @@ export function getSupabaseAdminClient(): SupabaseClient | null {
   return cachedClient;
 }
 
+const HYBRID_MEDIA_ALLOWED_MIMES = [
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif',
+  'video/mp4', 'video/webm', 'video/quicktime', 'video/3gpp',
+  'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/webm', 'audio/wav',
+  'application/pdf',
+];
+
+/**
+ * Ensures the configured Supabase Storage bucket (default: `haxchat-media`) exists.
+ * Safe & idempotent: returns ok:true if it already exists or creates it automatically
+ * using the server-only secret/service_role key.
+ */
+export async function ensureStorageBucketExists(
+  supabase: SupabaseClient,
+  bucketName: string,
+): Promise<{ ok: boolean; created: boolean; error?: string }> {
+  try {
+    const { data: buckets, error: listErr } = await supabase.storage.listBuckets();
+    if (listErr) {
+      return { ok: false, created: false, error: listErr.message };
+    }
+    if (Array.isArray(buckets) && buckets.some((b) => b.name === bucketName || b.id === bucketName)) {
+      return { ok: true, created: false };
+    }
+    const { error: createErr } = await supabase.storage.createBucket(bucketName, {
+      public: true,
+      fileSizeLimit: 52428800,
+      allowedMimeTypes: HYBRID_MEDIA_ALLOWED_MIMES,
+    });
+    if (createErr) {
+      if (/already exists|duplicate/i.test(createErr.message)) {
+        return { ok: true, created: false };
+      }
+      return { ok: false, created: false, error: createErr.message };
+    }
+    return { ok: true, created: true };
+  } catch (err) {
+    return {
+      ok: false,
+      created: false,
+      error: err instanceof Error ? err.message : 'Unable to verify or create storage bucket.',
+    };
+  }
+}
+
 export function sanitizeStoragePath(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim().replace(/^\/+/, '');

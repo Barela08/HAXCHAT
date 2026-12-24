@@ -2,7 +2,6 @@ import type { User } from 'firebase/auth';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import type { EmailLogCategory, EmailLogStatus } from './types';
-import { checkClientRateLimit } from './rateLimit';
 import { generateSafeId } from './validation';
 
 export interface SendEmailRequest {
@@ -82,20 +81,6 @@ export async function sendAndLogEmail(
   let smtpHost: string | undefined;
   let messageId: string | undefined;
   let errorMessage: string | undefined;
-
-  const clientLimit = checkClientRateLimit('email_send', user.uid);
-  if (!clientLimit.allowed) {
-    return {
-      sent: false,
-      status: 'failed',
-      logId: null,
-      toEmail: fallbackTo,
-      subject: fallbackSubject,
-      errorMessage:
-        clientLimit.message ||
-        `Please wait ${clientLimit.retryAfterSeconds}s before sending another email.`,
-    };
-  }
 
   try {
     const token = await user.getIdToken();
