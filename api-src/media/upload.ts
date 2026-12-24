@@ -11,6 +11,7 @@ import {
 import {
   deleteStorageObjects,
   ensureStorageBucketExists,
+  formatSupabaseStorageError,
   getSupabaseAdminClient,
   getSupabaseServerConfig,
   isSafeMediaMime,
@@ -118,7 +119,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   if (signErr || !signedData?.signedUrl) {
     console.error('[SUPABASE SIGNED UPLOAD ERROR]', signErr?.message || 'UNKNOWN');
     sendJson(res, 502, {
-      error: signErr?.message || 'Unable to create Supabase Storage upload URL.',
+      error: formatSupabaseStorageError(signErr?.message, 'Unable to create Supabase Storage upload URL.'),
     });
     return;
   }

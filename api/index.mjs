@@ -74,12 +74,33 @@ var cronCleanupLimiter = new SlidingWindowLimiter(10, 6e4);
 var ALLOWED_MEDIA_MIME_PREFIXES = ["image/", "video/", "audio/"];
 var ALLOWED_EXACT_MEDIA_MIMES = /* @__PURE__ */ new Set(["application/pdf"]);
 var BLOCKED_MEDIA_MIMES = /* @__PURE__ */ new Set(["image/svg+xml", "text/html", "application/javascript"]);
+function cleanEnvValue(raw) {
+  if (!raw) return "";
+  let val = raw.trim();
+  if (val.startsWith('"') && val.endsWith('"') || val.startsWith("'") && val.endsWith("'")) {
+    val = val.slice(1, -1).trim();
+  }
+  return val.replace(/[\r\n]+/g, "");
+}
+function formatSupabaseStorageError(rawMessage, fallback) {
+  const msg = (rawMessage || "").trim();
+  if (/invalid compact jws|invalid jwt|jws|signature verification failed/i.test(msg)) {
+    return "Supabase rejected SUPABASE_SECRET_KEY ('Invalid Compact JWS'). In Vercel \u2192 Environment Variables, set SUPABASE_SECRET_KEY to your full legacy service_role JWT key (starts with eyJ...) from Supabase Dashboard \u2192 Project Settings \u2192 API (no quotes or spaces), then redeploy.";
+  }
+  return msg || fallback;
+}
 function getSupabaseServerConfig() {
-  const url = (process.env.SUPABASE_URL || process.env.HAXCHAT_SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim().replace(/\/+$/, "");
-  const secretKey = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.HAXCHAT_SUPABASE_SECRET_KEY || process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  const bucket = (process.env.SUPABASE_MEDIA_BUCKET || process.env.SUPABASE_BUCKET || process.env.HAXCHAT_SUPABASE_MEDIA_BUCKET || process.env.HAXCHAT_SUPABASE_BUCKET || process.env.VITE_SUPABASE_MEDIA_BUCKET || process.env.VITE_SUPABASE_BUCKET || HYBRID_MEDIA_BUCKET_DEFAULT).trim();
-  const rtdbUrl = (process.env.FIREBASE_DATABASE_URL || process.env.VITE_FIREBASE_DATABASE_URL || "").trim().replace(/\/+$/, "");
-  const rtdbAuthSecret = (process.env.FIREBASE_DATABASE_AUTH_SECRET || "").trim();
+  const url = cleanEnvValue(
+    process.env.SUPABASE_URL || process.env.HAXCHAT_SUPABASE_URL || process.env.VITE_SUPABASE_URL
+  ).replace(/\/+$/, "");
+  const secretKey = cleanEnvValue(
+    process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.HAXCHAT_SUPABASE_SECRET_KEY || process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY
+  );
+  const bucket = cleanEnvValue(
+    process.env.SUPABASE_MEDIA_BUCKET || process.env.SUPABASE_BUCKET || process.env.HAXCHAT_SUPABASE_MEDIA_BUCKET || process.env.HAXCHAT_SUPABASE_BUCKET || process.env.VITE_SUPABASE_MEDIA_BUCKET || process.env.VITE_SUPABASE_BUCKET || HYBRID_MEDIA_BUCKET_DEFAULT
+  );
+  const rtdbUrl = cleanEnvValue(process.env.FIREBASE_DATABASE_URL || process.env.VITE_FIREBASE_DATABASE_URL).replace(/\/+$/, "");
+  const rtdbAuthSecret = cleanEnvValue(process.env.FIREBASE_DATABASE_AUTH_SECRET);
   return {
     supabaseConfigured: Boolean(url && secretKey),
     supabaseUrl: url,
@@ -125,7 +146,11 @@ async function ensureStorageBucketExists(supabase, bucketName) {
   try {
     const { data: buckets, error: listErr } = await supabase.storage.listBuckets();
     if (listErr) {
-      return { ok: false, created: false, error: listErr.message };
+      return {
+        ok: false,
+        created: false,
+        error: formatSupabaseStorageError(listErr.message, "Unable to list Supabase Storage buckets.")
+      };
     }
     if (Array.isArray(buckets) && buckets.some((b) => b.name === bucketName || b.id === bucketName)) {
       return { ok: true, created: false };
@@ -139,14 +164,19 @@ async function ensureStorageBucketExists(supabase, bucketName) {
       if (/already exists|duplicate/i.test(createErr.message)) {
         return { ok: true, created: false };
       }
-      return { ok: false, created: false, error: createErr.message };
+      return {
+        ok: false,
+        created: false,
+        error: formatSupabaseStorageError(createErr.message, `Unable to create bucket "${bucketName}".`)
+      };
     }
     return { ok: true, created: true };
   } catch (err) {
+    const raw = err instanceof Error ? err.message : "";
     return {
       ok: false,
       created: false,
-      error: err instanceof Error ? err.message : "Unable to verify or create storage bucket."
+      error: formatSupabaseStorageError(raw, "Unable to verify or create storage bucket.")
     };
   }
 }
@@ -2344,7 +2374,7 @@ async function handler12(req, res) {
   if (signErr || !signedData?.signedUrl) {
     console.error("[SUPABASE SIGNED UPLOAD ERROR]", signErr?.message || "UNKNOWN");
     sendJson(res, 502, {
-      error: signErr?.message || "Unable to create Supabase Storage upload URL."
+      error: formatSupabaseStorageError(signErr?.message, "Unable to create Supabase Storage upload URL.")
     });
     return;
   }

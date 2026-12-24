@@ -437,6 +437,32 @@ export function UpdatesPage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  type PendingStoryUpload = {
+    storyId: string;
+    storyType: Story['storyType'];
+    text: string;
+    imageDataUrl: string | null;
+    videoFile: File | null;
+    videoDurationSec: number;
+    localPreviewUrl: string | null;
+    privacy: StoryPrivacySelection;
+    status: 'uploading' | 'error';
+    progress: number;
+    statusLabel: string;
+    errorMessage?: string;
+    createdAtMs: number;
+  };
+  const [pendingUploads, setPendingUploads] = useState<PendingStoryUpload[]>([]);
+  const pendingBlobUrlsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const urls = pendingBlobUrlsRef.current;
+    return () => {
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      urls.clear();
+    };
+  }, []);
+
   // Story View Privacy state (default + per-story + editing existing story)
   const [contacts, setContacts] = useState<StoryAudienceContact[]>([]);
   const [defaultPrivacy, setDefaultPrivacy] = useState<StoryPrivacySelection>({
@@ -1172,6 +1198,7 @@ export function UpdatesPage() {
     _storyId: string,
     file: File,
     contentType: string,
+    onProgress?: (pct: number) => void,
   ): Promise<{ downloadUrl: string; storagePath: string }> => {
     if (!isSupabaseConfigured()) {
       throw Object.assign(new Error('Supabase Storage (haxchat-media) is not configured yet.'), {
@@ -1183,7 +1210,10 @@ export function UpdatesPage() {
       fileName: sanitizeFileName(file.name),
       contentType,
       folder: 'updates',
-      onProgress: (pct) => setUploadPct(pct),
+      onProgress: (pct) => {
+        if (onProgress) onProgress(pct);
+        else setUploadPct(pct);
+      },
     });
     return {
       downloadUrl: uploaded.media_url,
@@ -1191,35 +1221,43 @@ export function UpdatesPage() {
     };
   };
 
-  const handleCreateStory = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!uid || !profile) return;
-    setCreateError(null);
-    const rl = checkClientRateLimit('story_create', uid);
-    if (!rl.allowed) {
-      return setCreateError(rl.message || 'Too many updates posted recently. Please wait.');
-    }
-    if (storyType === 'text' && !text.trim()) {
-      return setCreateError('Enter text for your update.');
-    }
-    if (storyType === 'image' && !imageDataUrl) {
-      return setCreateError('Select a photo to upload.');
-    }
-    if (storyType === 'video' && !videoFile) {
-      return setCreateError('Select a video (MP4, WebM, or MOV) to upload.');
-    }
+  const updatePendingJob = (storyId: string, patch: Partial<PendingStoryUpload>) => {
+    setPendingUploads((prev) =>
+      prev.map((j) => (j.storyId === storyId ? { ...j, ...patch } : j)),
+    );
+  };
 
-    setCreating(true);
-    setUploadPct(0);
-    const storyId = generateSafeId('sty');
+  const dismissPendingUpload = (storyId: string) => {
+    setPendingUploads((prev) => {
+      const target = prev.find((j) => j.storyId === storyId);
+      if (target?.localPreviewUrl) {
+        URL.revokeObjectURL(target.localPreviewUrl);
+        pendingBlobUrlsRef.current.delete(target.localPreviewUrl);
+      }
+      return prev.filter((j) => j.storyId !== storyId);
+    });
+  };
+
+  const runBackgroundUpload = async (job: PendingStoryUpload) => {
+    if (!uid || !profile) return;
+    const { storyId, storyType: jType, text: jText, imageDataUrl: jImage, videoFile: jVideo, videoDurationSec: jDuration, privacy: jPrivacy } = job;
     const expiresAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
     const bgPreset = STORY_BACKGROUNDS[0];
 
+    const reportProgress = (pct: number, label?: string) => {
+      updatePendingJob(storyId, {
+        status: 'uploading',
+        progress: Math.max(0, Math.min(100, Math.round(pct))),
+        ...(label ? { statusLabel: label } : {}),
+        errorMessage: undefined,
+      });
+    };
+
     try {
-      const audienceFields = await buildAudienceFields(composePrivacy);
+      const audienceFields = await buildAudienceFields(jPrivacy);
       const effectiveDuration =
-        storyType === 'video' && videoDurationSec > 0
-          ? Math.max(3, Math.min(MAX_STORY_VIDEO_SECONDS, Math.round(videoDurationSec)))
+        jType === 'video' && jDuration > 0
+          ? Math.max(3, Math.min(MAX_STORY_VIDEO_SECONDS, Math.round(jDuration)))
           : 7;
 
       const payload: Record<string, unknown> = {
@@ -1228,13 +1266,13 @@ export function UpdatesPage() {
         authorUsername: profile.username,
         authorDisplayName: profile.displayName,
         authorPhotoURL: profile.photoURL || '',
-        storyType,
-        text: text.trim().slice(0, STORY_TEXT_MAX),
+        storyType: jType,
+        text: jText.trim().slice(0, STORY_TEXT_MAX),
         backgroundColor: bgPreset.solidColor,
         gradient: bgPreset.id,
         fontStyle: 'display',
         mediaFilter: 'none',
-        textPosition: storyType === 'text' ? 'center' : 'bottom',
+        textPosition: jType === 'text' ? 'center' : 'bottom',
         durationSec: effectiveDuration,
         audience: audienceFields.audience,
         expiresAt,
@@ -1243,38 +1281,35 @@ export function UpdatesPage() {
       if (audienceFields.allowedUids) payload.allowedUids = audienceFields.allowedUids;
       if (audienceFields.excludedUids) payload.excludedUids = audienceFields.excludedUids;
 
-      if (storyType === 'image' && imageDataUrl) {
-        payload.imageDataUrl = imageDataUrl;
+      if (jType === 'image' && jImage) {
+        reportProgress(40, 'Publishing photo…');
+        payload.imageDataUrl = jImage;
       }
 
-      if (storyType === 'video' && videoFile) {
+      if (jType === 'video' && jVideo) {
         const supabaseReady = isSupabaseConfigured();
-        const needsTrim = !supabaseReady && videoDurationSec > MAX_STORY_VIDEO_SECONDS + 0.25;
-        let fileToUpload: File = videoFile;
-        let vMime: 'video/mp4' | 'video/webm' | 'video/quicktime' = normalizeStoryVideoMime(videoFile);
+        const needsTrim = !supabaseReady && jDuration > MAX_STORY_VIDEO_SECONDS + 0.25;
+        let fileToUpload: File = jVideo;
+        let vMime: 'video/mp4' | 'video/webm' | 'video/quicktime' = normalizeStoryVideoMime(jVideo);
 
-        // When Supabase Storage is enabled, skip slow real-time browser re-encoding so uploads
-        // finish in seconds and preserve original audio quality! Viewer caps playback at 30s.
-        if (supabaseReady && videoDurationSec > MAX_STORY_VIDEO_SECONDS + 0.25) {
+        if (supabaseReady && jDuration > MAX_STORY_VIDEO_SECONDS + 0.25) {
           payload.durationSec = MAX_STORY_VIDEO_SECONDS;
         }
 
-        // Automatically trim long clips only when falling back to inline Firestore storage
         if (needsTrim) {
-          setUploadStatusLabel('Trimming to 30s…');
-          setUploadPct(5);
-          const trimmed = await trimAndCompressVideo(videoFile, {
+          reportProgress(5, 'Trimming to 30s…');
+          const trimmed = await trimAndCompressVideo(jVideo, {
             maxDurationSec: MAX_STORY_VIDEO_SECONDS,
             maxDim: 720,
             fps: 24,
             includeAudio: true,
-            onProgress: (pct) => setUploadPct(pct),
+            onProgress: (pct) => reportProgress(pct, 'Trimming to 30s…'),
           });
           if (trimmed.ok) {
             vMime = trimmed.mimeType;
             fileToUpload = new File(
               [trimmed.blob],
-              `${sanitizeFileName(videoFile.name).replace(/\.[^.]+$/, '')}_30s.${trimmed.mimeType === 'video/mp4' ? 'mp4' : 'webm'}`,
+              `${sanitizeFileName(jVideo.name).replace(/\.[^.]+$/, '')}_30s.${trimmed.mimeType === 'video/mp4' ? 'mp4' : 'webm'}`,
               { type: trimmed.mimeType },
             );
             payload.durationSec = trimmed.durationSec;
@@ -1286,16 +1321,16 @@ export function UpdatesPage() {
         payload.mediaMimeType = vMime;
         let mediaSaved = false;
 
-        // 1. Primary: Direct binary upload to Supabase Storage (`haxchat-media` bucket) with live XHR progress.
-        //    Preserves original video + audio track and handles files up to 50 MB rapidly.
         if (supabaseReady) {
-          setUploadStatusLabel('Uploading video…');
+          reportProgress(8, 'Uploading video…');
           try {
-            const uploadedVideo = await uploadMediaToStorage(storyId, fileToUpload, vMime);
+            const uploadedVideo = await uploadMediaToStorage(storyId, fileToUpload, vMime, (pct) =>
+              reportProgress(pct, pct >= 96 ? 'Finishing upload…' : `Uploading video…`),
+            );
             payload.videoUrl = uploadedVideo.downloadUrl;
             payload.storagePath = uploadedVideo.storagePath;
             mediaSaved = true;
-            setUploadPct(100);
+            reportProgress(98, 'Publishing…');
           } catch (storageErr) {
             if (!isStorageUnavailableError(storageErr)) {
               throw storageErr;
@@ -1303,22 +1338,18 @@ export function UpdatesPage() {
           }
         }
 
-        // 2. Preview fallback (when Supabase Storage isn't configured yet): direct inline data URL for clips <= 650 KB
         if (!mediaSaved && fileToUpload.size <= MAX_INLINE_STORY_VIDEO_BYTES) {
-          setUploadStatusLabel('Preparing video…');
-          setUploadPct(80);
+          reportProgress(75, 'Preparing video…');
           const inlineUrl = await readBlobAsDataUrl(fileToUpload, vMime);
           if (inlineUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
             payload.videoUrl = inlineUrl;
             mediaSaved = true;
-            setUploadPct(100);
+            reportProgress(95, 'Publishing…');
           }
         }
 
-        // 3. Server-side ffmpeg H.264 inline compression (ultrafast preset + keeps AAC audio)
         if (!mediaSaved && user) {
-          setUploadStatusLabel('Optimizing video with audio…');
-          setUploadPct(35);
+          reportProgress(35, 'Optimizing video with audio…');
           const serverInline = await requestServerVideoTranscode(fileToUpload, 'inline', () => user.getIdToken());
           if (serverInline && serverInline.file.size <= MAX_INLINE_STORY_VIDEO_BYTES) {
             const compressedDataUrl = await readBlobAsDataUrl(serverInline.file, 'video/mp4');
@@ -1327,12 +1358,11 @@ export function UpdatesPage() {
               if (serverInline.durationSec > 0) payload.durationSec = serverInline.durationSec;
               payload.videoUrl = compressedDataUrl;
               mediaSaved = true;
-              setUploadPct(100);
+              reportProgress(95, 'Publishing…');
             }
           }
         }
 
-        // 4. Browser multi-pass trim & compress fallback when server transcode isn't available
         if (!mediaSaved) {
           const passes = [
             { maxDim: 480, fps: 18, bitrateFactor: 0.68, includeAudio: true, label: 'Optimizing video…' },
@@ -1341,8 +1371,7 @@ export function UpdatesPage() {
           ];
           let lastReason: 'unsupported' | 'decode_error' | 'too_large' = 'too_large';
           for (const pass of passes) {
-            setUploadStatusLabel(needsTrim ? 'Trimming & optimizing…' : pass.label);
-            setUploadPct(12);
+            reportProgress(12, needsTrim ? 'Trimming & optimizing…' : pass.label);
             const compressed = await trimAndCompressVideo(fileToUpload, {
               maxDurationSec: MAX_STORY_VIDEO_SECONDS,
               maxBytes: MAX_INLINE_STORY_VIDEO_BYTES,
@@ -1350,7 +1379,7 @@ export function UpdatesPage() {
               fps: pass.fps,
               bitrateFactor: pass.bitrateFactor,
               includeAudio: pass.includeAudio,
-              onProgress: (pct) => setUploadPct(pct),
+              onProgress: (pct) => reportProgress(pct, pass.label),
             });
             if (compressed.ok) {
               const compressedDataUrl = await readBlobAsDataUrl(compressed.blob, compressed.mimeType);
@@ -1359,7 +1388,7 @@ export function UpdatesPage() {
                 payload.durationSec = compressed.durationSec;
                 payload.videoUrl = compressedDataUrl;
                 mediaSaved = true;
-                setUploadPct(100);
+                reportProgress(95, 'Publishing…');
                 break;
               }
               lastReason = 'too_large';
@@ -1373,20 +1402,19 @@ export function UpdatesPage() {
           if (!mediaSaved) {
             if (lastReason === 'decode_error') {
               throw new Error(
-                `Could not preview or compress "${videoFile.name}" (${formatFileSize(videoFile.size)}) in this browser. Configure Supabase Storage (haxchat-media) on Vercel to upload any video directly without compression, or pick a smaller H.264 MP4 clip.`,
+                `Could not preview or compress "${jVideo.name}" (${formatFileSize(jVideo.size)}) in this browser. Check Supabase Storage setup to upload any video directly.`,
               );
             }
             throw new Error(
-              `This video (${formatFileSize(videoFile.size)}${videoDurationSec > 0 ? `, ${formatClipDuration(videoDurationSec)}` : ''}) exceeds the 650 KB inline limit. Configure Supabase Storage (haxchat-media) on Vercel to upload videos up to 50 MB.`,
+              `This video (${formatFileSize(jVideo.size)}${jDuration > 0 ? `, ${formatClipDuration(jDuration)}` : ''}) exceeds the 650 KB inline limit. Fix Supabase Storage to upload videos up to 50 MB.`,
             );
           }
         }
       }
 
-      setUploadStatusLabel('Publishing…');
+      reportProgress(99, 'Publishing…');
       await setDoc(doc(db, 'stories', storyId), payload);
 
-      // Non-blocking mirror to Supabase PostgreSQL `updates` table
       const nowIso = new Date().toISOString();
       const expIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
       void mirrorRecordToSupabase('updates', {
@@ -1395,8 +1423,8 @@ export function UpdatesPage() {
         author_username: profile.username,
         author_display_name: profile.displayName,
         author_photo_url: typeof profile.photoURL === 'string' && profile.photoURL.length <= 450_000 ? profile.photoURL : null,
-        story_type: storyType,
-        text: text.trim().slice(0, STORY_TEXT_MAX),
+        story_type: jType,
+        text: jText.trim().slice(0, STORY_TEXT_MAX),
         background_color: bgPreset.solidColor,
         media_url: (payload.videoUrl as string | undefined) || (payload.imageDataUrl as string | undefined) || null,
         media_path: (payload.storagePath as string | undefined) || null,
@@ -1404,7 +1432,7 @@ export function UpdatesPage() {
         gradient: bgPreset.id,
         font_style: 'display',
         media_filter: 'none',
-        text_position: storyType === 'text' ? 'center' : 'bottom',
+        text_position: jType === 'text' ? 'center' : 'bottom',
         duration_sec: effectiveDuration,
         audience: audienceFields.audience,
         allowed_uids: audienceFields.allowedUids || [],
@@ -1425,29 +1453,93 @@ export function UpdatesPage() {
         next.delete(storyId);
         return next;
       });
-      setShowCreate(false);
-      resetCreateForm();
+      // Seamlessly swap out local blob preview if the user is currently watching it in the viewer
+      setActiveStory((cur) => (cur && cur.storyId === storyId ? localStory : cur));
+      setPendingUploads((prev) => prev.filter((j) => j.storyId !== storyId));
+      if (job.localPreviewUrl) {
+        const urlToRevoke = job.localPreviewUrl;
+        window.setTimeout(() => {
+          URL.revokeObjectURL(urlToRevoke);
+          pendingBlobUrlsRef.current.delete(urlToRevoke);
+        }, 5000);
+      }
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
           : '';
-      if (code === 'permission-denied') {
-        setCreateError(
-          'Publishing updates with these settings requires the latest database rules to be published in Firebase Console.',
-        );
-      } else if (isStorageUnavailableError(err)) {
-        setCreateError(
-          'Supabase Storage (haxchat-media) is not active yet. Set VITE_SUPABASE_URL, SUPABASE_URL, and SUPABASE_SECRET_KEY on Vercel to upload full videos.',
-        );
-      } else {
-        setCreateError(err instanceof Error ? err.message : 'Unable to publish update.');
-      }
-    } finally {
-      setCreating(false);
-      setUploadPct(0);
-      setUploadStatusLabel('');
+      const errorMessage =
+        code === 'permission-denied'
+          ? 'Publishing updates requires the latest database rules in Firebase Console.'
+          : isStorageUnavailableError(err)
+            ? 'Supabase Storage (haxchat-media) is not active yet. Check SUPABASE_URL & SUPABASE_SECRET_KEY on Vercel.'
+            : err instanceof Error
+              ? err.message
+              : 'Unable to publish update.';
+      updatePendingJob(storyId, {
+        status: 'error',
+        statusLabel: 'Upload failed',
+        errorMessage,
+      });
     }
+  };
+
+  const retryPendingUpload = (job: PendingStoryUpload) => {
+    updatePendingJob(job.storyId, {
+      status: 'uploading',
+      progress: 5,
+      statusLabel: job.storyType === 'video' ? 'Retrying upload…' : 'Retrying…',
+      errorMessage: undefined,
+    });
+    void runBackgroundUpload(job);
+  };
+
+  const handleCreateStory = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!uid || !profile) return;
+    setCreateError(null);
+    const rl = checkClientRateLimit('story_create', uid);
+    if (!rl.allowed) {
+      return setCreateError(rl.message || 'Too many updates posted recently. Please wait.');
+    }
+    if (storyType === 'text' && !text.trim()) {
+      return setCreateError('Enter text for your update.');
+    }
+    if (storyType === 'image' && !imageDataUrl) {
+      return setCreateError('Select a photo to upload.');
+    }
+    if (storyType === 'video' && !videoFile) {
+      return setCreateError('Select a video (MP4, WebM, or MOV) to upload.');
+    }
+
+    const storyId = generateSafeId('sty');
+    const localPreviewUrl =
+      storyType === 'video' && videoFile ? URL.createObjectURL(videoFile) : null;
+    if (localPreviewUrl) {
+      pendingBlobUrlsRef.current.add(localPreviewUrl);
+    }
+
+    const job: PendingStoryUpload = {
+      storyId,
+      storyType,
+      text,
+      imageDataUrl,
+      videoFile,
+      videoDurationSec,
+      localPreviewUrl,
+      privacy: composePrivacy,
+      status: 'uploading',
+      progress: 6,
+      statusLabel: storyType === 'video' ? 'Uploading video…' : storyType === 'image' ? 'Uploading photo…' : 'Publishing…',
+      createdAtMs: Date.now(),
+    };
+
+    // WhatsApp-style: close composer immediately and upload in background with live preview card
+    setPendingUploads((prev) => [job, ...prev]);
+    setShowCreate(false);
+    setFeedFilter('all');
+    resetCreateForm();
+    void runBackgroundUpload(job);
   };
 
   const handleDeleteStory = async (story: Story) => {
@@ -1772,7 +1864,7 @@ export function UpdatesPage() {
         {feedFilter !== 'contacts' && feedFilter !== 'others' && (
           <section>
             <h2 className="mb-3 text-sm font-semibold text-[var(--text-muted)]">Your updates</h2>
-            {myStories.length === 0 ? (
+            {myStories.length === 0 && pendingUploads.length === 0 ? (
               <button
                 type="button"
                 onClick={openCreateChooser}
@@ -1788,6 +1880,125 @@ export function UpdatesPage() {
               </button>
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                {pendingUploads.map((job) => {
+                  const previewStory: Story = {
+                    storyId: job.storyId,
+                    authorUid: uid || '',
+                    authorUsername: profile?.username || 'you',
+                    authorDisplayName: profile?.displayName || 'Your update',
+                    authorPhotoURL: profile?.photoURL || '',
+                    storyType: job.storyType,
+                    text: job.text,
+                    backgroundColor: STORY_BACKGROUNDS[0].solidColor,
+                    gradient: STORY_BACKGROUNDS[0].id,
+                    fontStyle: 'display',
+                    mediaFilter: 'none',
+                    textPosition: job.storyType === 'text' ? 'center' : 'bottom',
+                    durationSec: job.videoDurationSec > 0 ? Math.min(MAX_STORY_VIDEO_SECONDS, Math.round(job.videoDurationSec)) : 7,
+                    audience: job.privacy.audience,
+                    imageDataUrl: job.imageDataUrl || undefined,
+                    videoUrl: job.localPreviewUrl || undefined,
+                    expiresAt: Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000),
+                    createdAt: Timestamp.fromMillis(job.createdAtMs),
+                  };
+                  return (
+                    <div
+                      key={job.storyId}
+                      style={{
+                        background:
+                          job.storyType === 'text'
+                            ? getStoryBackgroundStyle(STORY_BACKGROUNDS[0].id, STORY_BACKGROUNDS[0].solidColor)
+                            : '#080D0B',
+                      }}
+                      className={`group relative flex aspect-[3/4] flex-col justify-between overflow-hidden rounded-2xl border p-3.5 text-left text-white ${
+                        job.status === 'error' ? 'border-[var(--danger)]/70' : 'border-[var(--accent)]/60'
+                      }`}
+                    >
+                      {job.storyType === 'video' && job.localPreviewUrl && (
+                        <video
+                          src={job.localPreviewUrl}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                          preload="auto"
+                          className="absolute inset-0 h-full w-full object-cover"
+                        />
+                      )}
+                      {job.storyType === 'image' && job.imageDataUrl && (
+                        <img
+                          src={job.imageDataUrl}
+                          alt="Uploading update"
+                          className="absolute inset-0 h-full w-full object-cover"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMuted(false);
+                          setViewerAutoMuted(false);
+                          setIsPaused(false);
+                          setActiveStory(previewStory);
+                        }}
+                        aria-label="Preview uploading update"
+                        className="absolute inset-0 z-[5] bg-gradient-to-t from-black/85 via-black/25 to-black/45"
+                      />
+
+                      <div className="relative z-10 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-black/65 px-2 py-0.5 text-[10px] font-semibold backdrop-blur-sm">
+                          {job.status === 'uploading' ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" aria-hidden="true" />
+                              {job.progress}%
+                            </>
+                          ) : (
+                            <span className="text-red-300">Failed</span>
+                          )}
+                        </span>
+                        {job.status === 'error' && (
+                          <button
+                            type="button"
+                            onClick={() => dismissPendingUpload(job.storyId)}
+                            aria-label="Dismiss failed upload"
+                            className="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-white/90 hover:bg-black"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="relative z-10 space-y-2">
+                        {job.status === 'uploading' ? (
+                          <>
+                            <p className="text-[11px] font-semibold text-white/95 drop-shadow">
+                              {job.statusLabel || 'Uploading…'}
+                            </p>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/25">
+                              <div
+                                className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
+                                style={{ width: `${Math.max(8, job.progress)}%` }}
+                              />
+                            </div>
+                            <p className="text-[10px] text-white/75">Tap to preview while uploading</p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="line-clamp-3 text-[10px] leading-snug text-red-200">
+                              {job.errorMessage || 'Upload failed.'}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => retryPendingUpload(job)}
+                              className="inline-flex w-full items-center justify-center gap-1 rounded-lg bg-[var(--accent)] px-2 py-1.5 text-[11px] font-bold text-[var(--accent-fg)]"
+                            >
+                              Retry
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
                 {myStories.map((s) => renderStoryCard(s, true))}
               </div>
             )}

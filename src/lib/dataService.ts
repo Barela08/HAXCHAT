@@ -352,6 +352,7 @@ export async function uploadMediaToSupabase(params: {
   // Use XMLHttpRequest directly against Supabase's signed upload URL so we get real-time
   // upload progress AND fast single-shot binary streaming (bypasses base64 & serverless limits).
   let uploadedViaXhr = false;
+  let xhrErrorMsg = '';
   if (signed.uploadUrl) {
     try {
       await new Promise<void>((resolve, reject) => {
@@ -368,7 +369,14 @@ export async function uploadMediaToSupabase(params: {
           if (xhr.status >= 200 && xhr.status < 300) {
             resolve();
           } else {
-            reject(new Error(`HTTP ${xhr.status}`));
+            let detail = `HTTP ${xhr.status}`;
+            try {
+              const parsed = JSON.parse(xhr.responseText || '{}') as { message?: string; error?: string };
+              if (parsed.message || parsed.error) detail = `${parsed.message || parsed.error} (HTTP ${xhr.status})`;
+            } catch {
+              // ignore non-JSON body
+            }
+            reject(new Error(detail));
           }
         };
         xhr.onerror = () => reject(new Error('network_error'));
@@ -376,7 +384,8 @@ export async function uploadMediaToSupabase(params: {
         xhr.send(params.file);
       });
       uploadedViaXhr = true;
-    } catch {
+    } catch (err) {
+      xhrErrorMsg = err instanceof Error ? err.message : 'network_error';
       uploadedViaXhr = false;
     }
   }
@@ -390,7 +399,12 @@ export async function uploadMediaToSupabase(params: {
           contentType: mime,
           upsert: false,
         });
-      if (error) throw new Error(`Supabase Storage upload failed: ${error.message}`);
+      if (error) {
+        const msg = /invalid compact jws/i.test(error.message)
+          ? `Supabase Storage rejected upload ('Invalid Compact JWS'). Verify VITE_SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY in Vercel Settings, then redeploy.${xhrErrorMsg ? ` [PUT: ${xhrErrorMsg}]` : ''}`
+          : `Supabase Storage upload failed: ${error.message}${xhrErrorMsg ? ` [PUT: ${xhrErrorMsg}]` : ''}`;
+        throw new Error(msg);
+      }
     } else {
       const putRes = await fetch(signed.uploadUrl, {
         method: 'PUT',
