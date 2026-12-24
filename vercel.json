@@ -1,6 +1,15 @@
 {
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
   "functions": {
     "api/email/send.ts": {
+      "maxDuration": 30
+    },
+    "api/admin/smtp-config.ts": {
+      "maxDuration": 30
+    },
+    "api/media/upload.ts": {
       "maxDuration": 30
     },
     "api/hybrid/hard-delete.ts": {
@@ -13,7 +22,7 @@
   "crons": [
     {
       "path": "/api/cron/cleanup-updates",
-      "schedule": "0 * * * *"
+      "schedule": "0 0 * * *"
     }
   ],
   "rewrites": [

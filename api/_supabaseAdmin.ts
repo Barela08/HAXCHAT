@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { SlidingWindowLimiter } from './_shared';
+import { SlidingWindowLimiter } from './_limiter';
 
 export const HYBRID_MEDIA_BUCKET_DEFAULT = 'haxchat-media';
 

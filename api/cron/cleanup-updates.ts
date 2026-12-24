@@ -13,7 +13,7 @@ import {
 
 /**
  * Automated 24-hour expired Updates/Stories cleanup route.
- * Triggered hourly by Vercel Cron (vercel.json) OR Supabase pg_cron via pg_net.
+ * Triggered daily by Vercel Cron (vercel.json, Hobby-compatible) OR hourly via Supabase pg_cron + pg_net.
  * Requires CRON_SECRET in Authorization: Bearer <CRON_SECRET> or x-cron-secret header.
  */
 export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
