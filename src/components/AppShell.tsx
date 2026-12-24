@@ -8,6 +8,7 @@ import {
   LogOut,
   Megaphone,
   MessageSquare,
+  MessageSquareHeart,
   MessageSquarePlus,
   Phone,
   Search,
@@ -486,6 +487,7 @@ export function AppShell() {
                       <MenuLink to="/app/contacts" icon={Users} label="Contacts" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/blocked" icon={Ban} label="Blocked Users" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/linked-devices" icon={Laptop} label="Linked Devices" onClick={() => setMenuOpen(false)} />
+                      <MenuLink to="/app/feedback" icon={MessageSquareHeart} label="Feedback" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/help" icon={LifeBuoy} label="Help & Support" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/settings/security" icon={Lock} label="App Lock & Security" onClick={() => setMenuOpen(false)} />
                       <MenuLink to="/app/settings" icon={Settings} label="Settings" onClick={() => setMenuOpen(false)} />

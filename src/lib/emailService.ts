@@ -153,7 +153,10 @@ export async function sendAndLogEmail(
       };
     } else {
       status = 'not_configured';
-      errorMessage = 'Email API endpoint is unavailable on this host.';
+      errorMessage =
+        res.status === 404
+          ? 'Email API route (/api/email/send) is not deployed on this host yet. Redeploy the latest code to Vercel with /api functions enabled.'
+          : `Email API endpoint returned HTTP ${res.status}.`;
     }
   } catch (err) {
     status = 'failed';

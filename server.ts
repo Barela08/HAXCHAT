@@ -809,7 +809,7 @@ async function startServer() {
               '-c:v', 'libx264',
               '-profile:v', 'baseline',
               '-level', '3.0',
-              '-preset', 'veryfast',
+              '-preset', 'ultrafast',
               '-crf', '28',
               '-pix_fmt', 'yuv420p',
               '-c:a', 'aac',
@@ -822,11 +822,16 @@ async function startServer() {
             { timeout: 45_000 },
           );
         } else {
-          // Inline mode: target ~575 KB MP4 so base64 data URL stays comfortably under 900,000 chars
-          const tryInlinePass = async (maxW: number, targetBytes: number, withAudio: boolean, fps: number) => {
+          // Inline mode: target ~575 KB MP4 so base64 data URL stays comfortably under 900,000 chars.
+          // Always try to preserve AAC audio first so story clips have sound!
+          const tryInlinePass = async (
+            maxW: number,
+            targetBytes: number,
+            audioKbps: number,
+            fps: number,
+          ) => {
             const totalKbps = Math.max(85, Math.floor((targetBytes * 8) / effectiveDuration / 1000));
-            const audioKbps = withAudio ? 32 : 0;
-            const videoKbps = Math.max(55, Math.floor((totalKbps - audioKbps) * 0.85));
+            const videoKbps = Math.max(50, Math.floor((totalKbps - audioKbps) * 0.85));
             const args = [
               '-y',
               '-i', inPath,
@@ -836,13 +841,13 @@ async function startServer() {
               '-c:v', 'libx264',
               '-profile:v', 'baseline',
               '-level', '3.0',
-              '-preset', 'veryfast',
+              '-preset', 'ultrafast',
               '-b:v', `${videoKbps}k`,
               '-maxrate', `${Math.round(videoKbps * 1.25)}k`,
               '-bufsize', `${Math.round(videoKbps * 2)}k`,
               '-pix_fmt', 'yuv420p',
             ];
-            if (withAudio) {
+            if (audioKbps > 0) {
               args.push('-c:a', 'aac', '-b:a', `${audioKbps}k`, '-ar', '22050', '-ac', '1');
             } else {
               args.push('-an');
@@ -852,16 +857,19 @@ async function startServer() {
             return fs.statSync(outPath).size;
           };
 
-          const size1 = await tryInlinePass(420, 560_000, effectiveDuration <= 22, 20);
+          const size1 = await tryInlinePass(420, 560_000, effectiveDuration <= 30 ? 32 : 0, 20);
           if (size1 > MAX_INLINE_BYTES) {
-            const size2 = await tryInlinePass(320, 490_000, false, 15);
+            const size2 = await tryInlinePass(320, 490_000, 24, 15);
             if (size2 > MAX_INLINE_BYTES) {
-              const size3 = await tryInlinePass(240, 430_000, false, 12);
+              const size3 = await tryInlinePass(260, 430_000, 16, 12);
               if (size3 > MAX_INLINE_BYTES) {
-                res.status(422).json({
-                  error: 'Clip is still too large after compression. Try a shorter clip.',
-                });
-                return;
+                const size4 = await tryInlinePass(240, 430_000, 0, 12);
+                if (size4 > MAX_INLINE_BYTES) {
+                  res.status(422).json({
+                    error: 'Clip is still too large after compression. Try a shorter clip.',
+                  });
+                  return;
+                }
               }
             }
           }

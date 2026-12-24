@@ -71,6 +71,7 @@ import { GifLogoIcon } from '../components/GifLogoIcon';
 import { LocationMessageCard } from '../components/LocationMessageCard';
 import { MessageStatusIcon, type MessageDeliveryStatus } from '../components/MessageStatusIcon';
 import { UserProfileModal } from '../components/UserProfileModal';
+import { WallpaperAdjustControls } from '../components/WallpaperAdjustControls';
 import { useAppLock } from '../contexts/AppLockContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useCall } from '../contexts/CallContext';
@@ -96,7 +97,7 @@ import {
   buildLocationText,
   CHAT_WALLPAPERS,
   getChatWallpaper,
-  getWallpaperCss,
+  getWallpaperLayerStyles,
   hasCustomChatWallpaper,
   parseCallLogText,
   parseLocationText,
@@ -1663,7 +1664,7 @@ export function ChatsPage() {
     return items.sort((a, b) => a.sortMs - b.sortMs);
   }, [visibleMessages, peerCalls, clearedAtMs]);
 
-  const wallpaperStyle = useMemo(() => getWallpaperCss(wallpaper), [wallpaper]);
+  const wallpaperLayers = useMemo(() => getWallpaperLayerStyles(wallpaper), [wallpaper]);
 
   return (
     <div className="flex h-full w-full overflow-hidden">
@@ -2191,12 +2192,28 @@ export function ChatsPage() {
               </div>
             </header>
 
-            {/* Messages Stream (with user's chosen Chat Wallpaper) */}
-            <div
-              className="flex-1 overflow-y-auto px-4 py-4 sm:px-6"
-              style={wallpaperStyle}
-              onClick={() => { setShowChatMenu(false); setActiveMsgMenu(null); }}
-            >
+            {/* Messages Stream (isolated adjustable Chat Wallpaper layer so text stays sharp) */}
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+              {wallpaperLayers.hasWallpaper && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={wallpaperLayers.layerStyle}
+                  />
+                  {wallpaperLayers.dimOpacity > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 bg-[#060C09]"
+                      style={{ opacity: wallpaperLayers.dimOpacity }}
+                    />
+                  )}
+                </>
+              )}
+              <div
+                className="relative z-10 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
+                onClick={() => { setShowChatMenu(false); setActiveMsgMenu(null); }}
+              >
               <div className="mx-auto mb-5 max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3.5 py-2 text-center text-[11px] text-[var(--text-muted)]">
                 Private 1:1 conversation between you and @{activeChat.peerUsername}.
               </div>
@@ -2494,6 +2511,7 @@ export function ChatsPage() {
                 </div>
               )}
               <div ref={messagesEndRef} />
+              </div>
             </div>
 
             {/* Composer */}
@@ -3020,7 +3038,7 @@ export function ChatsPage() {
             aria-modal="true"
             aria-label="Choose chat wallpaper"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md space-y-4 rounded-t-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl sm:rounded-3xl"
+            className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-t-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl sm:rounded-3xl"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -3089,6 +3107,15 @@ export function ChatsPage() {
               <ImageIcon className="h-4 w-4" />
               Upload Photo for This Chat
             </button>
+
+            <WallpaperAdjustControls
+              value={wallpaper}
+              onChange={(next) => {
+                setWallpaper(next);
+                setChatWallpaper(next, activeConvId || undefined);
+                if (activeConvId) setHasPerChatWp(true);
+              }}
+            />
 
             <div className="flex flex-wrap gap-2">
               <button

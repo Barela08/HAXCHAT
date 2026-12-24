@@ -315,8 +315,10 @@ export async function uploadMediaToSupabase(params: {
   fileName: string;
   contentType: string;
   folder: 'messages' | 'updates' | 'avatars' | 'audio' | 'documents';
+  onProgress?: (pct: number) => void;
 }): Promise<SupabaseUploadResult> {
   const headers = await getAuthHeaders();
+  params.onProgress?.(8);
   const signRes = await fetch('/api/media/upload', {
     method: 'POST',
     headers,
@@ -341,35 +343,70 @@ export async function uploadMediaToSupabase(params: {
     publicUrl: string;
     contentType: string;
   };
+  params.onProgress?.(18);
 
-  // Upload directly to Supabase signed URL (works for videos up to 50 MB on Vercel!)
-  const publicClient = getSupabasePublicClient();
-  if (publicClient && signed.token) {
-    const { error } = await publicClient.storage
-      .from(signed.bucket)
-      .uploadToSignedUrl(signed.storagePath, signed.token, params.file, {
-        contentType: signed.contentType || params.contentType,
-        upsert: false,
+  const mime = signed.contentType || params.contentType || 'application/octet-stream';
+
+  // Use XMLHttpRequest directly against Supabase's signed upload URL so we get real-time
+  // upload progress AND fast single-shot binary streaming (bypasses base64 & serverless limits).
+  let uploadedViaXhr = false;
+  if (signed.uploadUrl) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', signed.uploadUrl, true);
+        xhr.setRequestHeader('Content-Type', mime);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = 18 + Math.round((ev.loaded / ev.total) * 78);
+            params.onProgress?.(Math.min(96, pct));
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            reject(new Error(`HTTP ${xhr.status}`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('network_error'));
+        xhr.onabort = () => reject(new Error('aborted'));
+        xhr.send(params.file);
       });
-    if (error) throw new Error(`Supabase Storage upload failed: ${error.message}`);
-  } else {
-    const putRes = await fetch(signed.uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': signed.contentType || params.contentType || 'application/octet-stream',
-      },
-      body: params.file,
-    });
-    if (!putRes.ok) {
-      throw new Error(`Supabase Storage upload failed (HTTP ${putRes.status}).`);
+      uploadedViaXhr = true;
+    } catch {
+      uploadedViaXhr = false;
     }
   }
+
+  if (!uploadedViaXhr) {
+    const publicClient = getSupabasePublicClient();
+    if (publicClient && signed.token) {
+      const { error } = await publicClient.storage
+        .from(signed.bucket)
+        .uploadToSignedUrl(signed.storagePath, signed.token, params.file, {
+          contentType: mime,
+          upsert: false,
+        });
+      if (error) throw new Error(`Supabase Storage upload failed: ${error.message}`);
+    } else {
+      const putRes = await fetch(signed.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': mime },
+        body: params.file,
+      });
+      if (!putRes.ok) {
+        throw new Error(`Supabase Storage upload failed (HTTP ${putRes.status}).`);
+      }
+    }
+  }
+  params.onProgress?.(98);
 
   return {
     bucket: signed.bucket,
     media_url: signed.publicUrl,
     media_path: signed.storagePath,
-    media_mime: signed.contentType || params.contentType,
+    media_mime: mime,
     media_size: params.file.size,
   };
 }

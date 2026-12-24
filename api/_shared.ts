@@ -410,70 +410,76 @@ export function buildEmailPayload(params: {
   });
 
   if (category === 'feedback_ack') {
-    subject = `Thank you for your feedback${referenceId ? ` (${referenceId})` : ''} — HAXCHAT`;
+    subject = `Thank you for your feedback${referenceId ? ` (${referenceId})` : ''} — ${appName}`;
     built = buildBrandedEmail({
       heading: 'Thank you for your feedback!',
       greeting: `Hi ${recipientName},`,
       bodyLines: [
-        `We have received your feedback${rating ? ` (${rating}/5 stars)` : ''} and our HackifyPro team truly appreciates you taking the time to help improve HAXCHAT.`,
+        `We have received your feedback${rating ? ` (${rating}/5 stars)` : ''} and our team truly appreciates you taking the time to help improve ${appName}.`,
         messageBody ? `Your message:\n${messageBody}` : '',
         'If a follow-up is needed, we will reply to this email address and update your feedback status in the app.',
       ].filter(Boolean),
       referenceId,
       statusLabel: 'Received',
+      brand,
     });
   } else if (category === 'complaint_ack') {
-    subject = `Complaint received: ${referenceId || 'Tracking Confirmation'} — HAXCHAT`;
+    subject = `Complaint received: ${referenceId || 'Tracking Confirmation'} — ${appName}`;
     built = buildBrandedEmail({
       heading: 'Your complaint has been registered',
       greeting: `Hi ${recipientName},`,
       bodyLines: [
-        `We have received your complaint${customSubject ? ` regarding "${customSubject}"` : ''}. Our HackifyPro team will review it carefully.`,
+        `We have received your complaint${customSubject ? ` regarding "${customSubject}"` : ''}. Our team will review it carefully.`,
         messageBody ? `Summary:\n${messageBody}` : '',
-        'You can track the live status anytime under Help & Support → Complaints & Status inside HAXCHAT.',
+        `You can track the live status anytime under Help & Support → Complaints & Status inside ${appName}.`,
       ].filter(Boolean),
       referenceId,
       statusLabel: 'Open',
+      brand,
     });
   } else if (category === 'complaint_update') {
-    subject = `Complaint update${referenceId ? ` (${referenceId})` : ''}${statusLabel ? `: ${statusLabel}` : ''} — HAXCHAT`;
+    subject = `Complaint update${referenceId ? ` (${referenceId})` : ''}${statusLabel ? `: ${statusLabel}` : ''} — ${appName}`;
     built = buildBrandedEmail({
       heading: 'Update on your complaint',
       greeting: `Hi ${recipientName},`,
       bodyLines: [
         `The status of your complaint${customSubject ? ` ("${customSubject}")` : ''} has been updated.`,
-        messageBody || 'Please open Complaints & Status in HAXCHAT to view the latest details.',
+        messageBody || `Please open Complaints & Status in ${appName} to view the latest details.`,
       ],
       referenceId,
       statusLabel: statusLabel || 'Updated',
+      brand,
     });
   } else if (category === 'feedback_reply') {
-    subject = `Reply to your feedback${referenceId ? ` (${referenceId})` : ''} — HAXCHAT`;
+    subject = `Reply to your feedback${referenceId ? ` (${referenceId})` : ''} — ${appName}`;
     built = buildBrandedEmail({
       heading: 'Our team replied to your feedback',
       greeting: `Hi ${recipientName},`,
-      bodyLines: [messageBody || 'Thank you again for sharing your feedback with HAXCHAT.'],
+      bodyLines: [messageBody || `Thank you again for sharing your feedback with ${appName}.`],
       referenceId,
       statusLabel: statusLabel || 'Reviewed',
+      brand,
     });
   } else if (category === 'support_reply') {
-    subject = customSubject || 'New reply from HackifyPro Support — HAXCHAT';
+    subject = customSubject || `New reply from ${appName} Support`;
     built = buildBrandedEmail({
-      heading: 'HackifyPro Support replied',
+      heading: `${appName} Support replied`,
       greeting: `Hi ${recipientName},`,
-      bodyLines: [messageBody || 'You have a new message in your HAXCHAT Help & Support live chat.'],
+      bodyLines: [messageBody || `You have a new message in your ${appName} Help & Support live chat.`],
       statusLabel,
+      brand,
     });
   } else if (category === 'admin_test') {
-    subject = customSubject || 'HAXCHAT SMTP Test Email';
+    subject = customSubject || `${appName} SMTP Test Email`;
     built = buildBrandedEmail({
       heading: 'SMTP Email Delivery Test',
       greeting: `Hi ${recipientName},`,
       bodyLines: [
         messageBody ||
-          'This is a test email from the HAXCHAT Admin Panel confirming that SMTP delivery is working properly.',
+          `This is a test email from the ${appName} Admin Panel confirming that SMTP delivery is working properly.`,
       ],
       statusLabel: 'Delivered',
+      brand,
     });
   }
 
@@ -516,6 +522,8 @@ export async function deliverEmailViaSmtp(params: {
   }
 
   try {
+    const safeFrom = smtp.from.replace(/[\r\n]+/g, ' ').trim();
+    const safeTo = toEmail.replace(/[\r\n]+/g, '').trim();
     const transporter = nodemailer.createTransport({
       host: smtp.host,
       port: smtp.port,
@@ -531,8 +539,8 @@ export async function deliverEmailViaSmtp(params: {
     });
 
     const info = await transporter.sendMail({
-      from: smtp.from,
-      to: toEmail,
+      from: safeFrom,
+      to: safeTo,
       subject,
       text,
       html,
@@ -541,7 +549,7 @@ export async function deliverEmailViaSmtp(params: {
     return {
       sent: true,
       status: 'sent',
-      toEmail,
+      toEmail: safeTo,
       subject,
       bodyPreview,
       smtpHost: smtp.host,
@@ -552,13 +560,23 @@ export async function deliverEmailViaSmtp(params: {
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code || '')
         : '';
-    console.error('[EMAIL SMTP ERROR]', code || 'UNKNOWN');
-    const errorMessage =
-      code === 'EAUTH'
-        ? 'SMTP authentication failed. Check SMTP_USER and SMTP_APP_PASSWORD (Gmail requires an App Password).'
-        : code === 'ETIMEDOUT' || code === 'ESOCKET' || code === 'ECONNECTION'
-          ? 'SMTP server unreachable. Check SMTP_HOST and SMTP_PORT.'
-          : 'SMTP delivery failed.';
+    const responseCode =
+      typeof err === 'object' && err !== null && 'responseCode' in err
+        ? String((err as { responseCode?: unknown }).responseCode || '')
+        : '';
+    console.error('[EMAIL SMTP ERROR]', code || 'UNKNOWN', responseCode || '');
+    let errorMessage = `SMTP delivery failed${code ? ` (${code})` : ''}.`;
+    if (code === 'EAUTH' || responseCode === '535') {
+      errorMessage =
+        'SMTP login failed (535). Check SMTP_USER and use a 16-character Google App Password (with 2-Step Verification enabled).';
+    } else if (code === 'ETIMEDOUT' || code === 'ESOCKET' || code === 'ECONNECTION' || code === 'ECONNREFUSED') {
+      errorMessage =
+        smtp.port === 465
+          ? `SMTP server unreachable on port 465 (${code}). Try port 587 if port 465 is blocked by your host.`
+          : `SMTP server unreachable on port ${smtp.port} (${code}). Check SMTP_HOST and SMTP_PORT.`;
+    } else if (code === 'EENVELOPE' || responseCode === '550' || responseCode === '553') {
+      errorMessage = `Recipient or sender address rejected (${responseCode || code}). Check SMTP_FROM and recipient email.`;
+    }
     return {
       sent: false,
       status: 'failed',

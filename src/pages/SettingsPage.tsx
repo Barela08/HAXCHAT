@@ -43,6 +43,7 @@ import { ChatEventLegend } from '../components/ChatEventIndicators';
 import { MessageStatusLegend } from '../components/MessageStatusIcon';
 import { PermissionsPromptModal } from '../components/PermissionsPromptModal';
 import { QrScannerModal } from '../components/QrScannerModal';
+import { WallpaperAdjustControls } from '../components/WallpaperAdjustControls';
 import { useAppLock } from '../contexts/AppLockContext';
 import { useAuth } from '../contexts/AuthContext';
 import { AboutLogo } from '../components/AboutLogo';
@@ -373,7 +374,7 @@ export function SettingsPage() {
   const [submittingBug, setSubmittingBug] = useState(false);
 
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
-  const [feedbackRating, setFeedbackRating] = useState(5);
+  const [feedbackRating, setFeedbackRating] = useState(0);
   const [feedbackText, setFeedbackText] = useState('');
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
@@ -805,6 +806,7 @@ export function SettingsPage() {
 
   const handleSubmitFeedback = async (e: FormEvent) => {
     e.preventDefault();
+    if (feedbackRating < 1) return flash('Please select a star rating first.', true);
     const details = feedbackText.trim();
     if (!details) return flash('Please write a short review or suggestion.', true);
     setSubmittingFeedback(true);
@@ -813,7 +815,7 @@ export function SettingsPage() {
       const text = `[REVIEW & FEEDBACK ${stars} (${feedbackRating}/5)]\n\n${details}`;
       await sendSupportTaggedMessage(text);
       setFeedbackText('');
-      setFeedbackRating(5);
+      setFeedbackRating(0);
       setShowFeedbackModal(false);
       flash('Thank you! Your review & feedback has been sent to HackifyPro.');
     } catch (err) {
@@ -1601,6 +1603,15 @@ export function SettingsPage() {
                     </button>
                   )}
                 </div>
+                <div className="mt-4">
+                  <WallpaperAdjustControls
+                    value={wallpaper}
+                    onChange={(next) => {
+                      setWallpaper(next);
+                      setChatWallpaper(next);
+                    }}
+                  />
+                </div>
               </div>
 
               <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
@@ -2127,13 +2138,12 @@ export function SettingsPage() {
                         Rate HAXCHAT and share ideas for features or improvements you want next.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowFeedbackModal(true)}
+                    <Link
+                      to="/app/feedback"
                       className="inline-flex min-h-[42px] w-full items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 text-xs font-semibold text-[var(--text)] transition hover:border-amber-400/50 hover:text-amber-300"
                     >
-                      Write Review &amp; Feedback
-                    </button>
+                      Open Feedback Form
+                    </Link>
                   </div>
                 </div>
               </div>
@@ -2344,7 +2354,7 @@ export function SettingsPage() {
                   </button>
                 ))}
                 <span className="ml-2 font-mono-tabular text-xs font-semibold text-[var(--text-muted)]">
-                  {feedbackRating}/5
+                  {feedbackRating > 0 ? `${feedbackRating}/5` : 'Select rating'}
                 </span>
               </div>
             </div>

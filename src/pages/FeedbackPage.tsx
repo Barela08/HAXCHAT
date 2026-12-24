@@ -47,9 +47,8 @@ export function FeedbackPage() {
   const uid = user?.uid || '';
 
   const [history, setHistory] = useState<FeedbackRecord[]>([]);
-  const [rating, setRating] = useState<number>(5);
+  const [rating, setRating] = useState<number>(0);
   const [category, setCategory] = useState<FeedbackCategory>('general');
-  const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [thankYou, setThankYou] = useState<{
@@ -57,6 +56,7 @@ export function FeedbackPage() {
     rating: number;
     emailSent: boolean;
     emailStatus: 'sent' | 'not_configured' | 'failed';
+    emailError?: string;
     emailTo: string;
   } | null>(null);
 
@@ -79,6 +79,10 @@ export function FeedbackPage() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!user || !profile) return;
+    if (rating < 1) {
+      showToast('Please tap a star rating first.', 'error');
+      return;
+    }
     const cleanMsg = message.trim();
     if (cleanMsg.length < 5) {
       showToast('Please write at least 5 characters of feedback.', 'error');
@@ -104,9 +108,6 @@ export function FeedbackPage() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      if (subject.trim()) {
-        payload.subject = subject.trim().slice(0, 120);
-      }
 
       await setDoc(doc(db, 'feedback', feedbackId), payload);
 
@@ -124,11 +125,11 @@ export function FeedbackPage() {
         rating,
         emailSent: emailRes.sent,
         emailStatus: emailRes.status,
+        emailError: emailRes.errorMessage,
         emailTo: contactEmail,
       });
-      setSubject('');
       setMessage('');
-      setRating(5);
+      setRating(0);
       showToast('Thank you for your feedback!', 'success');
     } catch {
       showToast('Could not submit feedback right now. Please try again.', 'error');
@@ -183,7 +184,9 @@ export function FeedbackPage() {
               <span>
                 {thankYou.emailSent
                   ? `A thank-you email has been sent to ${thankYou.emailTo}.`
-                  : `Your thank-you email for ${thankYou.emailTo} has been logged in the admin panel.`}
+                  : thankYou.emailStatus === 'not_configured'
+                    ? `Feedback saved! Email receipt for ${thankYou.emailTo} is queued (SMTP is not connected on this server yet).`
+                    : `Feedback saved, but email receipt could not be sent (${thankYou.emailError || 'SMTP error'}).`}
               </span>
             </div>
             <div className="mt-6 flex flex-wrap justify-center gap-2.5">
@@ -233,7 +236,7 @@ export function FeedbackPage() {
                     </button>
                   ))}
                   <span className="ml-1 font-mono-tabular text-xs font-semibold text-[var(--text-muted)]">
-                    {rating}/5
+                    {rating > 0 ? `${rating}/5` : 'Tap a star'}
                   </span>
                 </div>
               </div>
@@ -254,21 +257,6 @@ export function FeedbackPage() {
                     </option>
                   ))}
                 </select>
-              </div>
-
-              <div>
-                <label htmlFor="fbk-subj" className="mb-1 block text-xs font-semibold text-[var(--text-muted)]">
-                  Subject (optional)
-                </label>
-                <input
-                  id="fbk-subj"
-                  type="text"
-                  maxLength={120}
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="Short title for your feedback"
-                  className="min-h-[44px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
-                />
               </div>
 
               <div>

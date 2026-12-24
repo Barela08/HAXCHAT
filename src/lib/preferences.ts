@@ -285,6 +285,31 @@ export function setSelectedRingtone(id: RingtoneId): void {
 export interface ChatWallpaperSetting {
   presetId: WallpaperPresetId;
   customDataUrl?: string;
+  fit?: 'cover' | 'contain';
+  zoom?: number; // 100 - 250 (%)
+  posX?: number; // 0 - 100 (%)
+  posY?: number; // 0 - 100 (%)
+  blur?: number; // 0 - 16 (px)
+  dim?: number;  // 0 - 75 (%)
+}
+
+const KEY_WALLPAPER_ADJUST = 'haxchat_chat_wallpaper_adjust_v1';
+
+export function clampWallpaperSetting(setting: ChatWallpaperSetting): Required<
+  Pick<ChatWallpaperSetting, 'fit' | 'zoom' | 'posX' | 'posY' | 'blur' | 'dim'>
+> {
+  const clamp = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    fit: setting.fit === 'contain' ? 'contain' : 'cover',
+    zoom: clamp(setting.zoom, 100, 100, 250),
+    posX: clamp(setting.posX, 50, 0, 100),
+    posY: clamp(setting.posY, 50, 0, 100),
+    blur: clamp(setting.blur, 0, 0, 16),
+    dim: clamp(setting.dim, setting.presetId === 'custom' ? 40 : 0, 0, 75),
+  };
 }
 
 function readPerChatWallpaperMap(): Record<string, ChatWallpaperSetting> {
@@ -306,6 +331,19 @@ export function hasCustomChatWallpaper(conversationId: string): boolean {
   return Boolean(map[conversationId]);
 }
 
+function readGlobalWallpaperAdjust(): Partial<ChatWallpaperSetting> {
+  try {
+    const raw = localStorage.getItem(KEY_WALLPAPER_ADJUST);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ChatWallpaperSetting>;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
 export function getChatWallpaper(conversationId?: string): ChatWallpaperSetting {
   try {
     if (conversationId) {
@@ -317,11 +355,12 @@ export function getChatWallpaper(conversationId?: string): ChatWallpaperSetting 
     }
     const presetId = (localStorage.getItem(KEY_WALLPAPER) as WallpaperPresetId | null) || 'default';
     const customDataUrl = localStorage.getItem(KEY_WALLPAPER_CUSTOM) || undefined;
+    const adjust = readGlobalWallpaperAdjust();
     if (presetId === 'custom' && customDataUrl) {
-      return { presetId: 'custom', customDataUrl };
+      return { presetId: 'custom', customDataUrl, ...adjust };
     }
     if (CHAT_WALLPAPERS.some((w) => w.id === presetId)) {
-      return { presetId, customDataUrl };
+      return { presetId, customDataUrl, ...adjust };
     }
   } catch {
     // ignore
@@ -344,6 +383,8 @@ export function setChatWallpaper(setting: ChatWallpaperSetting, conversationId?:
           localStorage.removeItem(KEY_WALLPAPER_CUSTOM);
         }
       }
+      const adj = clampWallpaperSetting(setting);
+      localStorage.setItem(KEY_WALLPAPER_ADJUST, JSON.stringify(adj));
     }
     window.dispatchEvent(
       new CustomEvent('haxchat:prefs-updated', { detail: { wallpaper: setting, conversationId } }),
@@ -370,16 +411,71 @@ export function resetChatWallpaper(conversationId: string): void {
   }
 }
 
-export function getWallpaperCss(setting: ChatWallpaperSetting): Record<string, string> {
+export function getWallpaperLayerStyles(setting: ChatWallpaperSetting): {
+  hasWallpaper: boolean;
+  layerStyle: Record<string, string>;
+  dimOpacity: number;
+} {
+  if (setting.presetId === 'default') {
+    return { hasWallpaper: false, layerStyle: {}, dimOpacity: 0 };
+  }
+  const adj = clampWallpaperSetting(setting);
+  const scale = adj.zoom / 100;
+
   if (setting.presetId === 'custom' && setting.customDataUrl) {
     return {
-      backgroundImage: `linear-gradient(rgba(6,12,9,0.52), rgba(6,12,9,0.52)), url("${setting.customDataUrl}")`,
-      backgroundSize: 'cover',
-      backgroundPosition: 'center',
+      hasWallpaper: true,
+      layerStyle: {
+        backgroundImage: `url("${setting.customDataUrl}")`,
+        backgroundSize: adj.fit,
+        backgroundRepeat: 'no-repeat',
+        backgroundPosition: `${adj.posX}% ${adj.posY}%`,
+        transform: scale !== 1 || adj.blur > 0 ? `scale(${scale + (adj.blur > 0 ? 0.04 : 0)})` : 'none',
+        transformOrigin: `${adj.posX}% ${adj.posY}%`,
+        filter: adj.blur > 0 ? `blur(${adj.blur}px)` : 'none',
+      },
+      dimOpacity: adj.dim / 100,
+    };
+  }
+
+  const presetStyle = CHAT_WALLPAPERS.find((w) => w.id === setting.presetId)?.surfaceStyle || {};
+  const isPattern = setting.presetId === 'midnight_grid' || setting.presetId === 'carbon_dots';
+  return {
+    hasWallpaper: Object.keys(presetStyle).length > 0,
+    layerStyle: {
+      ...presetStyle,
+      backgroundPosition: `${adj.posX}% ${adj.posY}%`,
+      ...(scale !== 1 && !isPattern
+        ? {
+            transform: `scale(${scale})`,
+            transformOrigin: `${adj.posX}% ${adj.posY}%`,
+          }
+        : {}),
+      ...(isPattern && scale !== 1
+        ? {
+            backgroundSize: `${Math.round((setting.presetId === 'midnight_grid' ? 28 : 20) * scale)}px ${Math.round((setting.presetId === 'midnight_grid' ? 28 : 20) * scale)}px`,
+          }
+        : {}),
+      ...(adj.blur > 0 ? { filter: `blur(${adj.blur}px)` } : {}),
+    },
+    dimOpacity: adj.dim / 100,
+  };
+}
+
+export function getWallpaperCss(setting: ChatWallpaperSetting): Record<string, string> {
+  const { layerStyle } = getWallpaperLayerStyles(setting);
+  if (setting.presetId === 'custom' && setting.customDataUrl) {
+    const adj = clampWallpaperSetting(setting);
+    const alpha = adj.dim / 100;
+    return {
+      backgroundImage: `linear-gradient(rgba(6,12,9,${alpha.toFixed(2)}), rgba(6,12,9,${alpha.toFixed(2)})), url("${setting.customDataUrl}")`,
+      backgroundSize: adj.fit,
+      backgroundRepeat: 'no-repeat',
+      backgroundPosition: `${adj.posX}% ${adj.posY}%`,
       backgroundAttachment: 'local',
     };
   }
-  return CHAT_WALLPAPERS.find((w) => w.id === setting.presetId)?.surfaceStyle || {};
+  return layerStyle;
 }
 
 export function isGlobalNotificationsEnabled(): boolean {

@@ -428,7 +428,8 @@ export function UpdatesPage() {
   const [videoPreviewError, setVideoPreviewError] = useState(false);
   const [videoTranscoding, setVideoTranscoding] = useState(false);
   const [previewPaused, setPreviewPaused] = useState(false);
-  const [previewMuted, setPreviewMuted] = useState(true);
+  const [previewMuted, setPreviewMuted] = useState(false);
+  const [previewAutoMuted, setPreviewAutoMuted] = useState(false);
   const [videoDurationSec, setVideoDurationSec] = useState(0);
   const [uploadStatusLabel, setUploadStatusLabel] = useState('');
 
@@ -461,6 +462,7 @@ export function UpdatesPage() {
   const [viewerImageError, setViewerImageError] = useState(false);
   const [viewerVideoLoading, setViewerVideoLoading] = useState(false);
   const [viewerAutoplayBlocked, setViewerAutoplayBlocked] = useState(false);
+  const [viewerAutoMuted, setViewerAutoMuted] = useState(false);
   const [viewerRetryKey, setViewerRetryKey] = useState(0);
   const [views, setViews] = useState<StoryView[]>([]);
   const [replies, setReplies] = useState<StoryReply[]>([]);
@@ -865,7 +867,8 @@ export function UpdatesPage() {
     setVideoPreviewError(false);
     setVideoTranscoding(false);
     setPreviewPaused(false);
-    setPreviewMuted(true);
+    setPreviewMuted(false);
+    setPreviewAutoMuted(false);
     setVideoDurationSec(0);
   };
 
@@ -1016,7 +1019,8 @@ export function UpdatesPage() {
     setVideoPreviewError(false);
     setVideoPreviewFallbackStage(0);
     setPreviewPaused(false);
-    setPreviewMuted(true);
+    setPreviewMuted(false);
+    setPreviewAutoMuted(false);
     setVideoDurationSec(0);
     const check = validateStoryVideoFile(file);
     if (!check.valid) {
@@ -1171,14 +1175,13 @@ export function UpdatesPage() {
         code: 'storage/bucket-not-found',
       });
     }
-    setUploadPct(25);
     const uploaded = await uploadMediaToSupabase({
       file,
       fileName: sanitizeFileName(file.name),
       contentType,
       folder: 'updates',
+      onProgress: (pct) => setUploadPct(pct),
     });
-    setUploadPct(95);
     return {
       downloadUrl: uploaded.media_url,
       storagePath: uploaded.media_path,
@@ -1242,11 +1245,18 @@ export function UpdatesPage() {
       }
 
       if (storyType === 'video' && videoFile) {
-        const needsTrim = videoDurationSec > MAX_STORY_VIDEO_SECONDS + 0.25;
+        const supabaseReady = isSupabaseConfigured();
+        const needsTrim = !supabaseReady && videoDurationSec > MAX_STORY_VIDEO_SECONDS + 0.25;
         let fileToUpload: File = videoFile;
         let vMime: 'video/mp4' | 'video/webm' | 'video/quicktime' = normalizeStoryVideoMime(videoFile);
 
-        // Automatically trim any video longer than 30 seconds before uploading
+        // When Supabase Storage is enabled, skip slow real-time browser re-encoding so uploads
+        // finish in seconds and preserve original audio quality! Viewer caps playback at 30s.
+        if (supabaseReady && videoDurationSec > MAX_STORY_VIDEO_SECONDS + 0.25) {
+          payload.durationSec = MAX_STORY_VIDEO_SECONDS;
+        }
+
+        // Automatically trim long clips only when falling back to inline Firestore storage
         if (needsTrim) {
           setUploadStatusLabel('Trimming to 30s…');
           setUploadPct(5);
@@ -1266,7 +1276,6 @@ export function UpdatesPage() {
             );
             payload.durationSec = trimmed.durationSec;
           } else {
-            // Even if client-side re-encode isn't supported for this codec, cap playback at 30s
             payload.durationSec = MAX_STORY_VIDEO_SECONDS;
           }
         }
@@ -1274,10 +1283,10 @@ export function UpdatesPage() {
         payload.mediaMimeType = vMime;
         let mediaSaved = false;
 
-        // 1. Primary: Upload directly to Supabase Storage (`haxchat-media` bucket) whenever configured.
-        //    Handles up to 50 MB videos (including HEVC/MOV/3GP) instantly with zero compression errors.
-        if (isSupabaseConfigured()) {
-          setUploadStatusLabel('Uploading to Supabase Storage…');
+        // 1. Primary: Direct binary upload to Supabase Storage (`haxchat-media` bucket) with live XHR progress.
+        //    Preserves original video + audio track and handles files up to 50 MB rapidly.
+        if (supabaseReady) {
+          setUploadStatusLabel('Uploading video…');
           try {
             const uploadedVideo = await uploadMediaToStorage(storyId, fileToUpload, vMime);
             payload.videoUrl = uploadedVideo.downloadUrl;
@@ -1303,9 +1312,9 @@ export function UpdatesPage() {
           }
         }
 
-        // 3. Server-side ffmpeg H.264 inline compression (converts HEVC/H.265/MOV/MKV/3GP/MP4 to compact MP4)
+        // 3. Server-side ffmpeg H.264 inline compression (ultrafast preset + keeps AAC audio)
         if (!mediaSaved && user) {
-          setUploadStatusLabel('Optimizing video…');
+          setUploadStatusLabel('Optimizing video with audio…');
           setUploadPct(35);
           const serverInline = await requestServerVideoTranscode(fileToUpload, 'inline', () => user.getIdToken());
           if (serverInline && serverInline.file.size <= MAX_INLINE_STORY_VIDEO_BYTES) {
@@ -1323,8 +1332,8 @@ export function UpdatesPage() {
         // 4. Browser multi-pass trim & compress fallback when server transcode isn't available
         if (!mediaSaved) {
           const passes = [
-            { maxDim: 480, fps: 18, bitrateFactor: 0.68, includeAudio: videoDurationSec > 0 && videoDurationSec <= 12, label: 'Optimizing video…' },
-            { maxDim: 360, fps: 14, bitrateFactor: 0.5, includeAudio: false, label: 'Compressing video…' },
+            { maxDim: 480, fps: 18, bitrateFactor: 0.68, includeAudio: true, label: 'Optimizing video…' },
+            { maxDim: 360, fps: 14, bitrateFactor: 0.5, includeAudio: true, label: 'Compressing video…' },
             { maxDim: 280, fps: 12, bitrateFactor: 0.36, includeAudio: false, label: 'Compressing further…' },
           ];
           let lastReason: 'unsupported' | 'decode_error' | 'too_large' = 'too_large';
@@ -2009,6 +2018,7 @@ export function UpdatesPage() {
                     if (el) {
                       el.defaultMuted = previewMuted;
                       el.muted = previewMuted;
+                      el.volume = 1;
                     }
                   }}
                   key={`${videoPreviewFallbackStage}_${videoPreviewUrl}`}
@@ -2020,6 +2030,7 @@ export function UpdatesPage() {
                   preload="auto"
                   onLoadedMetadata={(e) => {
                     const vid = e.currentTarget;
+                    vid.volume = 1;
                     if (Number.isFinite(vid.duration) && vid.duration > 0) {
                       setVideoDurationSec(vid.duration);
                     }
@@ -2028,15 +2039,20 @@ export function UpdatesPage() {
                     const vid = e.currentTarget;
                     vid.defaultMuted = previewMuted;
                     vid.muted = previewMuted;
+                    vid.volume = 1;
                     if (vid.paused) {
                       void vid
                         .play()
-                        .then(() => setPreviewPaused(false))
+                        .then(() => {
+                          setPreviewPaused(false);
+                          if (!vid.muted) setPreviewAutoMuted(false);
+                        })
                         .catch(() => {
                           if (!vid.muted) {
                             vid.defaultMuted = true;
                             vid.muted = true;
                             setPreviewMuted(true);
+                            setPreviewAutoMuted(true);
                             void vid.play().then(() => setPreviewPaused(false)).catch(() => setPreviewPaused(true));
                           } else {
                             setPreviewPaused(true);
@@ -2058,6 +2074,27 @@ export function UpdatesPage() {
                   <span className="pointer-events-none absolute flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md">
                     <Play className="ml-1 h-7 w-7 fill-current" />
                   </span>
+                )}
+                {previewAutoMuted && previewMuted && !previewPaused && (
+                  <button
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      const vid = previewVideoRef.current;
+                      setPreviewMuted(false);
+                      setPreviewAutoMuted(false);
+                      if (vid) {
+                        vid.defaultMuted = false;
+                        vid.muted = false;
+                        vid.volume = 1;
+                        void vid.play().catch(() => {});
+                      }
+                    }}
+                    className="absolute bottom-24 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/25 bg-black/75 px-4 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-black/90"
+                  >
+                    <VolumeX className="h-4 w-4 text-[#39E879]" />
+                    Tap for sound
+                  </button>
                 )}
               </div>
             )}
@@ -2156,11 +2193,24 @@ export function UpdatesPage() {
                 {storyType === 'video' && videoPreviewUrl && !videoPreviewError && (
                   <button
                     type="button"
-                    onClick={() => setPreviewMuted((m) => !m)}
+                    onClick={() => {
+                      const nextMuted = !previewMuted;
+                      setPreviewMuted(nextMuted);
+                      setPreviewAutoMuted(false);
+                      const vid = previewVideoRef.current;
+                      if (vid) {
+                        vid.defaultMuted = nextMuted;
+                        vid.muted = nextMuted;
+                        if (!nextMuted) {
+                          vid.volume = 1;
+                          void vid.play().catch(() => {});
+                        }
+                      }
+                    }}
                     aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'}
                     className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition hover:bg-black/65"
                   >
-                    {previewMuted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4" />}
+                    {previewMuted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4 text-[#39E879]" />}
                   </button>
                 )}
                 <button
@@ -2319,6 +2369,7 @@ export function UpdatesPage() {
                   if (el) {
                     el.defaultMuted = isMuted;
                     el.muted = isMuted;
+                    el.volume = 1;
                   }
                 }}
                 key={`${activeStory.storyId}_${viewerRetryKey}`}
@@ -2337,14 +2388,19 @@ export function UpdatesPage() {
                   if (!isPaused && vid.paused) {
                     vid.defaultMuted = isMuted;
                     vid.muted = isMuted;
+                    vid.volume = 1;
                     void vid
                       .play()
-                      .then(() => setViewerAutoplayBlocked(false))
+                      .then(() => {
+                        setViewerAutoplayBlocked(false);
+                        if (!vid.muted) setViewerAutoMuted(false);
+                      })
                       .catch(() => {
                         if (!vid.muted) {
                           vid.defaultMuted = true;
                           vid.muted = true;
                           setIsMuted(true);
+                          setViewerAutoMuted(true);
                           void vid
                             .play()
                             .then(() => setViewerAutoplayBlocked(false))
@@ -2517,11 +2573,29 @@ export function UpdatesPage() {
                   {(activeStory.audioUrl || activeStory.storyType === 'video') && (
                     <button
                       type="button"
-                      onClick={() => setIsMuted((m) => !m)}
+                      onClick={() => {
+                        const nextMuted = !isMuted;
+                        setIsMuted(nextMuted);
+                        setViewerAutoMuted(false);
+                        const vid = viewerVideoRef.current;
+                        if (vid) {
+                          vid.defaultMuted = nextMuted;
+                          vid.muted = nextMuted;
+                          if (!nextMuted) {
+                            vid.volume = 1;
+                            void vid.play().catch(() => {});
+                          }
+                        }
+                        if (viewerAudioRef.current) {
+                          viewerAudioRef.current.muted = nextMuted;
+                          if (!nextMuted) void viewerAudioRef.current.play().catch(() => {});
+                        }
+                      }}
                       aria-label={isMuted ? 'Unmute' : 'Mute'}
-                      className="rounded-lg p-2 hover:bg-white/15"
+                      className={`flex items-center gap-1 rounded-lg p-2 hover:bg-white/15 ${viewerAutoMuted && isMuted ? 'bg-black/60 pr-2.5 text-xs font-semibold text-[#39E879]' : ''}`}
                     >
-                      {isMuted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4" />}
+                      {isMuted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4 text-[#39E879]" />}
+                      {viewerAutoMuted && isMuted && <span>Tap sound</span>}
                     </button>
                   )}
                   {activeStory.authorUid === uid && (

@@ -103,6 +103,7 @@ export function AdminEmailsPage() {
     'This is a test email from the HAXCHAT Admin Console confirming email delivery setup.',
   );
   const [sending, setSending] = useState(false);
+  const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
 
   const fetchSmtpStatus = useCallback(async () => {
     if (!user) return;
@@ -117,7 +118,7 @@ export function AdminEmailsPage() {
         setSmtpStatus({ configured: false });
         setSmtpError(
           res.status === 404
-            ? 'Email API route is unavailable on this host.'
+            ? 'Email API route (/api/email/status) is not deployed on this host yet. Push & redeploy the latest code to Vercel so /api serverless functions run.'
             : res.status === 429
               ? 'Rate limit reached while checking SMTP status. Please wait a moment.'
               : 'Unable to check SMTP status right now.',
@@ -127,6 +128,7 @@ export function AdminEmailsPage() {
       const data = (await res.json()) as SmtpStatus;
       setSmtpStatus({
         configured: data.configured,
+        source: data.source,
         smtpHost: data.smtpHost ?? data.host ?? null,
         smtpPort: data.smtpPort ?? null,
         fromAddress: data.fromAddress ?? data.from ?? null,
@@ -252,6 +254,30 @@ export function AdminEmailsPage() {
       showToast(err instanceof Error ? err.message : 'Unable to send email.', 'error');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleRetryLog = async (log: EmailLogRecord) => {
+    if (!user) return;
+    setRetryingLogId(log.logId);
+    try {
+      const result = await sendAndLogEmail(user, {
+        category: log.category === 'otp' ? 'admin_custom' : log.category,
+        toEmail: log.toEmail,
+        recipientName: log.recipientName,
+        subject: log.subject,
+        message: log.bodyPreview || `Retry delivery for: ${log.subject}`,
+        referenceId: log.referenceId,
+      });
+      if (result.sent) {
+        showToast(`Email sent to ${result.toEmail}!`, 'success');
+      } else {
+        showToast(result.errorMessage || 'Email is still pending or failed.', 'error');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Retry failed.', 'error');
+    } finally {
+      setRetryingLogId(null);
     }
   };
 
@@ -462,14 +488,31 @@ export function AdminEmailsPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedLog(log)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 text-xs font-semibold hover:border-[var(--accent)]"
-                        >
-                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                          Inspect
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {log.status !== 'sent' && (
+                            <button
+                              type="button"
+                              disabled={retryingLogId === log.logId}
+                              onClick={() => void handleRetryLog(log)}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-2.5 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20 disabled:opacity-50"
+                            >
+                              {retryingLogId === log.logId ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              Retry
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedLog(log)}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 text-xs font-semibold hover:border-[var(--accent)]"
+                          >
+                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                            Inspect
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -534,7 +577,22 @@ export function AdminEmailsPage() {
               </div>
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
+              {selectedLog.status !== 'sent' && (
+                <button
+                  type="button"
+                  disabled={retryingLogId === selectedLog.logId}
+                  onClick={() => void handleRetryLog(selectedLog)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-4 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20 disabled:opacity-50"
+                >
+                  {retryingLogId === selectedLog.logId ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  Retry Send
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedLog(null)}
