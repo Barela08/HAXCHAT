@@ -28,6 +28,7 @@ import {
 } from 'firebase/firestore';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { recordRegistrationConsents, removePhoneIndex, syncPhoneIndex } from '../lib/consentService';
+import { mirrorRecordToSupabase, stripLargeInlineMedia, toIso } from '../lib/supabaseMirror';
 import { mapAuthError } from '../lib/errors';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { ConsentPurposeId } from '../lib/privacy';
@@ -229,7 +230,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const privSnap = await getDoc(privRef);
       if (activeUidRef.current !== uid) return;
       if (privSnap.exists()) {
-        setPrivateInfo(privSnap.data() as UserPrivateInfo);
+        const privData = privSnap.data() as UserPrivateInfo;
+        setPrivateInfo(privData);
+        // Non-blocking FK-safe mirror so Admin → Email All Users can load user emails without IAM
+        void mirrorRecordToSupabase('users', {
+          id: pubData.uid || uid,
+          username: pubData.username || null,
+          username_lowercase: pubData.usernameLowercase || (pubData.username ? pubData.username.toLowerCase() : null),
+          display_name: pubData.displayName || pubData.username || '',
+          photo_url: stripLargeInlineMedia(pubData.photoURL),
+          bio: pubData.bio || '',
+          account_status: pubData.accountStatus || 'active',
+          admin_verified: Boolean(pubData.adminVerified),
+          privacy_settings: pubData.privacySettings || {},
+          is_online: Boolean(pubData.isOnline),
+          last_seen_at: pubData.lastSeenAt ? toIso(pubData.lastSeenAt) : null,
+          created_at: toIso(pubData.createdAt),
+          updated_at: toIso(pubData.updatedAt),
+        }).then((res) => {
+          if (!res.ok) return;
+          const safeEmail = (privData.email || firebaseUser.email || '').trim().toLowerCase();
+          if (!safeEmail) return;
+          void mirrorRecordToSupabase('user_private_info', {
+            uid,
+            email: safeEmail,
+            phone_country_code: privData.phoneCountryCode || null,
+            phone_number: privData.phoneNumber || null,
+            phone_hash: privData.phoneHash || null,
+            phone_visibility: privData.phoneVisibility === 'contacts' ? 'contacts' : 'nobody',
+            notification_settings: privData.notificationSettings || {},
+            e2ee_status: privData.e2eeStatus || 'pending',
+            updated_at: toIso(privData.updatedAt),
+          });
+        });
       } else {
         setPrivateInfo(null);
       }

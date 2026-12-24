@@ -9,6 +9,7 @@ import {
   type NodeLikeRes,
 } from '../_shared.js';
 import {
+  formatSupabaseStorageError,
   getSupabaseAdminClient,
   getSupabaseServerConfig,
   hybridSyncLimiter,
@@ -158,12 +159,15 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     .upsert(sanitized, { onConflict: conflictKey });
 
   if (error) {
+    const rawErr = [error.message, error.details, error.hint, error.code]
+      .filter((v) => typeof v === 'string' && v.trim().length > 0)
+      .join(' — ');
     sendJson(res, 200, {
       ok: false,
       configured: true,
       table,
       syncedCount: 0,
-      error: error.message,
+      error: formatSupabaseStorageError(rawErr, 'Supabase mirror failed.'),
     });
     return;
   }
