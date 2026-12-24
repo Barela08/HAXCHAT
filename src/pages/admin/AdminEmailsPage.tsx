@@ -15,7 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { SmtpConfigForm, type SmtpConfigStatus } from '../../components/admin/SmtpConfigForm';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { sendAndLogEmail } from '../../lib/emailService';
@@ -88,6 +88,8 @@ export function AdminEmailsPage() {
   const [smtpStatus, setSmtpStatus] = useState<SmtpStatus | null>(null);
   const [smtpLoading, setSmtpLoading] = useState(true);
   const [smtpError, setSmtpError] = useState<string | null>(null);
+  const [showSmtpForm, setShowSmtpForm] = useState(false);
+  const [autoOpenedForm, setAutoOpenedForm] = useState(false);
 
   const [searchText, setSearchText] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | EmailLogCategory>('all');
@@ -143,9 +145,35 @@ export function AdminEmailsPage() {
     }
   }, [user]);
 
+  const handleSmtpConfigChange = useCallback((cfg: SmtpConfigStatus | null) => {
+    if (!cfg) return;
+    setSmtpStatus({
+      configured: cfg.configured,
+      source: cfg.source,
+      smtpHost: cfg.host || null,
+      smtpPort: cfg.port || null,
+      fromAddress: cfg.from || null,
+      missing: Array.isArray(cfg.missing) ? cfg.missing : [],
+      rateLimiting: 'active',
+    });
+    setSmtpLoading(false);
+    setSmtpError(null);
+    if (!cfg.configured) {
+      setShowSmtpForm(true);
+      setAutoOpenedForm(true);
+    }
+  }, []);
+
   useEffect(() => {
     void fetchSmtpStatus();
   }, [fetchSmtpStatus]);
+
+  useEffect(() => {
+    if (!smtpLoading && !autoOpenedForm && smtpStatus && !smtpStatus.configured) {
+      setShowSmtpForm(true);
+      setAutoOpenedForm(true);
+    }
+  }, [smtpLoading, autoOpenedForm, smtpStatus]);
 
   useEffect(() => {
     if (user?.email && !composeTo) {
@@ -291,13 +319,14 @@ export function AdminEmailsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/admin/settings"
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold hover:bg-[var(--surface-2)]"
+          <button
+            type="button"
+            onClick={() => setShowSmtpForm((v) => !v)}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold hover:border-[var(--accent)] hover:bg-[var(--surface-2)]"
           >
             <Settings className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-            Configure SMTP
-          </Link>
+            {showSmtpForm ? 'Hide SMTP Form' : 'Configure SMTP'}
+          </button>
           <button
             type="button"
             onClick={() => void fetchSmtpStatus()}
@@ -360,15 +389,25 @@ export function AdminEmailsPage() {
           </div>
         </div>
         {!smtpStatus?.configured && (
-          <Link
-            to="/admin/settings"
+          <button
+            type="button"
+            onClick={() => setShowSmtpForm(true)}
             className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
           >
             <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-            Add SMTP in Settings
-          </Link>
+            Open SMTP Form
+          </button>
         )}
       </div>
+
+      {/* Inline Full SMTP Credentials Form */}
+      {showSmtpForm && (
+        <SmtpConfigForm
+          onStatusChange={handleSmtpConfigChange}
+          title="SMTP Setup (App Password & Email Credentials)"
+          subtitle="Enter your email ID and App Password right here (encrypted in database), or leave cleared to use your deployment environment variables automatically."
+        />
+      )}
 
       {/* KPI Strip */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

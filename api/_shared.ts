@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import nodemailer from 'nodemailer';
-import { loadSmtpSecretFromDb, type BrandConfig } from './_secretStore';
-import { SlidingWindowLimiter, type RateLimitResult } from './_limiter';
+import { loadSmtpSecretFromDb, type BrandConfig } from './_secretStore.js';
+import { SlidingWindowLimiter, type RateLimitResult } from './_limiter.js';
 
 export { SlidingWindowLimiter, type RateLimitResult };
 
@@ -42,7 +42,11 @@ export const adminStatusLimiter = new SlidingWindowLimiter(30, 60_000);
 export const otpStatusLimiter = new SlidingWindowLimiter(60, 60_000);
 
 export function getFirebaseProjectId(): string {
-  return (process.env.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim() || DEFAULT_FIREBASE_PROJECT_ID;
+  return (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    DEFAULT_FIREBASE_PROJECT_ID
+  ).trim() || DEFAULT_FIREBASE_PROJECT_ID;
 }
 
 export function getFirebaseAdminAuth() {
@@ -449,19 +453,7 @@ export async function deliverEmailViaSmtp(params: {
   try {
     const safeFrom = smtp.from.replace(/[\r\n]+/g, ' ').trim();
     const safeTo = toEmail.replace(/[\r\n]+/g, '').trim();
-    const transporter = nodemailer.createTransport({
-      host: smtp.host,
-      port: smtp.port,
-      secure: smtp.port === 465,
-      requireTLS: smtp.port === 587,
-      auth: {
-        user: smtp.user,
-        pass: smtp.pass,
-      },
-      connectionTimeout: 12_000,
-      greetingTimeout: 10_000,
-      socketTimeout: 15_000,
-    });
+    const transporter = createSmtpTransporter(smtp);
 
     const info = await transporter.sendMail({
       from: safeFrom,
@@ -481,27 +473,7 @@ export async function deliverEmailViaSmtp(params: {
       messageId: typeof info.messageId === 'string' ? info.messageId.slice(0, 200) : '',
     };
   } catch (err) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code || '')
-        : '';
-    const responseCode =
-      typeof err === 'object' && err !== null && 'responseCode' in err
-        ? String((err as { responseCode?: unknown }).responseCode || '')
-        : '';
-    console.error('[EMAIL SMTP ERROR]', code || 'UNKNOWN', responseCode || '');
-    let errorMessage = `SMTP delivery failed${code ? ` (${code})` : ''}.`;
-    if (code === 'EAUTH' || responseCode === '535') {
-      errorMessage =
-        'SMTP login failed (535). Check SMTP_USER and use a 16-character Google App Password (with 2-Step Verification enabled).';
-    } else if (code === 'ETIMEDOUT' || code === 'ESOCKET' || code === 'ECONNECTION' || code === 'ECONNREFUSED') {
-      errorMessage =
-        smtp.port === 465
-          ? `SMTP server unreachable on port 465 (${code}). Try port 587 if port 465 is blocked by your host.`
-          : `SMTP server unreachable on port ${smtp.port} (${code}). Check SMTP_HOST and SMTP_PORT.`;
-    } else if (code === 'EENVELOPE' || responseCode === '550' || responseCode === '553') {
-      errorMessage = `Recipient or sender address rejected (${responseCode || code}). Check SMTP_FROM and recipient email.`;
-    }
+    const errorMessage = formatSmtpError(err, smtp.port, 'SMTP delivery failed');
     return {
       sent: false,
       status: 'failed',
@@ -510,6 +482,78 @@ export async function deliverEmailViaSmtp(params: {
       bodyPreview,
       smtpHost: smtp.host,
       errorMessage,
+    };
+  }
+}
+
+function createSmtpTransporter(smtp: SmtpConfig) {
+  return nodemailer.createTransport({
+    host: smtp.host || '',
+    port: smtp.port,
+    secure: smtp.port === 465,
+    requireTLS: smtp.port === 587,
+    auth: {
+      user: smtp.user,
+      pass: smtp.pass,
+    },
+    connectionTimeout: 12_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+  });
+}
+
+function formatSmtpError(err: unknown, port: number, fallbackLabel: string): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const responseCode =
+    typeof err === 'object' && err !== null && 'responseCode' in err
+      ? String((err as { responseCode?: unknown }).responseCode || '')
+      : '';
+  console.error('[EMAIL SMTP ERROR]', code || 'UNKNOWN', responseCode || '');
+  if (code === 'EAUTH' || responseCode === '535') {
+    return 'SMTP login failed (535). Check your email ID and use a 16-character Google App Password (with 2-Step Verification enabled).';
+  }
+  if (code === 'ETIMEDOUT' || code === 'ESOCKET' || code === 'ECONNECTION' || code === 'ECONNREFUSED') {
+    return port === 465
+      ? `SMTP server unreachable on port 465 (${code}). Try port 587 (STARTTLS) if port 465 is blocked by your host.`
+      : `SMTP server unreachable on port ${port} (${code}). Check SMTP Host and Port.`;
+  }
+  if (code === 'EENVELOPE' || responseCode === '550' || responseCode === '553') {
+    return `Recipient or sender address rejected (${responseCode || code}). Check Sender (SMTP_FROM) and recipient email.`;
+  }
+  return `${fallbackLabel}${code ? ` (${code})` : ''}.`;
+}
+
+export async function verifySmtpConnection(smtp: SmtpConfig): Promise<{
+  ok: boolean;
+  host?: string;
+  port?: number;
+  message?: string;
+  error?: string;
+}> {
+  if (!smtp.configured || !smtp.host) {
+    return {
+      ok: false,
+      error: `SMTP is not configured (missing: ${smtp.missing.join(', ')}).`,
+    };
+  }
+  try {
+    const transporter = createSmtpTransporter(smtp);
+    await transporter.verify();
+    return {
+      ok: true,
+      host: smtp.host,
+      port: smtp.port,
+      message: `Connected successfully to ${smtp.host}:${smtp.port}.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      host: smtp.host,
+      port: smtp.port,
+      error: formatSmtpError(err, smtp.port, 'SMTP connection verification failed'),
     };
   }
 }

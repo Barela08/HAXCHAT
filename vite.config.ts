@@ -2,11 +2,35 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  // Only expose PUBLIC client-safe Supabase URL and publishable/anon key — never secret, service-role, JWT, or Postgres creds.
+  const publicSupabaseUrl = (
+    env.VITE_SUPABASE_URL ||
+    env.HAXCHAT_SUPABASE_URL ||
+    env.SUPABASE_URL ||
+    ''
+  ).trim();
+  const publicSupabaseKey = (
+    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    env.VITE_SUPABASE_ANON_KEY ||
+    env.NEXT_PUBLIC_HAXCHAT_SUPABASE_PUBLISHABLE_KEY ||
+    env.HAXCHAT_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+
   return {
+    define: {
+      ...(publicSupabaseUrl
+        ? {'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(publicSupabaseUrl)}
+        : {}),
+      ...(publicSupabaseKey
+        ? {'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(publicSupabaseKey)}
+        : {}),
+    },
     plugins: [
       react(),
       tailwindcss(),

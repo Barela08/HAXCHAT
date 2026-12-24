@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getSupabaseAdminClient, getSupabaseServerConfig } from './_supabaseAdmin';
+import { getSupabaseAdminClient, getSupabaseServerConfig } from './_supabaseAdmin.js';
 
 export interface StoredSmtpSecret {
   host: string;
@@ -40,7 +40,13 @@ function deriveEncryptionKey(): { key: Buffer | null; source: string } {
   if (hmac) {
     return { key: crypto.createHash('sha256').update(`haxchat-cfg:${hmac}`).digest(), source: 'OTP_HMAC_SECRET' };
   }
-  const sbSecret = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const sbSecret = (
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.HAXCHAT_SUPABASE_SECRET_KEY ||
+    process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY ||
+    ''
+  ).trim();
   if (sbSecret) {
     return { key: crypto.createHash('sha256').update(`haxchat-cfg:${sbSecret}`).digest(), source: 'SUPABASE_SECRET_KEY' };
   }
@@ -228,7 +234,18 @@ export async function saveSmtpSecretToDb(
       error: 'Encrypted database storage requires SUPABASE_URL and SUPABASE_SECRET_KEY on the server.',
     };
   }
-  const encrypted = encryptSecretPayload(secret);
+  let encrypted: string;
+  try {
+    encrypted = encryptSecretPayload(secret);
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Server encryption key is not configured (set CONFIG_ENCRYPTION_KEY or SUPABASE_SECRET_KEY).',
+    };
+  }
   const updatedAt = new Date().toISOString();
   const metadata = {
     host: secret.host,

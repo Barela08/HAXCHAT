@@ -4,12 +4,12 @@ import {
   sendJson,
   type NodeLikeReq,
   type NodeLikeRes,
-} from '../_shared';
+} from '../_shared.js';
 import {
   cleanupExpiredUpdates,
   cronCleanupLimiter,
   timingSafeSecretMatch,
-} from '../_supabaseAdmin';
+} from '../_supabaseAdmin.js';
 
 /**
  * Automated 24-hour expired Updates/Stories cleanup route.

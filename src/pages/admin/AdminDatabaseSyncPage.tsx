@@ -291,33 +291,35 @@ export function AdminDatabaseSyncPage() {
           icon={<Database className="h-4 w-4" />}
           title="Firebase RTDB"
           ok={Boolean(status?.rtdbConfigured)}
-          label={status?.rtdbConfigured ? 'Configured' : 'Env Pending'}
-          sub={status?.rtdbConfigured ? 'Dual-write active' : 'Set FIREBASE_DATABASE_URL'}
+          label={statusError ? 'Unavailable' : status?.rtdbConfigured ? 'Configured' : 'Env Pending'}
+          sub={statusError ? 'Check API status' : status?.rtdbConfigured ? 'Dual-write active' : 'Set FIREBASE_DATABASE_URL'}
         />
         <StatusCard
           icon={<Database className="h-4 w-4" />}
           title="Supabase DB"
           ok={Boolean(status?.supabaseConfigured)}
-          label={status?.supabaseConfigured ? 'Connected' : 'Env Pending'}
+          label={statusError ? 'Unavailable' : status?.supabaseConfigured ? 'Connected' : 'Env Pending'}
           sub={
-            status?.supabaseConfigured
-              ? `${summary.supabaseTotal} mirrored rows`
-              : 'Fallback to Firebase'
+            statusError
+              ? 'Check API status'
+              : status?.supabaseConfigured
+                ? `${summary.supabaseTotal} mirrored rows`
+                : 'Fallback to Firebase'
           }
         />
         <StatusCard
           icon={<HardDrive className="h-4 w-4" />}
           title="Media Storage"
           ok={Boolean(status?.storageAccessible)}
-          label={status?.storageAccessible ? 'Ready' : status?.supabaseConfigured ? 'Bucket Missing' : 'Pending'}
+          label={statusError ? 'Unavailable' : status?.storageAccessible ? 'Ready' : status?.supabaseConfigured ? 'Bucket Missing' : 'Pending'}
           sub={status?.bucket || 'haxchat-media'}
         />
         <StatusCard
           icon={<Clock className="h-4 w-4" />}
           title="24h Cleanup Cron"
           ok={Boolean(status?.cronConfigured)}
-          label={status?.cronConfigured ? 'Protected' : 'Set CRON_SECRET'}
-          sub="Hourly story expiry"
+          label={statusError ? 'Unavailable' : status?.cronConfigured ? 'Protected' : 'Set CRON_SECRET'}
+          sub="Daily story expiry"
         />
       </div>
 

@@ -6,7 +6,7 @@ import {
   verifyBearerToken,
   type NodeLikeReq,
   type NodeLikeRes,
-} from '../_shared';
+} from '../_shared.js';
 import {
   deleteStorageObjects,
   getSupabaseAdminClient,
@@ -15,7 +15,7 @@ import {
   mediaUploadLimiter,
   sanitizeFileName,
   sanitizeStoragePath,
-} from '../_supabaseAdmin';
+} from '../_supabaseAdmin.js';
 
 // Allowed upload folders inside `haxchat-media` bucket
 const ALLOWED_FOLDERS = new Set(['messages', 'updates', 'avatars', 'audio', 'documents']);

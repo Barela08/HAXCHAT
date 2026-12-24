@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { SlidingWindowLimiter } from './_limiter';
+import { SlidingWindowLimiter } from './_limiter.js';
 
 export const HYBRID_MEDIA_BUCKET_DEFAULT = 'haxchat-media';
 
@@ -14,9 +14,30 @@ export const ALLOWED_EXACT_MEDIA_MIMES = new Set(['application/pdf']);
 export const BLOCKED_MEDIA_MIMES = new Set(['image/svg+xml', 'text/html', 'application/javascript']);
 
 export function getSupabaseServerConfig() {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const secretKey = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const bucket = (process.env.SUPABASE_MEDIA_BUCKET || process.env.VITE_SUPABASE_MEDIA_BUCKET || HYBRID_MEDIA_BUCKET_DEFAULT).trim();
+  const url = (
+    process.env.SUPABASE_URL ||
+    process.env.HAXCHAT_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const secretKey = (
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.HAXCHAT_SUPABASE_SECRET_KEY ||
+    process.env.HAXCHAT_SUPABASE_SERVICE_ROLE_KEY ||
+    ''
+  ).trim();
+  const bucket = (
+    process.env.SUPABASE_MEDIA_BUCKET ||
+    process.env.SUPABASE_BUCKET ||
+    process.env.HAXCHAT_SUPABASE_MEDIA_BUCKET ||
+    process.env.HAXCHAT_SUPABASE_BUCKET ||
+    process.env.VITE_SUPABASE_MEDIA_BUCKET ||
+    process.env.VITE_SUPABASE_BUCKET ||
+    HYBRID_MEDIA_BUCKET_DEFAULT
+  ).trim();
   const rtdbUrl = (process.env.FIREBASE_DATABASE_URL || process.env.VITE_FIREBASE_DATABASE_URL || '').trim().replace(/\/+$/, '');
   const rtdbAuthSecret = (process.env.FIREBASE_DATABASE_AUTH_SECRET || '').trim();
 

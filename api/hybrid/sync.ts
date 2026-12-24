@@ -7,13 +7,13 @@ import {
   verifyBearerToken,
   type NodeLikeReq,
   type NodeLikeRes,
-} from '../_shared';
+} from '../_shared.js';
 import {
   getSupabaseAdminClient,
   getSupabaseServerConfig,
   hybridSyncLimiter,
   isValidRecordId,
-} from '../_supabaseAdmin';
+} from '../_supabaseAdmin.js';
 
 type HybridTable = 'users' | 'chats' | 'messages' | 'updates';
 const ALLOWED_TABLES = new Set<HybridTable>(['users', 'chats', 'messages', 'updates']);

@@ -1,4 +1,4 @@
-import { resolveBrandConfig } from '../_secretStore';
+import { resolveBrandConfig } from '../_secretStore.js';
 import {
   ADMIN_EMAIL_CATEGORIES,
   ALLOWED_EMAIL_CATEGORIES,
@@ -19,7 +19,7 @@ import {
   type AllowedEmailCategory,
   type NodeLikeReq,
   type NodeLikeRes,
-} from '../_shared';
+} from '../_shared.js';
 
 export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   res.setHeader('Cache-Control', 'no-store');

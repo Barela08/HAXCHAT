@@ -42,7 +42,9 @@ const SYNC_QUEUE_STORAGE_KEY = 'haxchat_hybrid_sync_queue_v1';
 const MAX_QUEUE_SIZE = 200;
 
 export const SUPABASE_MEDIA_BUCKET = (
-  import.meta.env.VITE_SUPABASE_MEDIA_BUCKET || 'haxchat-media'
+  import.meta.env.VITE_SUPABASE_MEDIA_BUCKET ||
+  import.meta.env.VITE_SUPABASE_BUCKET ||
+  'haxchat-media'
 ).trim();
 
 const RTDB_URL = (import.meta.env.VITE_FIREBASE_DATABASE_URL || '').trim();

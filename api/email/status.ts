@@ -8,7 +8,7 @@ import {
   verifyBearerToken,
   type NodeLikeReq,
   type NodeLikeRes,
-} from '../_shared';
+} from '../_shared.js';
 
 export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   res.setHeader('Cache-Control', 'no-store');

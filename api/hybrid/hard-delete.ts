@@ -7,7 +7,7 @@ import {
   verifyBearerToken,
   type NodeLikeReq,
   type NodeLikeRes,
-} from '../_shared';
+} from '../_shared.js';
 import {
   deleteStorageObjects,
   getSupabaseAdminClient,
@@ -16,7 +16,7 @@ import {
   isValidRecordId,
   rtdbRequest,
   sanitizeStoragePath,
-} from '../_supabaseAdmin';
+} from '../_supabaseAdmin.js';
 
 type DeleteTargetType = 'message' | 'media' | 'update' | 'account';
 

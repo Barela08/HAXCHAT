@@ -7,12 +7,12 @@ import {
   verifyBearerToken,
   type NodeLikeReq,
   type NodeLikeRes,
-} from '../_shared';
+} from '../_shared.js';
 import {
   getSupabaseAdminClient,
   getSupabaseServerConfig,
   hybridSyncLimiter,
-} from '../_supabaseAdmin';
+} from '../_supabaseAdmin.js';
 
 const TABLE_CONFLICT_KEYS: Record<string, string> = {
   users: 'id',

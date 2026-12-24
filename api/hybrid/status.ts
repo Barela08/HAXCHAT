@@ -6,12 +6,12 @@ import {
   verifyBearerToken,
   type NodeLikeReq,
   type NodeLikeRes,
-} from '../_shared';
+} from '../_shared.js';
 import {
   getSupabaseAdminClient,
   getSupabaseServerConfig,
   hybridSyncLimiter,
-} from '../_supabaseAdmin';
+} from '../_supabaseAdmin.js';
 
 export const MIRRORED_TABLES = [
   'users',
