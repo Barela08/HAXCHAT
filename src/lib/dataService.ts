@@ -72,27 +72,11 @@ function getRtdb(): Database | null {
   return rtdbInstance;
 }
 
-function createSupabaseSafeFetch(apiKey: string): typeof fetch {
-  const isOpaqueKey = apiKey.startsWith('sb_publishable_') || apiKey.startsWith('sb_secret_');
-  return (input, init) => {
-    if (!isOpaqueKey) return fetch(input, init);
-    const headers = new Headers(init?.headers);
-    if (!headers.has('apikey')) headers.set('apikey', apiKey);
-    if (headers.get('Authorization') === `Bearer ${apiKey}`) {
-      headers.delete('Authorization');
-    }
-    return fetch(input, { ...init, headers });
-  };
-}
-
 function getSupabasePublicClient(): SupabaseClient | null {
   if (!SUPABASE_URL || !SUPABASE_PUBLIC_KEY) return null;
   if (!supabaseInstance) {
     supabaseInstance = createClient(SUPABASE_URL, SUPABASE_PUBLIC_KEY, {
       auth: { persistSession: false, autoRefreshToken: false },
-      global: {
-        fetch: createSupabaseSafeFetch(SUPABASE_PUBLIC_KEY),
-      },
     });
   }
   return supabaseInstance;
@@ -416,8 +400,8 @@ export async function uploadMediaToSupabase(params: {
           upsert: false,
         });
       if (error) {
-        const msg = /invalid compact jws/i.test(error.message)
-          ? `Supabase Storage rejected upload ('Invalid Compact JWS'). Verify VITE_SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY in Vercel Settings, then redeploy.${xhrErrorMsg ? ` [PUT: ${xhrErrorMsg}]` : ''}`
+        const msg = /invalid compact jws|must have required property 'authorization'/i.test(error.message)
+          ? `Supabase Storage rejected upload ('${error.message}'). Verify VITE_SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY in Vercel Settings match this project, then redeploy.${xhrErrorMsg ? ` [PUT: ${xhrErrorMsg}]` : ''}`
           : `Supabase Storage upload failed: ${error.message}${xhrErrorMsg ? ` [PUT: ${xhrErrorMsg}]` : ''}`;
         throw new Error(msg);
       }

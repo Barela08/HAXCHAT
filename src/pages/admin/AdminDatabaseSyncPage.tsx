@@ -20,6 +20,7 @@ import { syncAllFirebaseToSupabase, type TableSyncResult } from '../../lib/supab
 
 interface HybridStatusResponse {
   supabaseConfigured: boolean;
+  secretKeyFormat?: 'missing' | 'legacy_jwt' | 'sb_secret' | 'sb_publishable' | 'other';
   rtdbConfigured: boolean;
   cronConfigured: boolean;
   bucket: string;
@@ -273,27 +274,44 @@ export function AdminDatabaseSyncPage() {
         </div>
       )}
 
-      {!loading && status && status.supabaseConfigured && summary.syncedTables === 0 && (
-        <div className="flex items-start gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-[var(--text)]">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-          <div className="space-y-1">
-            <p className="font-semibold text-amber-300">
-              Supabase tables not created yet (0/{MIRROR_ROWS.length} reachable)
-            </p>
-            <p className="text-[var(--text-muted)]">
-              Open your Supabase Dashboard → <span className="font-semibold text-[var(--text)]">SQL Editor</span>, paste
-              and run <span className="font-mono text-xs text-[var(--text)]">supabase/schema.sql</span>, then click{' '}
-              <span className="font-semibold text-[var(--text)]">Refresh</span> and{' '}
-              <span className="font-semibold text-[var(--text)]">Sync All Firebase → Supabase</span>.
-            </p>
-            {status.tableErrors?.users && (
-              <p className="pt-1 font-mono text-xs text-amber-200/90">
-                Sample error (users): {status.tableErrors.users}
+      {!loading && status && status.supabaseConfigured && summary.syncedTables === 0 && (() => {
+        const sampleErr = status.tableErrors?.users || status.storageError || '';
+        const isKeyError = /rejected|invalid api key|unregistered api key|invalid compact jws|invalid jwt|sb_publishable|authorization/i.test(sampleErr);
+        return (
+          <div className="flex items-start gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-[var(--text)]">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+            <div className="space-y-1">
+              <p className="font-semibold text-amber-300">
+                {isKeyError
+                  ? `Supabase rejected SUPABASE_SECRET_KEY (format: ${status.secretKeyFormat || 'unknown'})`
+                  : `Supabase tables not created yet (0/${MIRROR_ROWS.length} reachable)`}
               </p>
-            )}
+              {isKeyError ? (
+                <p className="text-[var(--text-muted)]">
+                  Open Vercel → <span className="font-semibold text-[var(--text)]">Environment Variables</span> and verify{' '}
+                  <span className="font-mono text-xs text-[var(--text)]">SUPABASE_SECRET_KEY</span> matches the active Secret key (
+                  <span className="font-mono text-xs text-[var(--text)]">sb_secret_...</span>) or Legacy{' '}
+                  <span className="font-mono text-xs text-[var(--text)]">service_role</span> JWT (
+                  <span className="font-mono text-xs text-[var(--text)]">eyJ...</span>) from the exact same Supabase project as{' '}
+                  <span className="font-mono text-xs text-[var(--text)]">SUPABASE_URL</span>, then redeploy.
+                </p>
+              ) : (
+                <p className="text-[var(--text-muted)]">
+                  Open your Supabase Dashboard → <span className="font-semibold text-[var(--text)]">SQL Editor</span>, paste
+                  and run <span className="font-mono text-xs text-[var(--text)]">supabase/schema.sql</span>, then click{' '}
+                  <span className="font-semibold text-[var(--text)]">Refresh</span> and{' '}
+                  <span className="font-semibold text-[var(--text)]">Sync All Firebase → Supabase</span>.
+                </p>
+              )}
+              {sampleErr && (
+                <p className="pt-1 font-mono text-xs text-amber-200/90">
+                  Sample error: {sampleErr}
+                </p>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {syncing && syncProgress && (
         <div className="flex items-center gap-3 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-4 py-3 text-sm text-[var(--text)]">

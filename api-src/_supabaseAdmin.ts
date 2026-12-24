@@ -24,8 +24,14 @@ function cleanEnvValue(raw: string | undefined): string {
 
 export function formatSupabaseStorageError(rawMessage: string | undefined, fallback: string): string {
   const msg = (rawMessage || '').trim();
-  if (/invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key/i.test(msg)) {
-    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). Both sb_secret_... and legacy service_role JWT (eyJ...) are supported — verify the key in Vercel belongs to the exact same project as SUPABASE_URL (Settings → API Keys) with no typos or extra spaces, then redeploy.`;
+  if (/forbidden use of secret api key in browser/i.test(msg)) {
+    return 'Supabase blocked a secret API key used with a browser User-Agent. Ensure SUPABASE_SECRET_KEY is only used server-side and VITE_SUPABASE_PUBLISHABLE_KEY is used in the browser.';
+  }
+  if (/headers must have required property 'authorization'/i.test(msg)) {
+    return `Supabase Storage requires an Authorization header (${msg}). Verify SUPABASE_SECRET_KEY in Vercel is a valid secret key (sb_secret_...) or legacy service_role JWT (eyJ...) for this exact project, then redeploy.`;
+  }
+  if (/invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key|invalid api key/i.test(msg)) {
+    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). The key in Vercel does not match this project or is invalid/revoked — copy the active Secret key (sb_secret_...) or Legacy service_role JWT (eyJ...) from Supabase Dashboard → Settings → API Keys for the exact same project as SUPABASE_URL (no quotes/spaces), then redeploy.`;
   }
   return msg || fallback;
 }
@@ -75,26 +81,15 @@ export function detectSupabaseKeyFormat(key: string): SupabaseKeyFormat {
   return 'other';
 }
 
-function createSupabaseSafeFetch(apiKey: string): typeof fetch {
-  const isOpaqueKey = apiKey.startsWith('sb_secret_') || apiKey.startsWith('sb_publishable_');
-  return (input, init) => {
-    if (!isOpaqueKey) return fetch(input, init);
-    const headers = new Headers(init?.headers);
-    if (!headers.has('apikey')) headers.set('apikey', apiKey);
-    const authHeader = headers.get('Authorization') || '';
-    if (authHeader === `Bearer ${apiKey}`) {
-      headers.delete('Authorization');
-    }
-    return fetch(input, { ...init, headers });
-  };
-}
-
 let cachedClient: SupabaseClient | null = null;
 let cachedKey = '';
 
 /**
  * Server-only Supabase Admin Client using SUPABASE_SECRET_KEY.
  * NEVER import this module from frontend src/ code.
+ * Uses standard @supabase/supabase-js headers (apikey + Authorization Bearer) so the
+ * Supabase API gateway can translate sb_secret_... keys and Storage's Fastify schema
+ * validation always receives an Authorization header.
  */
 export function getSupabaseAdminClient(): SupabaseClient | null {
   const cfg = getSupabaseServerConfig();
@@ -103,9 +98,6 @@ export function getSupabaseAdminClient(): SupabaseClient | null {
   if (!cachedClient || cachedKey !== cacheSignature) {
     cachedClient = createClient(cfg.supabaseUrl, cfg.supabaseSecretKey, {
       auth: { persistSession: false, autoRefreshToken: false },
-      global: {
-        fetch: createSupabaseSafeFetch(cfg.supabaseSecretKey),
-      },
     });
     cachedKey = cacheSignature;
   }

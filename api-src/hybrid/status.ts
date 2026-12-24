@@ -100,9 +100,16 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
           }
         }),
       );
-      const bucketCheck = await ensureStorageBucketExists(supabase, cfg.bucket);
-      storageAccessible = bucketCheck.ok;
-      storageError = bucketCheck.ok ? null : bucketCheck.error || 'Bucket check failed';
+      const keyFmt = detectSupabaseKeyFormat(cfg.supabaseSecretKey);
+      if (keyFmt === 'sb_publishable') {
+        storageAccessible = false;
+        storageError =
+          'Vercel SUPABASE_SECRET_KEY is set to a publishable key (sb_publishable_...). Replace it with your Secret key (sb_secret_...) or legacy service_role JWT (eyJ...), then redeploy.';
+      } else {
+        const bucketCheck = await ensureStorageBucketExists(supabase, cfg.bucket);
+        storageAccessible = bucketCheck.ok;
+        storageError = bucketCheck.ok ? null : bucketCheck.error || 'Bucket check failed';
+      }
     }
   }
 

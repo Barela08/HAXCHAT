@@ -10,6 +10,7 @@ import {
 } from '../_shared.js';
 import {
   deleteStorageObjects,
+  detectSupabaseKeyFormat,
   ensureStorageBucketExists,
   formatSupabaseStorageError,
   getSupabaseAdminClient,
@@ -47,6 +48,14 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   if (!supabase) {
     sendJson(res, 503, {
       error: 'Supabase Storage is not configured on the server (missing SUPABASE_URL or SUPABASE_SECRET_KEY).',
+    });
+    return;
+  }
+
+  if (detectSupabaseKeyFormat(cfg.supabaseSecretKey) === 'sb_publishable') {
+    sendJson(res, 502, {
+      error:
+        'Vercel SUPABASE_SECRET_KEY is set to a publishable key (sb_publishable_...). Replace it with your Secret key (sb_secret_...) or legacy service_role JWT (eyJ...) from Supabase Dashboard → Settings → API Keys, then redeploy.',
     });
     return;
   }

@@ -84,8 +84,14 @@ function cleanEnvValue(raw) {
 }
 function formatSupabaseStorageError(rawMessage, fallback) {
   const msg = (rawMessage || "").trim();
-  if (/invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key/i.test(msg)) {
-    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). Both sb_secret_... and legacy service_role JWT (eyJ...) are supported \u2014 verify the key in Vercel belongs to the exact same project as SUPABASE_URL (Settings \u2192 API Keys) with no typos or extra spaces, then redeploy.`;
+  if (/forbidden use of secret api key in browser/i.test(msg)) {
+    return "Supabase blocked a secret API key used with a browser User-Agent. Ensure SUPABASE_SECRET_KEY is only used server-side and VITE_SUPABASE_PUBLISHABLE_KEY is used in the browser.";
+  }
+  if (/headers must have required property 'authorization'/i.test(msg)) {
+    return `Supabase Storage requires an Authorization header (${msg}). Verify SUPABASE_SECRET_KEY in Vercel is a valid secret key (sb_secret_...) or legacy service_role JWT (eyJ...) for this exact project, then redeploy.`;
+  }
+  if (/invalid compact jws|invalid jwt|jws|signature verification failed|unregistered api key|invalid api key/i.test(msg)) {
+    return `Supabase rejected SUPABASE_SECRET_KEY (${msg}). The key in Vercel does not match this project or is invalid/revoked \u2014 copy the active Secret key (sb_secret_...) or Legacy service_role JWT (eyJ...) from Supabase Dashboard \u2192 Settings \u2192 API Keys for the exact same project as SUPABASE_URL (no quotes/spaces), then redeploy.`;
   }
   return msg || fallback;
 }
@@ -118,19 +124,6 @@ function detectSupabaseKeyFormat(key) {
   if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(key)) return "legacy_jwt";
   return "other";
 }
-function createSupabaseSafeFetch(apiKey) {
-  const isOpaqueKey = apiKey.startsWith("sb_secret_") || apiKey.startsWith("sb_publishable_");
-  return (input, init) => {
-    if (!isOpaqueKey) return fetch(input, init);
-    const headers = new Headers(init?.headers);
-    if (!headers.has("apikey")) headers.set("apikey", apiKey);
-    const authHeader = headers.get("Authorization") || "";
-    if (authHeader === `Bearer ${apiKey}`) {
-      headers.delete("Authorization");
-    }
-    return fetch(input, { ...init, headers });
-  };
-}
 var cachedClient = null;
 var cachedKey = "";
 function getSupabaseAdminClient() {
@@ -139,10 +132,7 @@ function getSupabaseAdminClient() {
   const cacheSignature = `${cfg.supabaseUrl}|${cfg.supabaseSecretKey.slice(0, 12)}|${cfg.supabaseSecretKey.length}`;
   if (!cachedClient || cachedKey !== cacheSignature) {
     cachedClient = createClient(cfg.supabaseUrl, cfg.supabaseSecretKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-      global: {
-        fetch: createSupabaseSafeFetch(cfg.supabaseSecretKey)
-      }
+      auth: { persistSession: false, autoRefreshToken: false }
     });
     cachedKey = cacheSignature;
   }
@@ -2052,9 +2042,15 @@ async function handler10(req, res) {
           }
         })
       );
-      const bucketCheck = await ensureStorageBucketExists(supabase, cfg.bucket);
-      storageAccessible = bucketCheck.ok;
-      storageError = bucketCheck.ok ? null : bucketCheck.error || "Bucket check failed";
+      const keyFmt = detectSupabaseKeyFormat(cfg.supabaseSecretKey);
+      if (keyFmt === "sb_publishable") {
+        storageAccessible = false;
+        storageError = "Vercel SUPABASE_SECRET_KEY is set to a publishable key (sb_publishable_...). Replace it with your Secret key (sb_secret_...) or legacy service_role JWT (eyJ...), then redeploy.";
+      } else {
+        const bucketCheck = await ensureStorageBucketExists(supabase, cfg.bucket);
+        storageAccessible = bucketCheck.ok;
+        storageError = bucketCheck.ok ? null : bucketCheck.error || "Bucket check failed";
+      }
     }
   }
   sendJson(res, 200, {
@@ -2343,6 +2339,12 @@ async function handler12(req, res) {
   if (!supabase) {
     sendJson(res, 503, {
       error: "Supabase Storage is not configured on the server (missing SUPABASE_URL or SUPABASE_SECRET_KEY)."
+    });
+    return;
+  }
+  if (detectSupabaseKeyFormat(cfg.supabaseSecretKey) === "sb_publishable") {
+    sendJson(res, 502, {
+      error: "Vercel SUPABASE_SECRET_KEY is set to a publishable key (sb_publishable_...). Replace it with your Secret key (sb_secret_...) or legacy service_role JWT (eyJ...) from Supabase Dashboard \u2192 Settings \u2192 API Keys, then redeploy."
     });
     return;
   }
