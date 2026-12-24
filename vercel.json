@@ -3,19 +3,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/email/send.ts": {
-      "maxDuration": 30
-    },
-    "api/admin/smtp-config.ts": {
-      "maxDuration": 30
-    },
-    "api/media/upload.ts": {
-      "maxDuration": 30
-    },
-    "api/hybrid/hard-delete.ts": {
-      "maxDuration": 30
-    },
-    "api/cron/cleanup-updates.ts": {
+    "api/index.mjs": {
       "maxDuration": 30
     }
   },
@@ -26,6 +14,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index?__path=$1"
+    },
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"

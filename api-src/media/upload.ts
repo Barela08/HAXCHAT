@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   checkRateLimitOrReject,
   extractClientIp,
+  readJsonBody,
   sendJson,
   verifyBearerToken,
   type NodeLikeReq,
@@ -48,11 +49,16 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     return;
   }
 
-  // Parse JSON body safely
-  const body: Record<string, unknown> =
-    req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-      ? (req.body as Record<string, unknown>)
-      : {};
+  // Parse JSON body safely (works with pre-parsed req.body, JSON strings, or raw Node streams)
+  let body: Record<string, unknown> = {};
+  if (req.method === 'POST' || req.method === 'DELETE') {
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      sendJson(res, 413, { error: 'Request payload is too large.' });
+      return;
+    }
+  }
 
   // Delete an owned object from Supabase Storage (`haxchat-media`)
   if (req.method === 'DELETE' || body.action === 'delete') {

@@ -18,7 +18,7 @@ import {
   OtpStore,
   signVerificationReceipt,
 } from './src/lib/otpLogic.ts';
-import { resolveBrandConfig } from './api/_secretStore.ts';
+import { resolveBrandConfig } from './api-src/_secretStore.ts';
 import {
   ADMIN_EMAIL_CATEGORIES,
   ALLOWED_EMAIL_CATEGORIES,
@@ -33,14 +33,14 @@ import {
   isValidEmailAddress,
   resolveSmtpConfig,
   type AllowedEmailCategory,
-} from './api/_shared.ts';
-import smtpConfigHandler from './api/admin/smtp-config.ts';
-import cronCleanupHandler from './api/cron/cleanup-updates.ts';
-import hybridHardDeleteHandler from './api/hybrid/hard-delete.ts';
-import hybridMirrorHandler from './api/hybrid/mirror.ts';
-import hybridStatusHandler from './api/hybrid/status.ts';
-import hybridSyncHandler from './api/hybrid/sync.ts';
-import mediaUploadHandler from './api/media/upload.ts';
+} from './api-src/_shared.ts';
+import smtpConfigHandler from './api-src/admin/smtp-config.ts';
+import cronCleanupHandler from './api-src/cron/cleanup-updates.ts';
+import hybridHardDeleteHandler from './api-src/hybrid/hard-delete.ts';
+import hybridMirrorHandler from './api-src/hybrid/mirror.ts';
+import hybridStatusHandler from './api-src/hybrid/status.ts';
+import hybridSyncHandler from './api-src/hybrid/sync.ts';
+import mediaUploadHandler from './api-src/media/upload.ts';
 import { parseDeviceLabel, SlidingWindowLimiter } from './src/lib/rateLimit.ts';
 
 const execFileAsync = promisify(execFile);
