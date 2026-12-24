@@ -221,6 +221,38 @@ export function validateAttachmentFile(
   return { valid: true };
 }
 
+/**
+ * Story/Update video validation: enforces safe video file type & blocks executables,
+ * while allowing any file size (clips over 30s are automatically trimmed client-side).
+ */
+export function validateStoryVideoFile(
+  file: { name: string; size: number; type: string },
+): MediaValidationResult {
+  if (!file.name.trim()) {
+    return { valid: false, error: 'File name is missing.' };
+  }
+  if (isDangerousFile(file.name, file.type)) {
+    return {
+      valid: false,
+      error: `"${file.name}" is blocked for security reasons.`,
+    };
+  }
+  if (file.size <= 0) {
+    return { valid: false, error: `"${file.name}" appears to be empty.` };
+  }
+  const ext = extractFileExtension(file.name);
+  const mime = (file.type || '').toLowerCase().split(';')[0].trim();
+  const isVideoMime = mime.startsWith('video/');
+  const isVideoExt = ['mp4', 'webm', 'mov', 'm4v', '3gp', 'mkv', 'avi', 'ogv'].includes(ext);
+  if (!isVideoMime && !isVideoExt) {
+    return {
+      valid: false,
+      error: `"${file.name}" is not a supported video file. Please pick an MP4, WebM, or MOV video.`,
+    };
+  }
+  return { valid: true };
+}
+
 export function validateAttachmentBatch(
   files: Array<{ name: string; size: number; type: string }>,
   existingCount = 0,

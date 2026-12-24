@@ -4,13 +4,17 @@ export type ThemePreference = 'dark' | 'light' | 'system';
 
 export type VisibilityOption = 'everyone' | 'contacts' | 'nobody';
 
+export type StoryAudience = 'everyone' | 'except' | 'only' | 'private';
+
 export interface PrivacySettings {
   onlineVisibility: VisibilityOption;
   lastSeenVisibility: VisibilityOption;
   photoVisibility: VisibilityOption;
   bioVisibility: VisibilityOption;
   phoneVisibility?: 'nobody' | 'contacts';
-  storyAudience: 'everyone' | 'private';
+  storyAudience: StoryAudience;
+  storyAllowedUids?: string[];
+  storyExcludedUids?: string[];
 }
 
 export interface NotificationSettings {
@@ -268,7 +272,9 @@ export interface Story {
   audioStoragePath?: string;
   audioStartSec?: number;
   durationSec?: number;
-  audience: 'everyone' | 'private';
+  audience: StoryAudience;
+  allowedUids?: string[];
+  excludedUids?: string[];
   expiresAt: Timestamp | null;
   createdAt: Timestamp | null;
 }

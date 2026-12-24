@@ -169,7 +169,9 @@
         "audioStoragePath": { "type": "string", "maxLength": 300 },
         "audioStartSec": { "type": "number" },
         "durationSec": { "type": "number" },
-        "audience": { "type": "string", "enum": ["everyone", "private"] },
+        "audience": { "type": "string", "enum": ["everyone", "except", "only", "private"] },
+        "allowedUids": { "type": "array", "description": "UIDs permitted to view this update (max 100)" },
+        "excludedUids": { "type": "array", "description": "UIDs excluded from viewing this update (max 100)" },
         "expiresAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },

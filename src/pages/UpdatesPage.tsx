@@ -10,6 +10,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
@@ -17,14 +18,20 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  Globe,
   Image as ImageIcon,
+  Lock,
   Music,
   Pause,
   Play,
   Plus,
+  Scissors,
   Send,
+  Shield,
   Trash2,
   Type,
+  UserCheck,
+  UserMinus,
   Video,
   Volume2,
   VolumeX,
@@ -33,12 +40,17 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
+import {
+  StoryPrivacyModal,
+  type StoryAudienceContact,
+  type StoryPrivacySelection,
+} from '../components/StoryPrivacyModal';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import { compressImageToDataUrl } from '../lib/media';
 import {
   sanitizeFileName,
-  validateAttachmentFile,
+  validateStoryVideoFile,
   verifyFileMagicBytes,
 } from '../lib/mediaValidation';
 import { checkClientRateLimit } from '../lib/rateLimit';
@@ -53,10 +65,27 @@ import {
   STORY_QUICK_REACTIONS,
   type PresetAudioHandle,
 } from '../lib/storyStudio';
-import type { Story, StoryReply, StoryView } from '../lib/types';
+import type { Story, StoryAudience, StoryReply, StoryView, UserChatMeta } from '../lib/types';
 import { formatRelativeTime, generateSafeId, STORY_TEXT_MAX } from '../lib/validation';
 
+const MAX_STORY_VIDEO_SECONDS = 30;
+const STORY_PRIVACY_STORAGE_PREFIX = 'haxchat_story_privacy_v1:';
+
 type FeedFilter = 'all' | 'image' | 'video' | 'music' | 'text';
+
+function getAudienceSummary(audience: StoryAudience, allowedCount: number, excludedCount: number): string {
+  if (audience === 'private') return 'Only you';
+  if (audience === 'only') return `Only ${allowedCount}`;
+  if (audience === 'except') return excludedCount > 0 ? `Hide ${excludedCount}` : 'Everyone';
+  return 'Everyone';
+}
+
+function getAudienceIcon(audience: StoryAudience) {
+  if (audience === 'private') return Lock;
+  if (audience === 'only') return UserCheck;
+  if (audience === 'except') return UserMinus;
+  return Globe;
+}
 
 function normalizeStoryVideoMime(file: File): 'video/mp4' | 'video/webm' | 'video/quicktime' {
   const mime = (file.type || '').toLowerCase().split(';')[0].trim();
@@ -112,14 +141,20 @@ function isStorageUnavailableError(err: unknown): boolean {
 }
 
 /**
- * Best-effort client-side compression for short clips when cloud Storage is unavailable.
- * Scales down to <= 360px and low bitrate WebM/MP4 so clips under ~15s fit inside Firestore (<= 620 KB).
+ * Trims a video of any file size to at most maxDurationSec (default 30s) and optionally
+ * compresses it to fit within maxBytes for inline Firestore fallback when Storage is unavailable.
  */
-async function tryCompressShortVideo(
+async function trimAndCompressVideo(
   file: File,
-  maxBytes: number,
-  onProgress?: (pct: number) => void,
-): Promise<{ blob: Blob; mimeType: 'video/mp4' | 'video/webm' } | null> {
+  options: {
+    maxDurationSec?: number;
+    maxBytes?: number;
+    maxDim?: number;
+    fps?: number;
+    includeAudio?: boolean;
+    onProgress?: (pct: number) => void;
+  },
+): Promise<{ blob: Blob; mimeType: 'video/mp4' | 'video/webm'; durationSec: number } | null> {
   if (
     typeof document === 'undefined' ||
     typeof MediaRecorder === 'undefined' ||
@@ -128,7 +163,16 @@ async function tryCompressShortVideo(
     return null;
   }
 
-  const preferredMime = ['video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((m) => {
+  const maxDurationSec = options.maxDurationSec ?? MAX_STORY_VIDEO_SECONDS;
+  const maxDim = options.maxDim ?? 480;
+  const fps = options.fps ?? 20;
+
+  const preferredMime = [
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp8',
+    'video/webm',
+    'video/mp4',
+  ].find((m) => {
     try {
       return MediaRecorder.isTypeSupported(m);
     } catch {
@@ -139,14 +183,15 @@ async function tryCompressShortVideo(
 
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
-  video.muted = true;
+  video.muted = !options.includeAudio;
+  video.volume = options.includeAudio ? 1 : 0;
   video.playsInline = true;
   video.preload = 'auto';
   video.src = url;
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const timeout = window.setTimeout(() => reject(new Error('timeout')), 8000);
+      const timeout = window.setTimeout(() => reject(new Error('timeout')), 12000);
       video.onloadedmetadata = () => {
         window.clearTimeout(timeout);
         resolve();
@@ -157,14 +202,15 @@ async function tryCompressShortVideo(
       };
     });
 
-    const duration = video.duration;
-    if (!Number.isFinite(duration) || duration <= 0 || duration > 16) {
+    const rawDuration = video.duration;
+    if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
       return null;
     }
+    const targetDuration = Math.min(rawDuration, maxDurationSec);
 
     const srcW = video.videoWidth || 360;
     const srcH = video.videoHeight || 640;
-    const scale = Math.min(1, 360 / Math.max(srcW, srcH));
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
     const width = Math.max(2, Math.round((srcW * scale) / 2) * 2);
     const height = Math.max(2, Math.round((srcH * scale) / 2) * 2);
 
@@ -174,16 +220,53 @@ async function tryCompressShortVideo(
     const ctx = canvas.getContext('2d');
     if (!ctx || typeof canvas.captureStream !== 'function') return null;
 
-    const targetBitsPerSec = Math.max(
-      120_000,
-      Math.min(450_000, Math.floor(((maxBytes * 0.85 * 8) / duration))),
-    );
+    const canvasStream = canvas.captureStream(fps);
+    const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
-    const stream = canvas.captureStream(15);
-    const recorder = new MediaRecorder(stream, {
+    // Best-effort original audio capture when browser supports captureStream on <video>
+    if (options.includeAudio) {
+      try {
+        const videoWithCapture = video as HTMLVideoElement & {
+          captureStream?: () => MediaStream;
+          mozCaptureStream?: () => MediaStream;
+        };
+        const sourceStream =
+          typeof videoWithCapture.captureStream === 'function'
+            ? videoWithCapture.captureStream()
+            : typeof videoWithCapture.mozCaptureStream === 'function'
+              ? videoWithCapture.mozCaptureStream()
+              : null;
+        if (sourceStream) {
+          sourceStream.getAudioTracks().forEach((track) => combinedTracks.push(track));
+        }
+      } catch {
+        // Proceed with video-only track if audio capture isn't supported
+      }
+      // Mute playback element during capture? Keeping volume=0 on muted stream breaks capture in Chrome,
+      // so fallback to muted if browser blocks audible autoplay.
+    }
+
+    const combinedStream = new MediaStream(combinedTracks);
+
+    const hasAudio = combinedStream.getAudioTracks().length > 0;
+    const audioBps = hasAudio ? 48_000 : 0;
+    const videoBps = options.maxBytes
+      ? Math.max(
+          90_000,
+          Math.min(
+            900_000,
+            Math.floor((options.maxBytes * 0.82 * 8) / Math.max(1, targetDuration)) - audioBps,
+          ),
+        )
+      : 1_100_000;
+
+    const recorderOptions: MediaRecorderOptions = {
       mimeType: preferredMime,
-      videoBitsPerSecond: targetBitsPerSec,
-    });
+      videoBitsPerSecond: videoBps,
+    };
+    if (hasAudio) recorderOptions.audioBitsPerSecond = audioBps;
+
+    const recorder = new MediaRecorder(combinedStream, recorderOptions);
     const chunks: BlobPart[] = [];
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) chunks.push(ev.data);
@@ -194,35 +277,58 @@ async function tryCompressShortVideo(
       recorder.onerror = () => reject(new Error('record_error'));
     });
 
-    recorder.start(200);
-    await video.play();
+    recorder.start(250);
+    video.currentTime = 0;
+    try {
+      await video.play();
+    } catch {
+      // Retry muted if browser autoplay policy blocked unmuted playback
+      video.muted = true;
+      await video.play();
+    }
 
     let rafId = 0;
-    const drawFrame = () => {
-      if (!video.paused && !video.ended) {
-        ctx.drawImage(video, 0, 0, width, height);
-        if (onProgress && duration > 0) {
-          onProgress(Math.min(90, Math.round((video.currentTime / duration) * 90)));
-        }
-        rafId = window.requestAnimationFrame(drawFrame);
-      }
-    };
-    drawFrame();
-
+    let finished = false;
     await new Promise<void>((resolve) => {
-      const safety = window.setTimeout(() => resolve(), Math.ceil((duration + 2) * 1000));
-      video.onended = () => {
+      const stopNow = () => {
+        if (finished) return;
+        finished = true;
+        window.cancelAnimationFrame(rafId);
         window.clearTimeout(safety);
+        video.pause();
         resolve();
       };
+      const safety = window.setTimeout(stopNow, Math.ceil((targetDuration + 3) * 1000));
+      video.onended = stopNow;
+
+      const drawFrame = () => {
+        if (finished) return;
+        if (video.currentTime >= targetDuration) {
+          ctx.drawImage(video, 0, 0, width, height);
+          options.onProgress?.(95);
+          stopNow();
+          return;
+        }
+        if (!video.paused && !video.ended) {
+          ctx.drawImage(video, 0, 0, width, height);
+          options.onProgress?.(Math.min(94, Math.round((video.currentTime / targetDuration) * 94)));
+        }
+        rafId = window.requestAnimationFrame(drawFrame);
+      };
+      drawFrame();
     });
-    window.cancelAnimationFrame(rafId);
+
     if (recorder.state !== 'inactive') recorder.stop();
 
-    const compressed = await done;
-    if (compressed.size === 0 || compressed.size > maxBytes) return null;
+    const resultBlob = await done;
+    if (resultBlob.size === 0) return null;
+    if (options.maxBytes && resultBlob.size > options.maxBytes) return null;
     const baseMime = preferredMime.split(';')[0] === 'video/mp4' ? 'video/mp4' : 'video/webm';
-    return { blob: compressed, mimeType: baseMime };
+    return {
+      blob: resultBlob,
+      mimeType: baseMime,
+      durationSec: Math.max(3, Math.min(maxDurationSec, Math.round(targetDuration))),
+    };
   } catch {
     return null;
   } finally {
@@ -263,6 +369,22 @@ export function UpdatesPage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  // Story View Privacy state (default + per-story + editing existing story)
+  const [contacts, setContacts] = useState<StoryAudienceContact[]>([]);
+  const [defaultPrivacy, setDefaultPrivacy] = useState<StoryPrivacySelection>({
+    audience: 'everyone',
+    allowedUids: [],
+    excludedUids: [],
+  });
+  const [composePrivacy, setComposePrivacy] = useState<StoryPrivacySelection>({
+    audience: 'everyone',
+    allowedUids: [],
+    excludedUids: [],
+  });
+  const [privacyModalTarget, setPrivacyModalTarget] = useState<
+    null | { mode: 'default' } | { mode: 'compose' } | { mode: 'story'; story: Story }
+  >(null);
+
   // Viewer state
   const [activeStory, setActiveStory] = useState<Story | null>(null);
   const [progress, setProgress] = useState(0);
@@ -299,7 +421,59 @@ export function UpdatesPage() {
     };
   }, [stopViewerMusic, videoPreviewUrl]);
 
-  // Subscribe to visible stories (public everyone + user's own private stories)
+  // Load saved default story privacy preference + user's contacts list
+  useEffect(() => {
+    if (!uid) return;
+    let loaded: StoryPrivacySelection = {
+      audience: profile?.privacySettings?.storyAudience || 'everyone',
+      allowedUids: Array.isArray(profile?.privacySettings?.storyAllowedUids)
+        ? profile!.privacySettings!.storyAllowedUids!.slice(0, 100)
+        : [],
+      excludedUids: Array.isArray(profile?.privacySettings?.storyExcludedUids)
+        ? profile!.privacySettings!.storyExcludedUids!.slice(0, 100)
+        : [],
+    };
+    try {
+      const raw = localStorage.getItem(`${STORY_PRIVACY_STORAGE_PREFIX}${uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<StoryPrivacySelection>;
+        if (parsed.audience && ['everyone', 'except', 'only', 'private'].includes(parsed.audience)) {
+          loaded = {
+            audience: parsed.audience,
+            allowedUids: Array.isArray(parsed.allowedUids) ? parsed.allowedUids.slice(0, 100) : [],
+            excludedUids: Array.isArray(parsed.excludedUids) ? parsed.excludedUids.slice(0, 100) : [],
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setDefaultPrivacy(loaded);
+    setComposePrivacy(loaded);
+
+    const unsubContacts = onSnapshot(
+      collection(db, 'users', uid, 'chats'),
+      (snap) => {
+        const seen = new Map<string, StoryAudienceContact>();
+        snap.docs.forEach((d) => {
+          const meta = d.data() as UserChatMeta;
+          if (meta.peerUid && meta.peerUid !== uid) {
+            seen.set(meta.peerUid, {
+              uid: meta.peerUid,
+              username: meta.peerUsername,
+              displayName: meta.peerDisplayName,
+              photoURL: meta.peerPhotoURL,
+            });
+          }
+        });
+        setContacts(Array.from(seen.values()));
+      },
+      () => {},
+    );
+    return unsubContacts;
+  }, [uid, profile?.privacySettings?.storyAudience, profile?.privacySettings?.storyAllowedUids, profile?.privacySettings?.storyExcludedUids]);
+
+  // Subscribe to visible stories (public everyone + shared with me + user's own stories)
   useEffect(() => {
     if (!uid) return;
     const nowMs = Date.now();
@@ -307,6 +481,11 @@ export function UpdatesPage() {
       collection(db, 'stories'),
       where('audience', '==', 'everyone'),
       orderBy('createdAt', 'desc'),
+      limit(35),
+    );
+    const sharedQ = query(
+      collection(db, 'stories'),
+      where('allowedUids', 'array-contains', uid),
       limit(35),
     );
     const mineQ = query(
@@ -317,14 +496,18 @@ export function UpdatesPage() {
     );
 
     let pubDocs: Story[] = [];
+    let sharedDocs: Story[] = [];
     let myDocs: Story[] = [];
     const merge = () => {
       const map = new Map<string, Story>();
-      [...pubDocs, ...myDocs].forEach((s) => {
+      [...pubDocs, ...sharedDocs, ...myDocs].forEach((s) => {
         const expMs = s.expiresAt?.toMillis() ?? nowMs + 1000;
-        if (expMs > Date.now()) {
-          map.set(s.storyId, s);
+        if (expMs <= Date.now()) return;
+        // Defense-in-depth: never render updates where current user is explicitly excluded
+        if (s.authorUid !== uid && Array.isArray(s.excludedUids) && s.excludedUids.includes(uid)) {
+          return;
         }
+        map.set(s.storyId, s);
       });
       const sorted = Array.from(map.values()).sort(
         (a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0),
@@ -344,6 +527,16 @@ export function UpdatesPage() {
         handleFirestoreError(err, OperationType.LIST, 'stories');
       },
     );
+    const unsubShared = onSnapshot(
+      sharedQ,
+      (snap) => {
+        sharedDocs = snap.docs.map((d) => d.data() as Story);
+        merge();
+      },
+      () => {
+        merge();
+      },
+    );
     const unsubMine = onSnapshot(
       mineQ,
       (snap) => {
@@ -356,6 +549,7 @@ export function UpdatesPage() {
     );
     return () => {
       unsubPub();
+      unsubShared();
       unsubMine();
     };
   }, [uid]);
@@ -498,12 +692,115 @@ export function UpdatesPage() {
     setVideoDurationSec(0);
   };
 
+  const buildAudienceFields = useCallback(
+    async (selection: StoryPrivacySelection): Promise<{
+      audience: StoryAudience;
+      allowedUids?: string[];
+      excludedUids?: string[];
+    }> => {
+      if (selection.audience === 'private' || selection.audience === 'everyone') {
+        return { audience: selection.audience };
+      }
+      if (selection.audience === 'only') {
+        const allowed = Array.from(
+          new Set(selection.allowedUids.filter((id) => id && id !== uid)),
+        ).slice(0, 100);
+        if (allowed.length === 0) {
+          throw new Error('Select at least 1 person for "Only share with…" or choose "Only me".');
+        }
+        return { audience: 'only', allowedUids: allowed };
+      }
+      // audience === 'except': build explicit allowedUids excluding blocked/hidden users so Firestore rules enforce privacy server-side
+      const excluded = Array.from(
+        new Set(selection.excludedUids.filter((id) => id && id !== uid)),
+      ).slice(0, 100);
+      const excludedSet = new Set(excluded);
+      const allowedSet = new Set<string>();
+      for (const c of contacts) {
+        if (c.uid && c.uid !== uid && !excludedSet.has(c.uid) && allowedSet.size < 100) {
+          allowedSet.add(c.uid);
+        }
+      }
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'usernames'), where('searchable', '==', true), limit(100)),
+        );
+        snap.docs.forEach((d) => {
+          const otherUid = (d.data() as { uid?: string }).uid;
+          if (otherUid && otherUid !== uid && !excludedSet.has(otherUid) && allowedSet.size < 100) {
+            allowedSet.add(otherUid);
+          }
+        });
+      } catch {
+        // Keep contacts list if public username lookup is unavailable
+      }
+      return {
+        audience: 'except',
+        allowedUids: Array.from(allowedSet).slice(0, 100),
+        excludedUids: excluded,
+      };
+    },
+    [contacts, uid],
+  );
+
+  const handleSavePrivacyModal = async (next: StoryPrivacySelection) => {
+    if (!privacyModalTarget || !uid) return;
+    if (privacyModalTarget.mode === 'compose') {
+      setComposePrivacy(next);
+      return;
+    }
+    if (privacyModalTarget.mode === 'default') {
+      setDefaultPrivacy(next);
+      setComposePrivacy(next);
+      try {
+        localStorage.setItem(`${STORY_PRIVACY_STORAGE_PREFIX}${uid}`, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      await updateDoc(doc(db, 'users', uid), {
+        privacySettings: {
+          ...(profile?.privacySettings || {
+            onlineVisibility: 'contacts',
+            lastSeenVisibility: 'nobody',
+            photoVisibility: 'contacts',
+            bioVisibility: 'everyone',
+            phoneVisibility: 'nobody',
+          }),
+          storyAudience: next.audience,
+          storyAllowedUids: next.allowedUids,
+          storyExcludedUids: next.excludedUids,
+        },
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+    // Editing privacy on an existing published story
+    const fields = await buildAudienceFields(next);
+    const updatePayload: Record<string, unknown> = {
+      audience: fields.audience,
+      allowedUids: fields.allowedUids ?? [],
+      excludedUids: fields.excludedUids ?? [],
+    };
+    await updateDoc(doc(db, 'stories', privacyModalTarget.story.storyId), updatePayload);
+    setActiveStory((cur) =>
+      cur && cur.storyId === privacyModalTarget.story.storyId
+        ? {
+            ...cur,
+            audience: fields.audience,
+            allowedUids: fields.allowedUids ?? [],
+            excludedUids: fields.excludedUids ?? [],
+          }
+        : cur,
+    );
+  };
+
   const resetCreateForm = () => {
     setCreateStep('choose');
     setStoryType('text');
     setText('');
     setImageDataUrl(null);
     clearVideoSelection();
+    setComposePrivacy(defaultPrivacy);
     setUploadPct(0);
     setUploadStatusLabel('');
     setCreateError(null);
@@ -538,7 +835,7 @@ export function UpdatesPage() {
     setCreateError(null);
     setVideoPreviewError(false);
     setVideoDurationSec(0);
-    const check = validateAttachmentFile(file, 'video');
+    const check = validateStoryVideoFile(file);
     if (!check.valid) {
       setCreateError(check.error || 'Unsupported video file.');
       setCreateStep('compose');
@@ -632,6 +929,12 @@ export function UpdatesPage() {
     const bgPreset = STORY_BACKGROUNDS[0];
 
     try {
+      const audienceFields = await buildAudienceFields(composePrivacy);
+      const effectiveDuration =
+        storyType === 'video' && videoDurationSec > 0
+          ? Math.max(3, Math.min(MAX_STORY_VIDEO_SECONDS, Math.round(videoDurationSec)))
+          : 7;
+
       const payload: Record<string, unknown> = {
         storyId,
         authorUid: uid,
@@ -645,49 +948,83 @@ export function UpdatesPage() {
         fontStyle: 'display',
         mediaFilter: 'none',
         textPosition: storyType === 'text' ? 'center' : 'bottom',
-        durationSec: 7,
-        audience: 'everyone',
+        durationSec: effectiveDuration,
+        audience: audienceFields.audience,
         expiresAt,
         createdAt: serverTimestamp(),
       };
+      if (audienceFields.allowedUids) payload.allowedUids = audienceFields.allowedUids;
+      if (audienceFields.excludedUids) payload.excludedUids = audienceFields.excludedUids;
 
       if (storyType === 'image' && imageDataUrl) {
         payload.imageDataUrl = imageDataUrl;
       }
 
       if (storyType === 'video' && videoFile) {
-        const vMime = normalizeStoryVideoMime(videoFile);
+        const needsTrim = videoDurationSec > MAX_STORY_VIDEO_SECONDS + 0.25;
+        let fileToUpload: File = videoFile;
+        let vMime: 'video/mp4' | 'video/webm' | 'video/quicktime' = normalizeStoryVideoMime(videoFile);
+
+        // Automatically trim any video longer than 30 seconds before uploading
+        if (needsTrim) {
+          setUploadStatusLabel('Trimming to 30s…');
+          setUploadPct(5);
+          const trimmed = await trimAndCompressVideo(videoFile, {
+            maxDurationSec: MAX_STORY_VIDEO_SECONDS,
+            maxDim: 720,
+            fps: 24,
+            includeAudio: true,
+            onProgress: (pct) => setUploadPct(pct),
+          });
+          if (trimmed) {
+            vMime = trimmed.mimeType;
+            fileToUpload = new File(
+              [trimmed.blob],
+              `${sanitizeFileName(videoFile.name).replace(/\.[^.]+$/, '')}_30s.${trimmed.mimeType === 'video/mp4' ? 'mp4' : 'webm'}`,
+              { type: trimmed.mimeType },
+            );
+            payload.durationSec = trimmed.durationSec;
+          } else {
+            // Even if client-side re-encode isn't supported for this codec, cap playback at 30s
+            payload.durationSec = MAX_STORY_VIDEO_SECONDS;
+          }
+        }
+
         payload.mediaMimeType = vMime;
-        if (videoFile.size <= MAX_INLINE_FILE_BYTES) {
+        if (fileToUpload.size <= MAX_INLINE_FILE_BYTES) {
           setUploadStatusLabel('Uploading…');
-          setUploadPct(70);
-          payload.videoUrl = await readBlobAsDataUrl(videoFile, vMime);
+          setUploadPct(80);
+          payload.videoUrl = await readBlobAsDataUrl(fileToUpload, vMime);
           setUploadPct(100);
         } else {
           setUploadStatusLabel('Uploading video…');
           try {
-            const uploadedVideo = await uploadMediaToStorage(storyId, videoFile, vMime);
+            const uploadedVideo = await uploadMediaToStorage(storyId, fileToUpload, vMime);
             payload.videoUrl = uploadedVideo.downloadUrl;
             payload.storagePath = uploadedVideo.storagePath;
           } catch (storageErr) {
             if (!isStorageUnavailableError(storageErr)) {
               throw storageErr;
             }
-            // Storage is not enabled/configured on this project yet: try auto-compressing short clips so they still publish!
-            setUploadStatusLabel('Compressing video…');
+            // Cloud Storage not ready: trim to <= 30s AND compress to fit inside inline Firestore limit
+            setUploadStatusLabel(needsTrim ? 'Trimming & compressing…' : 'Compressing video…');
             setUploadPct(10);
-            const compressed = await tryCompressShortVideo(
-              videoFile,
-              MAX_INLINE_FILE_BYTES,
-              (pct) => setUploadPct(pct),
-            );
+            const compressed = await trimAndCompressVideo(videoFile, {
+              maxDurationSec: MAX_STORY_VIDEO_SECONDS,
+              maxBytes: MAX_INLINE_FILE_BYTES,
+              maxDim: 360,
+              fps: 15,
+              includeAudio: false,
+              onProgress: (pct) => setUploadPct(pct),
+            });
             if (compressed) {
               payload.mediaMimeType = compressed.mimeType;
+              payload.durationSec = compressed.durationSec;
               payload.videoUrl = await readBlobAsDataUrl(compressed.blob, compressed.mimeType);
               setUploadPct(100);
             } else {
               throw new Error(
-                `This video (${formatFileSize(videoFile.size)}) couldn't be uploaded because cloud video storage is not enabled yet. Please pick a shorter clip (under 620 KB) or a photo — it will publish right away.`,
+                `This video (${formatFileSize(videoFile.size)}${videoDurationSec > 0 ? `, ${formatClipDuration(videoDurationSec)}` : ''}) could not fit without cloud video storage enabled. Try enabling Firebase Storage or pick a lighter clip.`,
               );
             }
           }
@@ -705,11 +1042,11 @@ export function UpdatesPage() {
           : '';
       if (code === 'permission-denied') {
         setCreateError(
-          'Publishing video updates requires the latest database rules to be published in Firebase Console.',
+          'Publishing updates with these settings requires the latest database rules to be published in Firebase Console.',
         );
       } else if (isStorageUnavailableError(err)) {
         setCreateError(
-          'Cloud video storage is not active yet. Please pick a shorter video clip (under 620 KB) or a photo to publish immediately.',
+          'Cloud video storage is not active yet. Please pick a lighter video clip or a photo to publish immediately.',
         );
       } else {
         setCreateError(err instanceof Error ? err.message : 'Unable to publish update.');
@@ -807,8 +1144,8 @@ export function UpdatesPage() {
 
         <div className="relative z-10 flex items-center justify-between gap-2">
           {isMine ? (
-            <span className="rounded-md bg-black/45 px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-sm">
-              {s.audience === 'private' ? 'Only you' : 'Everyone'}
+            <span className="inline-flex items-center gap-1 rounded-md bg-black/50 px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-sm">
+              {getAudienceSummary(s.audience, s.allowedUids?.length || 0, s.excludedUids?.length || 0)}
             </span>
           ) : (
             <div className="flex min-w-0 items-center gap-1.5">
@@ -858,27 +1195,44 @@ export function UpdatesPage() {
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg)]">
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
-        <div>
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
+        <div className="min-w-0">
           <h1 className="font-display text-xl font-bold tracking-tight">Updates</h1>
-          <p className="text-xs text-[var(--text-muted)]">
-            Share 24-hour photos, videos, or text
+          <p className="truncate text-xs text-[var(--text-muted)]">
+            Share 24-hour photos, 30s videos, or text
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateChooser}
-          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          New Update
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPrivacyModalTarget({ mode: 'default' })}
+            aria-label="Update view privacy"
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)]"
+          >
+            <Shield className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            <span className="hidden sm:inline">
+              {getAudienceSummary(
+                defaultPrivacy.audience,
+                defaultPrivacy.allowedUids.length,
+                defaultPrivacy.excludedUids.length,
+              )}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={openCreateChooser}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            New Update
+          </button>
+        </div>
       </header>
 
       <input
         ref={mediaInputRef}
         type="file"
-        accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+        accept="image/*,video/*,.mp4,.webm,.mov,.m4v,.3gp,.mkv"
         className="hidden"
         onChange={(e) => void handleUnifiedMediaPick(e.target.files?.[0])}
       />
@@ -1153,6 +1507,12 @@ export function UpdatesPage() {
                           }
                         }
                       }}
+                      onTimeUpdate={(e) => {
+                        if (e.currentTarget.currentTime >= MAX_STORY_VIDEO_SECONDS) {
+                          e.currentTarget.pause();
+                          e.currentTarget.currentTime = 0;
+                        }
+                      }}
                       onError={() => setVideoPreviewError(true)}
                       className="max-h-72 w-full bg-black object-contain"
                     />
@@ -1186,11 +1546,16 @@ export function UpdatesPage() {
                       {formatFileSize(videoFile.size)}
                       {videoDurationSec > 0 ? ` · ${formatClipDuration(videoDurationSec)}` : ''}
                     </span>
-                    {videoFile.size > MAX_INLINE_FILE_BYTES && (
-                      <span className="text-amber-400">
-                        Large clip — auto-compresses if short
+                    {videoDurationSec > MAX_STORY_VIDEO_SECONDS + 0.25 ? (
+                      <span className="inline-flex items-center gap-1 font-medium text-[var(--accent)]">
+                        <Scissors className="h-3 w-3" aria-hidden="true" />
+                        Auto-cuts at 0:30
                       </span>
-                    )}
+                    ) : videoFile.size > MAX_INLINE_FILE_BYTES ? (
+                      <span className="text-amber-400">
+                        Auto-optimizes for upload
+                      </span>
+                    ) : null}
                   </div>
                 )}
 
@@ -1213,6 +1578,29 @@ export function UpdatesPage() {
               autoFocus={storyType === 'text'}
               className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
             />
+
+            {/* Per-update View Privacy selector */}
+            <button
+              type="button"
+              onClick={() => setPrivacyModalTarget({ mode: 'compose' })}
+              className="flex min-h-[42px] w-full items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-xs transition hover:border-[var(--accent)]"
+            >
+              <span className="flex items-center gap-2 font-medium text-[var(--text-muted)]">
+                {(() => {
+                  const Icon = getAudienceIcon(composePrivacy.audience);
+                  return <Icon className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />;
+                })()}
+                Who can see
+              </span>
+              <span className="inline-flex items-center gap-1 font-semibold text-[var(--text)]">
+                {getAudienceSummary(
+                  composePrivacy.audience,
+                  composePrivacy.allowedUids.length,
+                  composePrivacy.excludedUids.length,
+                )}
+                <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              </span>
+            </button>
 
             {createError && (
               <p role="alert" className="rounded-lg bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger)]">
@@ -1275,9 +1663,16 @@ export function UpdatesPage() {
                 muted={isMuted}
                 style={{ filter: getStoryFilterCss(activeStory.mediaFilter) }}
                 onTimeUpdate={(e) => {
-                  const dur = e.currentTarget.duration;
-                  if (Number.isFinite(dur) && dur > 0) {
-                    setProgress(Math.min(100, (e.currentTarget.currentTime / dur) * 100));
+                  const vid = e.currentTarget;
+                  const rawDur = vid.duration;
+                  const effectiveDur =
+                    Number.isFinite(rawDur) && rawDur > 0
+                      ? Math.min(rawDur, MAX_STORY_VIDEO_SECONDS)
+                      : MAX_STORY_VIDEO_SECONDS;
+                  setProgress(Math.min(100, (vid.currentTime / effectiveDur) * 100));
+                  if (vid.currentTime >= MAX_STORY_VIDEO_SECONDS) {
+                    vid.pause();
+                    goNextStory();
                   }
                 }}
                 onEnded={goNextStory}
@@ -1358,14 +1753,25 @@ export function UpdatesPage() {
                     </button>
                   )}
                   {activeStory.authorUid === uid && (
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteStory(activeStory)}
-                      aria-label="Delete update"
-                      className="rounded-lg p-2 hover:bg-white/15"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPrivacyModalTarget({ mode: 'story', story: activeStory })}
+                        aria-label="Edit update privacy"
+                        title="Who can see"
+                        className="rounded-lg p-2 hover:bg-white/15"
+                      >
+                        <Shield className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteStory(activeStory)}
+                        aria-label="Delete update"
+                        className="rounded-lg p-2 hover:bg-white/15"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </>
                   )}
                   <button
                     type="button"
@@ -1488,6 +1894,32 @@ export function UpdatesPage() {
           )}
         </div>
       )}
+
+      <StoryPrivacyModal
+        open={privacyModalTarget !== null}
+        ownerUid={uid}
+        title={
+          privacyModalTarget?.mode === 'story'
+            ? 'Edit Who Can See'
+            : privacyModalTarget?.mode === 'compose'
+              ? 'Who Can See This Update'
+              : 'Default Update Privacy'
+        }
+        contacts={contacts}
+        value={
+          privacyModalTarget?.mode === 'story'
+            ? {
+                audience: privacyModalTarget.story.audience,
+                allowedUids: privacyModalTarget.story.allowedUids || [],
+                excludedUids: privacyModalTarget.story.excludedUids || [],
+              }
+            : privacyModalTarget?.mode === 'compose'
+              ? composePrivacy
+              : defaultPrivacy
+        }
+        onClose={() => setPrivacyModalTarget(null)}
+        onSave={handleSavePrivacyModal}
+      />
     </div>
   );
 }

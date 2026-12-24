@@ -357,9 +357,27 @@ service cloud.firestore {
             || data[key].matches('^(https?://|preset:[a-z0-9_-]{1,32}|data:audio/(mpeg|mp3|wav|x-wav|ogg|webm|mp4|x-m4a|aac);base64,).*')));
     }
 
+    function isValidUidList(data, key, maxLen) {
+      return !(key in data)
+        || (data[key] is list
+          && data[key].size() <= maxLen
+          && (data[key].size() == 0
+            || (data[key][0] is string && data[key][0].size() >= 1 && data[key][0].size() <= 128)));
+    }
+
+    function canViewStory(data) {
+      return data.authorUid == request.auth.uid
+        || data.audience == 'everyone'
+        || (data.audience in ['only', 'except']
+          && 'allowedUids' in data
+          && data.allowedUids is list
+          && request.auth.uid in data.allowedUids
+          && (!('excludedUids' in data) || !(request.auth.uid in data.excludedUids)));
+    }
+
     function isValidStory(data, storyId) {
       return data.keys().hasAll(['storyId', 'authorUid', 'authorUsername', 'authorDisplayName', 'storyType', 'audience', 'expiresAt', 'createdAt'])
-        && data.keys().hasOnly(['storyId', 'authorUid', 'authorUsername', 'authorDisplayName', 'authorPhotoURL', 'storyType', 'text', 'backgroundColor', 'imageDataUrl', 'videoUrl', 'mediaMimeType', 'storagePath', 'gradient', 'fontStyle', 'mediaFilter', 'sticker', 'textPosition', 'audioUrl', 'audioTitle', 'audioArtist', 'audioStoragePath', 'audioStartSec', 'durationSec', 'audience', 'expiresAt', 'createdAt'])
+        && data.keys().hasOnly(['storyId', 'authorUid', 'authorUsername', 'authorDisplayName', 'authorPhotoURL', 'storyType', 'text', 'backgroundColor', 'imageDataUrl', 'videoUrl', 'mediaMimeType', 'storagePath', 'gradient', 'fontStyle', 'mediaFilter', 'sticker', 'textPosition', 'audioUrl', 'audioTitle', 'audioArtist', 'audioStoragePath', 'audioStartSec', 'durationSec', 'audience', 'allowedUids', 'excludedUids', 'expiresAt', 'createdAt'])
         && data.storyId == storyId
         && isValidId(data.authorUid)
         && isValidUsername(data.authorUsername)
@@ -383,7 +401,11 @@ service cloud.firestore {
         && isOptionalString(data, 'audioStoragePath', 300)
         && (!('audioStartSec' in data) || (data.audioStartSec is number && data.audioStartSec >= 0 && data.audioStartSec <= 3600))
         && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 3 && data.durationSec <= 120))
-        && data.audience in ['everyone', 'private']
+        && data.audience in ['everyone', 'except', 'only', 'private']
+        && isValidUidList(data, 'allowedUids', 100)
+        && isValidUidList(data, 'excludedUids', 100)
+        && (data.audience != 'only' || ('allowedUids' in data && data.allowedUids is list && data.allowedUids.size() >= 1))
+        && (data.audience != 'except' || ('allowedUids' in data && data.allowedUids is list && 'excludedUids' in data && data.excludedUids is list))
         && data.expiresAt is timestamp
         && data.createdAt is timestamp;
     }
@@ -830,14 +852,22 @@ service cloud.firestore {
 
     // ---------- Stories / Updates ----------
     match /stories/{storyId} {
-      allow get: if isSignedIn() && isValidId(storyId)
-        && (existing().audience == 'everyone' || existing().authorUid == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(storyId) && canViewStory(existing());
       allow list: if isSignedIn()
-        && (existing().audience == 'everyone' || existing().authorUid == request.auth.uid);
+        && (existing().audience == 'everyone'
+          || existing().authorUid == request.auth.uid
+          || ('allowedUids' in existing() && request.auth.uid in existing().allowedUids));
       allow create: if isVerified() && isValidId(storyId)
         && isValidStory(incoming(), storyId)
         && incoming().authorUid == request.auth.uid
         && incoming().createdAt == request.time;
+      allow update: if isVerified() && isValidId(storyId)
+        && existing().authorUid == request.auth.uid
+        && isValidStory(incoming(), storyId)
+        && incoming().storyId == existing().storyId
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['audience', 'allowedUids', 'excludedUids']);
       allow delete: if isVerified() && isValidId(storyId) && existing().authorUid == request.auth.uid;
 
       match /views/{viewerUid} {
@@ -846,6 +876,7 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid;
         allow create: if isVerified() && isValidId(storyId) && isOwner(viewerUid)
           && exists(/databases/$(database)/documents/stories/$(storyId))
+          && canViewStory(get(/databases/$(database)/documents/stories/$(storyId)).data)
           && incoming().keys().hasAll(['viewerUid', 'viewerUsername', 'viewerDisplayName', 'viewedAt'])
           && incoming().keys().hasOnly(['viewerUid', 'viewerUsername', 'viewerDisplayName', 'viewedAt'])
           && incoming().viewerUid == request.auth.uid
@@ -861,6 +892,7 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid;
         allow create: if isVerified() && isValidId(storyId) && isValidId(replyId)
           && exists(/databases/$(database)/documents/stories/$(storyId))
+          && canViewStory(get(/databases/$(database)/documents/stories/$(storyId)).data)
           && incoming().keys().hasAll(['replyId', 'storyId', 'senderUid', 'senderUsername', 'text', 'createdAt'])
           && incoming().keys().hasOnly(['replyId', 'storyId', 'senderUid', 'senderUsername', 'text', 'createdAt'])
           && incoming().replyId == replyId
