@@ -1110,5 +1110,51 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidPhoneHash(phoneHash)
         && existing().uid == request.auth.uid;
     }
+
+    // ---------- Linked Device Pairing Sessions (No PII, No List, Server-Enforced 5-min TTL) ----------
+    function isValidPairingCode(code) {
+      return code is string
+        && code.size() == 9
+        && code.matches('^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$');
+    }
+
+    function isValidNewPairingSession(data, code) {
+      return data.keys().hasAll(['code', 'pairToken', 'deviceName', 'browser', 'platform', 'status', 'createdAt'])
+        && data.keys().hasOnly(['code', 'pairToken', 'deviceName', 'browser', 'platform', 'status', 'createdAt'])
+        && data.code == code
+        && data.pairToken is string
+        && data.pairToken.size() == 32
+        && data.pairToken.matches('^[a-f0-9]{32}$')
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80
+        && data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 40
+        && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40
+        && data.status == 'pending'
+        && data.createdAt == request.time;
+    }
+
+    function isValidApprovedPairingUpdate(data, prev) {
+      return prev.status == 'pending'
+        && prev.createdAt is timestamp
+        && request.time <= prev.createdAt + duration.value(5, 'm')
+        && data.status == 'approved'
+        && data.code == prev.code
+        && data.pairToken == prev.pairToken
+        && data.deviceName == prev.deviceName
+        && data.browser == prev.browser
+        && data.platform == prev.platform
+        && data.createdAt == prev.createdAt
+        && data.approvedDeviceId is string
+        && data.approvedDeviceId.matches('^dev_[a-f0-9]{16,24}$')
+        && data.approvedAt == request.time
+        && data.diff(prev).affectedKeys().hasOnly(['status', 'approvedDeviceId', 'approvedAt']);
+    }
+
+    match /devicePairingSessions/{code} {
+      allow get: if isValidPairingCode(code);
+      allow list: if false;
+      allow create: if isValidPairingCode(code) && isValidNewPairingSession(incoming(), code);
+      allow update: if isVerified() && isValidPairingCode(code) && isValidApprovedPairingUpdate(incoming(), existing());
+      allow delete: if false;
+    }
   }
 }

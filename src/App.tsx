@@ -3,6 +3,7 @@ import { AdminShell } from './components/AdminShell';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineBanner } from './components/OfflineBanner';
+import { SessionLogoutModal } from './components/SessionLogoutModal';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './contexts/ToastContext';
@@ -69,9 +70,13 @@ export default function App() {
 
                 {/* Standalone direct-only Linked Device QR pairing page (no public links) */}
                 <Route path="/webhaxchat" element={<LinkDeviceWebPage />} />
+                <Route path="/webhaxchat/" element={<LinkDeviceWebPage />} />
 
                 {/* Standalone public App Download / Install page (no login required, hidden from nav) */}
                 <Route path="/haxchatinstall" element={<InstallCenterPage />} />
+                <Route path="/haxchatinstall/" element={<InstallCenterPage />} />
+                <Route path="/HAXCHATINSTALL" element={<Navigate to="/haxchatinstall" replace />} />
+                <Route path="/HaxchatInstall" element={<Navigate to="/haxchatinstall" replace />} />
                 <Route path="/install" element={<Navigate to="/haxchatinstall" replace />} />
                 <Route path="/download" element={<Navigate to="/haxchatinstall" replace />} />
 
@@ -131,6 +136,7 @@ export default function App() {
                 {/* Real 404 Fallback */}
                 <Route path="*" element={<NotFoundPage />} />
               </Routes>
+              <SessionLogoutModal />
               <OfflineBanner />
             </BrowserRouter>
           </AuthProvider>

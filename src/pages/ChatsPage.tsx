@@ -1341,18 +1341,84 @@ export function ChatsPage() {
     return 'sent';
   };
 
+  const groupedNotifications = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        latest: NotificationRecord;
+        items: NotificationRecord[];
+        unreadItems: NotificationRecord[];
+        count: number;
+        unreadCount: number;
+        avatarName: string;
+        avatarUrl?: string;
+      }
+    >();
+
+    for (const n of notifications) {
+      const canGroup = n.type === 'message' || n.type === 'call' || n.type === 'community' || n.type === 'story';
+      const groupKey = canGroup
+        ? `${n.type}:${n.actorUid || ''}:${n.link || n.targetId || n.title}`
+        : `single:${n.notificationId}`;
+
+      const existing = groups.get(groupKey);
+      if (existing) {
+        existing.items.push(n);
+        existing.count += 1;
+        if (!n.read) {
+          existing.unreadItems.push(n);
+          existing.unreadCount += 1;
+        }
+      } else {
+        const matchedChat = n.actorUid ? chats.find((c) => c.peerUid === n.actorUid) : undefined;
+        groups.set(groupKey, {
+          key: groupKey,
+          latest: n,
+          items: [n],
+          unreadItems: n.read ? [] : [n],
+          count: 1,
+          unreadCount: n.read ? 0 : 1,
+          avatarName: matchedChat?.peerDisplayName || n.title,
+          avatarUrl: matchedChat?.peerPhotoURL,
+        });
+      }
+    }
+
+    return Array.from(groups.values());
+  }, [notifications, chats]);
+
   const unreadNotifCount = useMemo(
-    () => notifications.filter((n) => !n.read).length,
-    [notifications],
+    () => groupedNotifications.filter((g) => g.unreadCount > 0).length,
+    [groupedNotifications],
   );
 
-  const handleMarkNotifRead = async (n: NotificationRecord) => {
-    if (!uid || n.read) return;
+  const handleMarkNotifGroupRead = async (items: NotificationRecord[]) => {
+    if (!uid) return;
+    const unread = items.filter((n) => !n.read);
+    if (unread.length === 0) return;
     try {
-      await updateDoc(doc(db, 'users', uid, 'notifications', n.notificationId), {
-        read: true,
-        readAt: serverTimestamp(),
+      const batch = writeBatch(db);
+      unread.forEach((n) => {
+        batch.update(doc(db, 'users', uid, 'notifications', n.notificationId), {
+          read: true,
+          readAt: serverTimestamp(),
+        });
       });
+      await batch.commit();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteNotifGroup = async (items: NotificationRecord[]) => {
+    if (!uid || items.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      items.forEach((n) => {
+        batch.delete(doc(db, 'users', uid, 'notifications', n.notificationId));
+      });
+      await batch.commit();
     } catch {
       // ignore
     }
@@ -1372,6 +1438,20 @@ export function ChatsPage() {
       });
       await batch.commit();
       notify('All notifications marked read.');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleClearAllNotifs = async () => {
+    if (!uid || notifications.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      notifications.forEach((n) => {
+        batch.delete(doc(db, 'users', uid, 'notifications', n.notificationId));
+      });
+      await batch.commit();
+      notify('Notifications cleared.');
     } catch {
       // ignore
     }
@@ -1712,9 +1792,16 @@ export function ChatsPage() {
 
         {/* Integrated Notifications Drawer inside Chats */}
         {showNotifPanel && (
-          <div className="max-h-72 shrink-0 overflow-y-auto border-b border-[var(--border)] bg-[var(--bg)] p-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="text-xs font-bold text-[var(--text)]">Notifications</p>
+          <div className="flex max-h-[340px] shrink-0 flex-col border-b border-[var(--border)] bg-[var(--bg)]">
+            <div className="flex select-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
+              <div className="flex items-center gap-2">
+                <p className="text-xs font-bold tracking-wide text-[var(--text)]">Notifications</p>
+                {unreadNotifCount > 0 && (
+                  <span className="font-mono-tabular rounded-full bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent)]">
+                    {unreadNotifCount}
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -1724,7 +1811,7 @@ export function ChatsPage() {
                     setGlobalNotificationsEnabled(next);
                     notify(next ? 'Notifications ON' : 'Notifications OFF');
                   }}
-                  className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
+                  className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${
                     masterNotifsOn
                       ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
                       : 'bg-[var(--danger-bg)] text-[var(--danger)]'
@@ -1736,45 +1823,101 @@ export function ChatsPage() {
                   <button
                     type="button"
                     onClick={() => void handleMarkAllNotifsRead()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-[10px] font-semibold text-[var(--text-muted)] hover:text-[var(--text)]"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-[10px] font-semibold text-[var(--text-muted)] transition hover:text-[var(--text)]"
                   >
                     <CheckCheck className="h-3 w-3" /> Read all
                   </button>
                 )}
+                {notifications.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearAllNotifs()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-[10px] font-semibold text-[var(--text-muted)] transition hover:border-[var(--danger)]/40 hover:text-[var(--danger)]"
+                    title="Clear all notifications"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
             </div>
-            {notifications.length === 0 ? (
-              <p className="py-4 text-center text-xs text-[var(--text-muted)]">No notifications yet.</p>
-            ) : (
-              <ul className="space-y-1.5">
-                {notifications.map((n) => (
-                  <li key={n.notificationId}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void handleMarkNotifRead(n);
-                        setShowNotifPanel(false);
-                        if (n.link) navigate(n.link);
-                      }}
-                      className={`flex w-full items-start gap-2.5 rounded-xl border p-2.5 text-left transition ${
-                        n.read
-                          ? 'border-[var(--border-subtle)] bg-[var(--surface)]'
-                          : 'border-[var(--accent)]/35 bg-[var(--accent)]/6'
-                      }`}
-                    >
-                      <NotificationIcon type={n.type} eventType={n.eventType} />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-xs font-semibold text-[var(--text)]">{n.title}</span>
-                        <span className="block truncate text-[11px] text-[var(--text-muted)]">{n.body}</span>
-                      </span>
-                      <span className="font-mono-tabular shrink-0 text-[10px] text-[var(--text-muted)]">
-                        {formatRelativeTime(n.createdAt?.toMillis())}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+
+            <div className="flex-1 overflow-y-auto p-2.5">
+              {groupedNotifications.length === 0 ? (
+                <p className="py-6 text-center text-xs text-[var(--text-muted)]">No notifications yet.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {groupedNotifications.map((group) => {
+                    const n = group.latest;
+                    const isUnread = group.unreadCount > 0;
+                    const summaryText =
+                      group.count > 1 && n.type === 'message'
+                        ? `${group.count} messages · ${n.body}`
+                        : group.count > 1 && n.type === 'call'
+                          ? `${group.count} calls · ${n.body}`
+                          : n.body;
+                    return (
+                      <li key={group.key} className="group relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleMarkNotifGroupRead(group.items);
+                            setShowNotifPanel(false);
+                            if (n.link) navigate(n.link);
+                          }}
+                          className={`flex w-full items-center gap-2.5 rounded-xl border p-2.5 pr-9 text-left transition ${
+                            isUnread
+                              ? 'border-[var(--accent)]/35 bg-[var(--accent)]/8 hover:bg-[var(--accent)]/12'
+                              : 'border-[var(--border-subtle)] bg-[var(--surface)] hover:border-[var(--border)]'
+                          }`}
+                        >
+                          {group.avatarUrl || (n.type === 'message' && n.actorUid) ? (
+                            <Avatar
+                              name={group.avatarName}
+                              photoURL={group.avatarUrl}
+                              size="sm"
+                            />
+                          ) : (
+                            <NotificationIcon type={n.type} eventType={n.eventType} />
+                          )}
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center justify-between gap-2">
+                              <span className="truncate text-xs font-semibold text-[var(--text)]">
+                                {n.title}
+                              </span>
+                              <span className="font-mono-tabular shrink-0 text-[10px] text-[var(--text-muted)]">
+                                {formatRelativeTime(n.createdAt?.toMillis())}
+                              </span>
+                            </span>
+                            <span className="mt-0.5 flex items-center justify-between gap-2">
+                              <span className="truncate text-[11px] text-[var(--text-muted)]">
+                                {summaryText}
+                              </span>
+                              {group.unreadCount > 1 && (
+                                <span className="font-mono-tabular inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-[var(--accent-fg)]">
+                                  {group.unreadCount > 99 ? '99+' : group.unreadCount}
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteNotifGroup(group.items);
+                          }}
+                          aria-label={`Dismiss notification from ${n.title}`}
+                          title="Dismiss"
+                          className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-70 transition hover:bg-[var(--surface-2)] hover:text-[var(--danger)] hover:opacity-100"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
           </div>
         )}
 

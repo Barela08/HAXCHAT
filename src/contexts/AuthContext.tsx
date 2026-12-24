@@ -127,7 +127,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       isWebLinked = false;
     }
-    // Linked web browsers (/webhaxchat) support multi-device login and never kick out primary sessions
+    // Paired /webhaxchat linked devices support multiple concurrent sessions
+    // and never overwrite the primary activeSessionId.
     if (isWebLinked) return;
 
     const newSessionId = generateSessionId();
@@ -284,7 +285,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [authReady, user, profile?.uid]);
 
-  // Single-device enforcement for ID/password & Google logins; multi-device preserved for /webhaxchat sessions
+  // Global single-device enforcement for ID/password & Google logins (laptop + mobile);
+  // multi-device preserved exclusively for paired /webhaxchat Linked Devices sessions.
   useEffect(() => {
     if (!authReady || !user || !profile) return;
     const uid = user.uid;
@@ -304,7 +306,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const unsub = onSnapshot(
         devRef,
         (snap) => {
-          const data = snap.data() as { status?: string } | undefined;
+          if (snap.metadata.fromCache) return;
+          const data = snap.data() as { status?: string; ownerUid?: string } | undefined;
+          if (data?.ownerUid && data.ownerUid !== uid) {
+            // Different account signed in on this browser; do not revoke wrong user
+            try {
+              localStorage.removeItem(WEB_LINKED_KEY);
+              localStorage.removeItem(LINKED_DEVICE_ID_KEY);
+            } catch {
+              // ignore storage errors
+            }
+            return;
+          }
           if (!snap.exists() || data?.status === 'revoked') {
             try {
               localStorage.removeItem(WEB_LINKED_KEY);
@@ -313,6 +326,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             } catch {
               // ignore storage errors
             }
+            window.dispatchEvent(
+              new CustomEvent('haxchat:force_logout', { detail: { reason: 'revoked' } }),
+            );
             void signOut(auth);
           }
         },
@@ -355,6 +371,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           } catch {
             // ignore
           }
+          window.dispatchEvent(
+            new CustomEvent('haxchat:force_logout', { detail: { reason: 'other_device' } }),
+          );
           void signOut(auth);
         }
       },
@@ -480,7 +499,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             method: 'registration_form',
           });
         }
-        await sendEmailVerification(cred.user);
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // Keep the created account so the user can resend the verification link/OTP from /verify-otp
+        }
       } catch (err) {
         // Attempt rollback of orphan Auth account if profile creation fails
         try {

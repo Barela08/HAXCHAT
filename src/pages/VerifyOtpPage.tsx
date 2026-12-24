@@ -61,6 +61,17 @@ export function VerifyOtpPage() {
     return () => window.clearInterval(id);
   }, []);
 
+  // Automatically check verification claim every 5s so clicking the email link enters HAXCHAT seamlessly
+  useEffect(() => {
+    if (!user || user.emailVerified) return;
+    const id = window.setInterval(() => {
+      void refreshUser().then((verified) => {
+        if (verified) navigate('/app/chats', { replace: true });
+      }).catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [user, refreshUser, navigate]);
+
   useEffect(() => {
     let active = true;
     fetch('/api/otp/status')
@@ -148,7 +159,7 @@ export function VerifyOtpPage() {
       }
       setOtpVerifiedNote(
         data.note ||
-          'OTP verified successfully. Please refresh your Firebase email verification status to enter HAXCHAT.',
+          'OTP verified successfully. Click the verification link sent to your email to finish activating your account.',
       );
       setCode('');
     } catch {
@@ -158,15 +169,15 @@ export function VerifyOtpPage() {
     }
   };
 
-  const handleSendFirebaseLink = async () => {
+  const handleSendVerificationLink = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
     setLinkBusy(true);
     try {
       await resendVerificationEmail();
-      setInfoMsg('Firebase verification link sent. Click the link in your inbox, then press Refresh Status.');
+      setInfoMsg('Verification link sent. Open your inbox (or Spam/Promotions) and click the link to continue.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not send Firebase verification email.');
+      setErrorMsg(err instanceof Error ? err.message : 'Could not send verification email.');
     } finally {
       setLinkBusy(false);
     }
@@ -214,16 +225,16 @@ export function VerifyOtpPage() {
           </div>
 
           <p className="mt-4 text-sm leading-relaxed text-[var(--text-muted)]">
-            Enter a 6-digit one-time passcode sent via HAXCHAT SMTP, or confirm using the Firebase verification link sent to your inbox.
+            Enter the 6-digit verification code sent to your email, or confirm using the verification link in your inbox.
           </p>
 
           {!statusLoading && smtpStatus && !smtpStatus.configured && (
-            <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs leading-relaxed text-amber-300">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs leading-relaxed text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
               <div>
-                <p className="font-semibold text-[var(--text)]">SMTP OTP server not configured yet</p>
+                <p className="font-semibold text-[var(--text)]">6-digit OTP email is temporarily unavailable</p>
                 <p className="mt-1 text-[var(--text-muted)]">
-                  The administrator needs to set Gmail App Password environment secrets (<code className="font-mono-tabular">SMTP_USER</code>, <code className="font-mono-tabular">SMTP_APP_PASSWORD</code>, <code className="font-mono-tabular">EMAIL_FROM</code>). Use the Firebase verification link below in the meantime.
+                  Please use the instant email verification link below to confirm your account.
                 </p>
               </div>
             </div>
@@ -248,12 +259,41 @@ export function VerifyOtpPage() {
             </p>
           )}
 
-          {/* OTP Verification Form */}
-          <form onSubmit={handleVerifyOtp} className="mt-5 space-y-4">
+          {/* Instant Email Verification Link */}
+          <div className="mt-5 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent)]/6 p-4">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
+              Instant Email Verification Link
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+              Open the email sent to <strong>{user?.email ? maskEmailLocal(user.email) : 'your inbox'}</strong> (also check Spam / Junk / Promotions) and click the link. This page will automatically log you in once verified.
+            </p>
+            <div className="mt-3 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => void handleRefreshClaim()}
+                disabled={linkBusy}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${linkBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
+                I&apos;ve Verified — Enter HAXCHAT
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSendVerificationLink()}
+                disabled={linkBusy}
+                className="flex min-h-[42px] w-full items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50"
+              >
+                {linkBusy ? 'Sending…' : 'Send / Resend Verification Link Email'}
+              </button>
+            </div>
+          </div>
+
+          {/* 6-Digit Email OTP Verification Form */}
+          <form onSubmit={handleVerifyOtp} className="mt-5 space-y-4 border-t border-[var(--border-subtle)] pt-5">
             <div>
               <div className="mb-1.5 flex items-center justify-between">
                 <label htmlFor="otp-code" className="text-sm font-medium">
-                  6-Digit OTP Code
+                  6-Digit Email OTP Code
                 </label>
                 {expiryLeft > 0 && (
                   <span className="font-mono-tabular text-xs text-[var(--accent)]">
@@ -270,15 +310,16 @@ export function VerifyOtpPage() {
                 value={code}
                 onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                 placeholder="000000"
-                className="min-h-[52px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-center font-mono-tabular text-2xl font-bold tracking-[0.35em] text-[var(--text)] placeholder:text-[var(--text-muted)]/40 focus:border-[var(--accent)] focus:outline-none"
+                disabled={!smtpStatus?.configured}
+                className="min-h-[52px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-center font-mono-tabular text-2xl font-bold tracking-[0.35em] text-[var(--text)] placeholder:text-[var(--text-muted)]/40 focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
               />
             </div>
 
             <div className="grid gap-2.5 sm:grid-cols-2">
               <button
                 type="submit"
-                disabled={verifying || code.length !== 6}
-                className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                disabled={verifying || code.length !== 6 || !smtpStatus?.configured}
+                className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-[var(--accent)]/50 bg-[var(--accent)]/12 px-4 text-sm font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/20 disabled:opacity-50"
               >
                 {verifying ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                 Verify OTP
@@ -294,35 +335,6 @@ export function VerifyOtpPage() {
               </button>
             </div>
           </form>
-
-          {/* Firebase Auth Email Link (authoritative claim for Firestore rules) */}
-          <div className="mt-6 border-t border-[var(--border-subtle)] pt-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Account Access Verification
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-              Click the verification link sent to your inbox, then tap below to enter HAXCHAT.
-            </p>
-            <div className="mt-3 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => void handleRefreshClaim()}
-                disabled={linkBusy}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--accent)]/50 bg-[var(--accent)]/10 px-4 text-sm font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/15 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-4 w-4 ${linkBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
-                I&apos;ve Verified — Enter HAXCHAT
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSendFirebaseLink()}
-                disabled={linkBusy}
-                className="flex min-h-[42px] w-full items-center justify-center rounded-xl border border-[var(--border)] px-4 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
-              >
-                Resend Firebase Verification Link
-              </button>
-            </div>
-          </div>
 
           <div className="mt-5 flex items-center justify-between text-xs text-[var(--text-muted)]">
             <button

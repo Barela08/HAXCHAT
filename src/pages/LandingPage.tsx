@@ -15,7 +15,7 @@ import { useAuth } from '../contexts/AuthContext';
 export function LandingPage() {
   const { user, authReady, needsProfileSetup } = useAuth();
 
-  // If already logged in, open the app straight away
+  // Auto-login: if already authenticated, open chats directly
   if (authReady && user && !needsProfileSetup) {
     return <Navigate to={user.emailVerified ? '/app/chats' : '/verify-otp'} replace />;
   }
@@ -42,16 +42,16 @@ export function LandingPage() {
             <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
               <Link
                 to="/login"
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-7 py-3 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] whitespace-nowrap"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-7 py-3 text-sm font-semibold tracking-wide text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] whitespace-nowrap"
               >
-                Login
+                LOGIN
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </Link>
               <Link
                 to="/register"
-                className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-7 py-3 text-sm font-semibold text-[var(--text)] transition hover:bg-[var(--surface-2)] whitespace-nowrap"
+                className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-7 py-3 text-sm font-semibold tracking-wide text-[var(--text)] transition hover:bg-[var(--surface-2)] whitespace-nowrap"
               >
-                Register
+                REGISTER
               </Link>
             </div>
 

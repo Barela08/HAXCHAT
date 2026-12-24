@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import {
   AlertCircle,
+  Bluetooth,
   Mic,
   MicOff,
   MonitorOff,
@@ -23,12 +24,13 @@ import {
   Pause,
   PhoneOff,
   Play,
-  RefreshCw,
   Signal,
   Sparkles,
+  SwitchCamera,
   UserPlus,
   Video,
   VideoOff,
+  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -52,6 +54,7 @@ import {
   type VideoFilterCategory,
 } from '../components/VideoFilterOverlay';
 import { useAuth } from './AuthContext';
+import { stopAllActiveRingtones, stopMediaStreamTracks } from '../lib/callAudio';
 import { db } from '../lib/firebase';
 import {
   buildCallLogText,
@@ -60,6 +63,7 @@ import {
   showSystemNotification,
 } from '../lib/preferences';
 import { checkClientRateLimit } from '../lib/rateLimit';
+import { VideoFilterPipeline, type VideoFilterState } from '../lib/videoFilterPipeline';
 import type {
   CallRecord,
   CallType,
@@ -74,15 +78,38 @@ import {
   normalizeUsername,
 } from '../lib/validation';
 
-const STUN_SERVERS: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-    { urls: 'stun:stun4.l.google.com:19302' },
-  ],
-};
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun3.l.google.com:19302' },
+  { urls: 'stun:stun4.l.google.com:19302' },
+];
+
+interface ResolvedIceConfig {
+  iceServers: RTCIceServer[];
+  turnConfigured: boolean;
+}
+
+interface AudioOutputOption {
+  deviceId: string;
+  label: string;
+  kind: 'default' | 'speaker' | 'earpiece' | 'bluetooth';
+}
+
+function classifyAudioOutput(label: string, idx: number): AudioOutputOption['kind'] {
+  const lower = label.toLowerCase();
+  if (lower.includes('bluetooth') || lower.includes('airpods') || lower.includes('headset') || lower.includes('buds')) {
+    return 'bluetooth';
+  }
+  if (lower.includes('earpiece') || lower.includes('handset') || lower.includes('receiver')) {
+    return 'earpiece';
+  }
+  if (lower.includes('speaker') || idx > 0) {
+    return 'speaker';
+  }
+  return 'default';
+}
 
 // Video filter presets live in ../components/VideoFilterOverlay
 
@@ -105,6 +132,8 @@ interface ExtraParticipant {
 interface NetStatsState {
   label: string;
   rttMs: number | null;
+  packetLossPct: number | null;
+  transport: 'Direct P2P' | 'TURN Relay' | 'Connecting';
   quality: 'good' | 'fair' | 'poor';
 }
 
@@ -202,8 +231,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [netStats, setNetStats] = useState<NetStatsState>({
     label: 'Checking…',
     rttMs: null,
+    packetLossPct: null,
+    transport: 'Connecting',
     quality: 'fair',
   });
+  const [audioFallbackActive, setAudioFallbackActive] = useState(false);
+  const [audioOutputs, setAudioOutputs] = useState<AudioOutputOption[]>([
+    { deviceId: 'default', label: 'Speaker', kind: 'speaker' },
+  ]);
+  const [audioOutputIdx, setAudioOutputIdx] = useState(0);
+  const [speakerModeOn, setSpeakerModeOn] = useState(true);
+  const [filterSyncActive, setFilterSyncActive] = useState(false);
+  const [relayNotice, setRelayNotice] = useState<string | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const videoSenderRef = useRef<RTCRtpSender | null>(null);
@@ -223,6 +262,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const statsTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastBytesRef = useRef<{ bytes: number; ts: number }>({ bytes: 0, ts: 0 });
+  const lastLossRef = useRef<{ lost: number; received: number }>({ lost: 0, received: 0 });
+  const poorNetStrikesRef = useRef<number>(0);
+  const audioFallbackRef = useRef<boolean>(false);
+  const iceConfigRef = useRef<ResolvedIceConfig>({ iceServers: DEFAULT_ICE_SERVERS, turnConfigured: false });
+  const relayAttemptedRef = useRef<boolean>(false);
+  const filterPipelineRef = useRef<VideoFilterPipeline | null>(null);
+  const filterStateRef = useRef<VideoFilterState>({
+    cssFilter: 'none',
+    preset: undefined,
+    levels: { fairGlow: 0, skinSmooth: 0, ringLight: 0 },
+    mirror: true,
+  });
   const activeCallIdRef = useRef<string | null>(null);
   const callStartedAtMsRef = useRef<number>(Date.now());
   const loggedCallIdsRef = useRef<Set<string>>(new Set());
@@ -249,6 +300,67 @@ export function CallProvider({ children }: { children: ReactNode }) {
   );
   const hasAnyVideoEffect =
     activeFilterId !== 'normal' || fairGlow > 0 || skinSmooth > 0 || ringLight > 0;
+
+  // Keep filter pipeline ref synchronized with latest selected preset & sliders
+  useEffect(() => {
+    filterStateRef.current = {
+      cssFilter: activeFilterCss,
+      preset: activePreset,
+      levels: beautyLevels,
+      mirror: !isScreenSharing && facingMode === 'user',
+    };
+  }, [activeFilterCss, activePreset, beautyLevels, isScreenSharing, facingMode]);
+
+  useEffect(() => {
+    audioFallbackRef.current = audioFallbackActive;
+  }, [audioFallbackActive]);
+
+  const fetchIceConfig = useCallback(async (): Promise<ResolvedIceConfig> => {
+    try {
+      const token = await user?.getIdToken?.();
+      if (!token) return { iceServers: DEFAULT_ICE_SERVERS, turnConfigured: false };
+      const res = await fetch('/api/webrtc/ice-config', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return { iceServers: DEFAULT_ICE_SERVERS, turnConfigured: false };
+      const data = (await res.json()) as { iceServers?: RTCIceServer[]; turnConfigured?: boolean };
+      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+        const resolved: ResolvedIceConfig = {
+          iceServers: data.iceServers,
+          turnConfigured: Boolean(data.turnConfigured),
+        };
+        iceConfigRef.current = resolved;
+        return resolved;
+      }
+    } catch {
+      // Fallback gracefully to public STUN servers
+    }
+    return { iceServers: DEFAULT_ICE_SERVERS, turnConfigured: false };
+  }, [user]);
+
+  const refreshAudioOutputs = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const outs = devices
+        .filter((d) => d.kind === 'audiooutput')
+        .map((d, idx) => {
+          const kind = classifyAudioOutput(d.label || '', idx);
+          const fallbackLabel =
+            kind === 'bluetooth' ? 'Bluetooth' : kind === 'earpiece' ? 'Earpiece' : kind === 'speaker' ? 'Speaker' : 'Default';
+          return {
+            deviceId: d.deviceId || 'default',
+            label: d.label ? d.label.slice(0, 20) : fallbackLabel,
+            kind,
+          };
+        });
+      if (outs.length > 0) {
+        setAudioOutputs(outs);
+      }
+    } catch {
+      // ignore enumeration errors
+    }
+  }, []);
 
   /** Write a structured call event message directly inside the 1:1 chat thread. */
   const logCallIntoChat = useCallback(
@@ -364,7 +476,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(id);
   }, [activeCall, hasRemoteStream, skinSmooth, isScreenSharing, attachStreamsToElements]);
 
-  // Live network speed & latency monitor using WebRTC getStats() + navigator.connection fallback
+  // Live network speed, packet loss, transport mode & adaptive audio-only fallback
   useEffect(() => {
     if (!activeCall) {
       if (statsTimerRef.current) {
@@ -372,6 +484,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
         statsTimerRef.current = null;
       }
       lastBytesRef.current = { bytes: 0, ts: 0 };
+      lastLossRef.current = { lost: 0, received: 0 };
+      poorNetStrikesRef.current = 0;
       return;
     }
 
@@ -379,24 +493,49 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const pc = pcRef.current;
       let bps = 0;
       let rttMs: number | null = null;
+      let packetLossPct: number | null = null;
+      let transport: NetStatsState['transport'] = connState === 'connected' ? 'Direct P2P' : 'Connecting';
 
       if (pc) {
         try {
           const report = await pc.getStats();
           let totalBytes = 0;
+          let totalLost = 0;
+          let totalReceived = 0;
+          const localCandidates = new Map<string, string>();
+          let selectedLocalId = '';
+
           report.forEach((stat) => {
-            if (stat.type === 'inbound-rtp' && typeof stat.bytesReceived === 'number') {
-              totalBytes += stat.bytesReceived;
+            if (stat.type === 'local-candidate' && typeof stat.id === 'string' && typeof stat.candidateType === 'string') {
+              localCandidates.set(stat.id, stat.candidateType);
+            }
+          });
+
+          report.forEach((stat) => {
+            if (stat.type === 'inbound-rtp') {
+              if (typeof stat.bytesReceived === 'number') totalBytes += stat.bytesReceived;
+              if (typeof stat.packetsLost === 'number') totalLost += Math.max(0, stat.packetsLost);
+              if (typeof stat.packetsReceived === 'number') totalReceived += Math.max(0, stat.packetsReceived);
             } else if (stat.type === 'outbound-rtp' && typeof stat.bytesSent === 'number') {
               totalBytes += stat.bytesSent;
             } else if (
               stat.type === 'candidate-pair' &&
               stat.state === 'succeeded' &&
-              typeof stat.currentRoundTripTime === 'number'
+              stat.nominated !== false
             ) {
-              rttMs = Math.round(stat.currentRoundTripTime * 1000);
+              if (typeof stat.currentRoundTripTime === 'number') {
+                rttMs = Math.round(stat.currentRoundTripTime * 1000);
+              }
+              if (typeof stat.localCandidateId === 'string') {
+                selectedLocalId = stat.localCandidateId;
+              }
             }
           });
+
+          if (selectedLocalId && localCandidates.get(selectedLocalId) === 'relay') {
+            transport = 'TURN Relay';
+          }
+
           const now = Date.now();
           if (lastBytesRef.current.ts > 0 && totalBytes >= lastBytesRef.current.bytes) {
             const dt = (now - lastBytesRef.current.ts) / 1000;
@@ -405,6 +544,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
             }
           }
           lastBytesRef.current = { bytes: totalBytes, ts: now };
+
+          const dLost = totalLost - lastLossRef.current.lost;
+          const dRecv = totalReceived - lastLossRef.current.received;
+          if (lastLossRef.current.received > 0 && dLost >= 0 && dRecv + dLost > 0) {
+            packetLossPct = Math.round((dLost / (dRecv + dLost)) * 100);
+          }
+          lastLossRef.current = { lost: totalLost, received: totalReceived };
         } catch {
           // ignore stats errors
         }
@@ -421,15 +567,39 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
 
       const quality: 'good' | 'fair' | 'poor' =
-        (rttMs !== null && rttMs < 150) || bps >= 800_000
-          ? 'good'
-          : (rttMs !== null && rttMs < 350) || bps >= 180_000
-            ? 'fair'
-            : 'poor';
+        (packetLossPct !== null && packetLossPct > 15) || (connState === 'connected' && bps > 0 && bps < 150_000)
+          ? 'poor'
+          : (rttMs !== null && rttMs < 150) || bps >= 800_000
+            ? 'good'
+            : (rttMs !== null && rttMs < 350) || bps >= 180_000
+              ? 'fair'
+              : 'poor';
+
+      // Adaptive downgrade to audio-only if packet loss > 15% or bitrate < 150 kbps twice in a row
+      if (activeCall.callType === 'video' && connState === 'connected' && !audioFallbackRef.current && !videoOff) {
+        const degraded =
+          (packetLossPct !== null && packetLossPct > 15) || (bps > 0 && bps < 150_000);
+        if (degraded) {
+          poorNetStrikesRef.current += 1;
+          if (poorNetStrikesRef.current >= 2) {
+            poorNetStrikesRef.current = 0;
+            audioFallbackRef.current = true;
+            setAudioFallbackActive(true);
+            localStreamRef.current?.getVideoTracks().forEach((t) => {
+              t.enabled = false;
+            });
+            setRelayNotice('Weak network detected — switched to audio-only to prevent freezing.');
+          }
+        } else {
+          poorNetStrikesRef.current = 0;
+        }
+      }
 
       setNetStats({
         label: bps > 0 ? formatBitrate(bps) : connState === 'connected' ? 'Stable' : 'Connecting',
         rttMs,
+        packetLossPct,
+        transport,
         quality,
       });
     };
@@ -442,9 +612,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
         statsTimerRef.current = null;
       }
     };
-  }, [activeCall, connState]);
+  }, [activeCall, connState, videoOff]);
 
   const cleanupMedia = useCallback(() => {
+    // FIX 1: Synchronously silence & destroy every active ringtone / AudioContext / vibration
+    stopAllActiveRingtones();
+
+    if (filterPipelineRef.current) {
+      filterPipelineRef.current.stop();
+      filterPipelineRef.current = null;
+    }
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -465,6 +642,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       pcRef.current.ontrack = null;
       pcRef.current.onicecandidate = null;
       pcRef.current.onconnectionstatechange = null;
+      pcRef.current.oniceconnectionstatechange = null;
       pcRef.current.close();
       pcRef.current = null;
     }
@@ -484,12 +662,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       remoteAudioContainerRef.current.innerHTML = '';
     }
     setExtraParticipants([]);
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-    }
+    stopMediaStreamTracks(screenStreamRef.current);
+    screenStreamRef.current = null;
     if (savedCameraTrackRef.current) {
       try {
+        savedCameraTrackRef.current.enabled = false;
         savedCameraTrackRef.current.stop();
       } catch {
         // ignore
@@ -498,12 +675,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
     videoSenderRef.current = null;
     currentDeviceIdRef.current = undefined;
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
+    stopMediaStreamTracks(localStreamRef.current);
+    localStreamRef.current = null;
+    stopMediaStreamTracks(remoteStreamRef.current);
     remoteStreamRef.current = null;
     pendingIceRef.current = [];
+    relayAttemptedRef.current = false;
+    poorNetStrikesRef.current = 0;
+    audioFallbackRef.current = false;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (localSmoothVideoRef.current) localSmoothVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
@@ -514,6 +693,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setMuted(false);
     setOnHold(false);
     setVideoOff(false);
+    setAudioFallbackActive(false);
+    setRelayNotice(null);
+    setFilterSyncActive(false);
     setIsScreenSharing(false);
     setFlippingCamera(false);
     setFacingMode('user');
@@ -614,8 +796,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setupPeerConnection = useCallback(
-    (stream: MediaStream, callId: string) => {
-      const pc = new RTCPeerConnection(STUN_SERVERS);
+    (stream: MediaStream, callId: string, iceConfig: ResolvedIceConfig = iceConfigRef.current) => {
+      const rtcConfig: RTCConfiguration = {
+        iceServers: iceConfig.iceServers,
+        iceTransportPolicy: 'all',
+      };
+      const pc = new RTCPeerConnection(rtcConfig);
       pcRef.current = pc;
       const remoteStream = new MediaStream();
       remoteStreamRef.current = remoteStream;
@@ -638,15 +824,49 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
         setHasRemoteStream(true);
         attachStreamsToElements();
+        void refreshAudioOutputs();
+      };
+
+      const handleIceFailure = () => {
+        if (!relayAttemptedRef.current && iceConfig.turnConfigured) {
+          relayAttemptedRef.current = true;
+          try {
+            pc.setConfiguration({
+              iceServers: iceConfig.iceServers,
+              iceTransportPolicy: 'relay',
+            });
+            pc.restartIce?.();
+            setRelayNotice('Switching to TURN relay to bypass strict firewall/NAT…');
+            setCallError(null);
+            return;
+          } catch {
+            // Fall through to error message below
+          }
+        }
+        setCallError(
+          iceConfig.turnConfigured
+            ? 'Connection failed even through TURN relay. Please check your network connection and retry.'
+            : 'Connection failed. Strict firewall/NAT networks block direct WebRTC without a TURN relay configured (set TURN_URLS, TURN_USERNAME, TURN_CREDENTIAL in server environment).',
+        );
       };
 
       pc.onconnectionstatechange = () => {
         setConnState(pc.connectionState);
-        if (pc.connectionState === 'connected' && !timerRef.current) {
-          timerRef.current = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+        if (pc.connectionState === 'connected') {
+          setCallError(null);
+          setRelayNotice(null);
+          if (!timerRef.current) {
+            timerRef.current = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+          }
         }
         if (pc.connectionState === 'failed') {
-          setCallError('Connection failed. Strict firewall/NAT networks may block direct peer-to-peer WebRTC without a TURN relay.');
+          handleIceFailure();
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed') {
+          handleIceFailure();
         }
       };
 
@@ -739,8 +959,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
 
       let stream: MediaStream;
+      let iceConfig: ResolvedIceConfig;
       try {
-        stream = await acquireMediaStream(callType, 'user');
+        [stream, iceConfig] = await Promise.all([
+          acquireMediaStream(callType, 'user'),
+          fetchIceConfig(),
+        ]);
       } catch (err) {
         setCallError(mapMediaError(err, callType));
         return;
@@ -750,11 +974,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       localStreamRef.current = stream;
       setPeerPhotoURL(peer.photoURL);
       callStartedAtMsRef.current = Date.now();
+      void refreshAudioOutputs();
 
       const callId = generateSafeId('call');
       handledCallIdsRef.current.add(callId);
       const callDocRef = doc(db, 'calls', callId);
-      const { pc, candidatesCol } = setupPeerConnection(stream, callId);
+      const { pc, candidatesCol } = setupPeerConnection(stream, callId, iceConfig);
 
       const draftCall: CallRecord = {
         callId,
@@ -866,14 +1091,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const acceptIncoming = useCallback(
     async (call: CallRecord) => {
+      stopAllActiveRingtones();
       handledCallIdsRef.current.add(call.callId);
       void closeSystemNotifications(`incoming_call_${call.callId}`);
       setIncomingCall(null);
       setCallError(null);
 
       let stream: MediaStream;
+      let iceConfig: ResolvedIceConfig;
       try {
-        stream = await acquireMediaStream(call.callType, 'user');
+        [stream, iceConfig] = await Promise.all([
+          acquireMediaStream(call.callType, 'user'),
+          fetchIceConfig(),
+        ]);
       } catch (err) {
         setCallError(mapMediaError(err, call.callType));
         return;
@@ -882,9 +1112,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
       cleanupMedia();
       localStreamRef.current = stream;
       callStartedAtMsRef.current = call.createdAt?.toMillis?.() || Date.now();
+      void refreshAudioOutputs();
 
       const callDocRef = doc(db, 'calls', call.callId);
-      const { pc, candidatesCol } = setupPeerConnection(stream, call.callId);
+      const { pc, candidatesCol } = setupPeerConnection(stream, call.callId, iceConfig);
 
       setActiveCall({ ...call, status: 'accepted' });
       setConnState('connecting');
@@ -940,6 +1171,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const declineIncoming = useCallback(
     (call: CallRecord) => {
+      stopAllActiveRingtones();
       handledCallIdsRef.current.add(call.callId);
       void closeSystemNotifications(`incoming_call_${call.callId}`);
       setIncomingCall(null);
@@ -1049,14 +1281,79 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const resumeVideoFromFallback = () => {
+    audioFallbackRef.current = false;
+    setAudioFallbackActive(false);
+    setRelayNotice(null);
+    poorNetStrikesRef.current = 0;
+    if (!videoOff && !onHold) {
+      localStreamRef.current?.getVideoTracks().forEach((t) => {
+        t.enabled = true;
+      });
+    }
+  };
+
   const toggleVideo = () => {
     const nextOff = !videoOff;
+    if (audioFallbackRef.current && !nextOff) {
+      audioFallbackRef.current = false;
+      setAudioFallbackActive(false);
+      setRelayNotice(null);
+    }
     if (!onHold) {
       localStreamRef.current?.getVideoTracks().forEach((t) => {
         t.enabled = !nextOff;
       });
+      videoSenderRef.current?.track && (videoSenderRef.current.track.enabled = !nextOff);
     }
     setVideoOff(nextOff);
+  };
+
+  const cycleSpeakerOutput = async () => {
+    const hasSetSink =
+      typeof HTMLMediaElement !== 'undefined' &&
+      typeof (HTMLMediaElement.prototype as unknown as { setSinkId?: (id: string) => Promise<void> }).setSinkId === 'function';
+
+    if (!hasSetSink || audioOutputs.length <= 1) {
+      const nextSpeaker = !speakerModeOn;
+      setSpeakerModeOn(nextSpeaker);
+      if (remoteVideoRef.current) {
+        remoteVideoRef.current.volume = nextSpeaker ? 1 : 0.45;
+      }
+      if (remoteAudioContainerRef.current) {
+        remoteAudioContainerRef.current.querySelectorAll('audio').forEach((el) => {
+          el.volume = nextSpeaker ? 1 : 0.45;
+        });
+      }
+      setRelayNotice(
+        nextSpeaker
+          ? 'Audio routed to Loudspeaker volume.'
+          : 'Audio lowered for earpiece/quiet listening (hardware route switching requires Chromium setSinkId).',
+      );
+      window.setTimeout(() => setRelayNotice(null), 2600);
+      return;
+    }
+
+    const nextIdx = (audioOutputIdx + 1) % audioOutputs.length;
+    const target = audioOutputs[nextIdx];
+    try {
+      const els: HTMLMediaElement[] = [];
+      if (remoteVideoRef.current) els.push(remoteVideoRef.current);
+      if (remoteAudioContainerRef.current) {
+        remoteAudioContainerRef.current.querySelectorAll('audio').forEach((el) => els.push(el));
+      }
+      await Promise.all(
+        els.map((el) =>
+          (el as unknown as { setSinkId: (id: string) => Promise<void> }).setSinkId(target.deviceId),
+        ),
+      );
+      setAudioOutputIdx(nextIdx);
+      setSpeakerModeOn(target.kind !== 'earpiece');
+      setRelayNotice(`Audio output switched to ${target.label}.`);
+      window.setTimeout(() => setRelayNotice(null), 2200);
+    } catch {
+      setCallError('Browser denied audio output switching.');
+    }
   };
 
   const findPrimaryVideoSender = () => {
@@ -1073,7 +1370,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return found;
   };
 
-  const replaceVideoTrackEverywhere = async (newTrack: MediaStreamTrack) => {
+  const replaceVideoTrackEverywhere = useCallback(async (newTrack: MediaStreamTrack) => {
     const sender = findPrimaryVideoSender();
     if (sender) {
       await sender.replaceTrack(newTrack);
@@ -1082,7 +1379,39 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const s = entry.pc.getSenders().find((snd) => snd.track?.kind === 'video');
       if (s) void s.replaceTrack(newTrack).catch(() => {});
     });
-  };
+  }, []);
+
+  // FIX 3: Live Canvas Filter Pipeline — sends processed filtered frames over WebRTC so recipient sees exact synced filter
+  useEffect(() => {
+    if (!activeCall || activeCall.callType !== 'video' || !pcRef.current || isScreenSharing || videoOff) {
+      if (filterPipelineRef.current) {
+        filterPipelineRef.current.stop();
+        filterPipelineRef.current = null;
+        setFilterSyncActive(false);
+      }
+      return;
+    }
+
+    const rawCamTrack = localStreamRef.current?.getVideoTracks()[0];
+    if (!rawCamTrack || rawCamTrack.readyState !== 'live') return;
+
+    if (hasAnyVideoEffect) {
+      if (!filterPipelineRef.current) {
+        const pipeline = new VideoFilterPipeline(() => filterStateRef.current);
+        const filteredTrack = pipeline.start(rawCamTrack);
+        if (filteredTrack) {
+          filterPipelineRef.current = pipeline;
+          setFilterSyncActive(true);
+          void replaceVideoTrackEverywhere(filteredTrack).catch(() => {});
+        }
+      }
+    } else if (filterPipelineRef.current) {
+      filterPipelineRef.current.stop();
+      filterPipelineRef.current = null;
+      setFilterSyncActive(false);
+      void replaceVideoTrackEverywhere(rawCamTrack).catch(() => {});
+    }
+  }, [activeCall, hasAnyVideoEffect, isScreenSharing, videoOff, replaceVideoTrackEverywhere]);
 
   const stopScreenShare = useCallback(async () => {
     if (!screenStreamRef.current && !isScreenSharing) return;
@@ -1248,10 +1577,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       const newSettings = newTrack.getSettings?.() || {};
       const newDeviceId = newSettings.deviceId;
-      await replaceVideoTrackEverywhere(newTrack);
+      const resolvedFacing: 'user' | 'environment' =
+        newSettings.facingMode === 'environment'
+          ? 'environment'
+          : newSettings.facingMode === 'user'
+            ? 'user'
+            : nextFacing;
+
+      filterStateRef.current = {
+        ...filterStateRef.current,
+        mirror: resolvedFacing === 'user',
+      };
+
+      if (filterPipelineRef.current) {
+        const filteredTrack = filterPipelineRef.current.start(newTrack);
+        await replaceVideoTrackEverywhere(filteredTrack || newTrack);
+      } else {
+        await replaceVideoTrackEverywhere(newTrack);
+      }
 
       localStreamRef.current?.getVideoTracks().forEach((t) => {
         if (t !== newTrack) {
+          t.enabled = false;
           t.stop();
           localStreamRef.current?.removeTrack(t);
         }
@@ -1260,12 +1607,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       currentDeviceIdRef.current = newDeviceId;
       newTrack.enabled = !videoOff && !onHold;
 
-      const resolvedFacing: 'user' | 'environment' =
-        newSettings.facingMode === 'environment'
-          ? 'environment'
-          : newSettings.facingMode === 'user'
-            ? 'user'
-            : nextFacing;
       setFacingMode(resolvedFacing);
       attachStreamsToElements();
 
@@ -1314,7 +1655,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
     const extraCallId = generateSafeId('call');
     handledCallIdsRef.current.add(extraCallId);
-    const pc = new RTCPeerConnection(STUN_SERVERS);
+    const pc = new RTCPeerConnection({ iceServers: iceConfigRef.current.iceServers });
     localStreamRef.current.getTracks().forEach((t) => pc.addTrack(t, localStreamRef.current!));
 
     const entry: ExtraParticipant = {
@@ -1501,22 +1842,51 @@ export function CallProvider({ children }: { children: ReactNode }) {
               </div>
             </button>
 
-            <div className="flex shrink-0 items-center gap-2 rounded-full border border-white/15 bg-black/45 px-2.5 py-1.5 text-[10px] font-medium backdrop-blur-sm">
-              <Signal
-                className={`h-3.5 w-3.5 ${
-                  netStats.quality === 'good'
-                    ? 'text-[#39E879]'
-                    : netStats.quality === 'fair'
-                      ? 'text-amber-400'
-                      : 'text-red-400'
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={toggleHold}
+                title={onHold ? 'Resume call' : 'Hold call'}
+                aria-label={onHold ? 'Resume call' : 'Hold call'}
+                className={`flex h-8 w-8 items-center justify-center rounded-full border transition ${
+                  onHold
+                    ? 'border-amber-400/60 bg-amber-400 text-[#080D0B]'
+                    : 'border-white/15 bg-black/45 text-white/85 hover:bg-white/15'
                 }`}
-              />
-              <span className="font-mono-tabular">{netStats.label}</span>
-              {netStats.rttMs !== null && (
-                <span className="hidden font-mono-tabular text-white/55 sm:inline">
-                  {netStats.rttMs}ms
-                </span>
-              )}
+              >
+                {onHold ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void openAddParticipantModal()}
+                title="Add person to call"
+                aria-label="Add person to call"
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/85 transition hover:bg-white/15"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+              </button>
+              <div className="flex items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-2.5 py-1.5 text-[10px] font-medium backdrop-blur-sm">
+                <Signal
+                  className={`h-3.5 w-3.5 ${
+                    netStats.quality === 'good'
+                      ? 'text-[#39E879]'
+                      : netStats.quality === 'fair'
+                        ? 'text-amber-400'
+                        : 'text-red-400'
+                  }`}
+                />
+                <span className="font-mono-tabular">{netStats.label}</span>
+                {netStats.transport === 'TURN Relay' && (
+                  <span className="hidden rounded bg-[#00C8D7]/20 px-1 py-0.5 font-mono-tabular text-[9px] text-[#7AEFF8] sm:inline">
+                    TURN
+                  </span>
+                )}
+                {netStats.rttMs !== null && (
+                  <span className="hidden font-mono-tabular text-white/55 sm:inline">
+                    {netStats.rttMs}ms
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1545,6 +1915,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
             </div>
           )}
 
+          {(relayNotice || audioFallbackActive) && (
+            <div className="mx-4 mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[#00C8D7]/40 bg-[#00C8D7]/12 px-3.5 py-2 text-xs text-[#CBF7FC] sm:mx-6">
+              <span>{relayNotice || 'Audio-only fallback active to keep the call smooth.'}</span>
+              {audioFallbackActive && (
+                <button
+                  type="button"
+                  onClick={resumeVideoFromFallback}
+                  className="rounded-lg border border-[#39E879]/50 bg-[#39E879]/20 px-2.5 py-1 text-[11px] font-semibold text-[#39E879] hover:bg-[#39E879]/30"
+                >
+                  Resume Video
+                </button>
+              )}
+            </div>
+          )}
+
           {callError && (
             <div className="mx-4 mb-2 shrink-0 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2 text-xs text-red-200 sm:mx-6">
               {callError}
@@ -1553,7 +1938,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
           {/* Main full-viewport media canvas */}
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
-            {/* Remote Video + Skin Smooth Duplicate Layer + AR/Light Overlay */}
+            {/* Remote Video — displays exact WebRTC stream including sender's synced Canvas filter */}
             <div
               className={`relative h-full w-full overflow-hidden rounded-2xl bg-[#0D1813] ${
                 activeCall.callType === 'video' && hasRemoteStream ? 'block' : 'hidden'
@@ -1563,26 +1948,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 ref={remoteVideoRef}
                 autoPlay
                 playsInline
-                style={{ filter: activeFilterCss }}
                 className="h-full w-full object-cover"
               />
-              {skinSmooth > 0 && (
-                <video
-                  ref={remoteSmoothVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  style={{
-                    filter: `blur(${(skinSmooth / 100) * 5.5}px) brightness(1.06)`,
-                    opacity: Math.min(0.45, (skinSmooth / 100) * 0.4),
-                    mixBlendMode: 'soft-light',
-                  }}
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover"
-                />
-              )}
-              {activeCall.callType === 'video' && (
-                <VideoEffectOverlay preset={activePreset} levels={beautyLevels} />
-              )}
             </div>
 
             {(activeCall.callType === 'voice' || !hasRemoteStream) && (
@@ -1773,12 +2140,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
                     <span className="w-8 text-right font-mono-tabular text-white/60">{ringLight}%</span>
                   </label>
                 </div>
+                <p className="border-t border-white/10 pt-1.5 text-center font-mono-tabular text-[10px] text-[#7AEFF8]">
+                  {filterSyncActive
+                    ? 'Synced live to recipient via WebRTC video pipeline'
+                    : 'Filters stream directly to recipient when active'}
+                </p>
               </div>
             )}
           </div>
 
-          {/* Bottom Controls: Mute, Hold, Cam, Filter, Flip, Screen Share, Add Person, End Call */}
-          <div className="shrink-0 bg-gradient-to-t from-black/85 to-transparent px-2.5 pt-3 pb-5 pb-safe sm:px-6 sm:pb-6">
+          {/* Bottom Controls — Exact 7 Clear Primary Buttons: Mute, Camera, Switch, Speaker, Filters, End Call, Screen Share */}
+          <div className="shrink-0 bg-gradient-to-t from-black/88 to-transparent px-2 pt-3 pb-5 pb-safe sm:px-6 sm:pb-6">
             <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2 sm:gap-3">
               <ControlButton
                 onClick={toggleMute}
@@ -1788,47 +2160,36 @@ export function CallProvider({ children }: { children: ReactNode }) {
               />
 
               <ControlButton
-                onClick={toggleHold}
-                active={onHold}
-                activeClass="bg-amber-400 text-[#080D0B]"
-                label={onHold ? 'Resume' : 'Hold'}
-                icon={onHold ? <Play className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Pause className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
+                onClick={toggleVideo}
+                active={videoOff || audioFallbackActive}
+                label={videoOff || audioFallbackActive ? 'Cam On' : 'Cam Off'}
+                icon={videoOff || audioFallbackActive ? <VideoOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Video className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
               />
 
-              {activeCall.callType === 'video' && (
-                <>
-                  <ControlButton
-                    onClick={toggleVideo}
-                    active={videoOff}
-                    label={videoOff ? 'Cam On' : 'Cam Off'}
-                    icon={videoOff ? <VideoOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Video className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
-                  />
-                  <ControlButton
-                    onClick={() => setShowFilters((v) => !v)}
-                    active={showFilters || hasAnyVideoEffect}
-                    activeClass="bg-[#00C8D7] text-[#080D0B]"
-                    label="Filter"
-                    icon={<Sparkles className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
-                  />
-                  <ControlButton
-                    onClick={() => void switchCamera()}
-                    label={flippingCamera ? 'Flipping' : 'Flip'}
-                    icon={<RefreshCw className={`h-[18px] w-[18px] sm:h-5 sm:w-5 ${flippingCamera ? 'animate-spin' : ''}`} />}
-                  />
-                  <ControlButton
-                    onClick={() => void toggleScreenShare()}
-                    active={isScreenSharing}
-                    activeClass="bg-[#39E879] text-[#080D0B]"
-                    label={isScreenSharing ? 'Stop' : 'Share'}
-                    icon={isScreenSharing ? <MonitorOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <MonitorUp className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
-                  />
-                </>
-              )}
+              <ControlButton
+                onClick={() => void switchCamera()}
+                label={flippingCamera ? 'Switching' : 'Switch'}
+                icon={<SwitchCamera className={`h-[18px] w-[18px] sm:h-5 sm:w-5 ${flippingCamera ? 'animate-spin' : ''}`} />}
+              />
 
               <ControlButton
-                onClick={() => void openAddParticipantModal()}
-                label="Add"
-                icon={<UserPlus className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
+                onClick={() => void cycleSpeakerOutput()}
+                active={speakerModeOn}
+                activeClass="bg-[#00C8D7]/25 text-[#7AEFF8] border border-[#00C8D7]/55"
+                label={audioOutputs[audioOutputIdx]?.kind === 'bluetooth' ? 'Bluetooth' : audioOutputs[audioOutputIdx]?.kind === 'earpiece' ? 'Earpiece' : 'Speaker'}
+                icon={
+                  audioOutputs[audioOutputIdx]?.kind === 'bluetooth'
+                    ? <Bluetooth className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
+                    : <Volume2 className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
+                }
+              />
+
+              <ControlButton
+                onClick={() => setShowFilters((v) => !v)}
+                active={showFilters || hasAnyVideoEffect}
+                activeClass="bg-[#00C8D7] text-[#080D0B]"
+                label="Filters"
+                icon={<Sparkles className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
               />
 
               <button
@@ -1842,6 +2203,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 </span>
                 <span className="text-[10px] font-medium text-white/80">End</span>
               </button>
+
+              <ControlButton
+                onClick={() => void toggleScreenShare()}
+                active={isScreenSharing}
+                activeClass="bg-[#39E879] text-[#080D0B]"
+                label={isScreenSharing ? 'Stop' : 'Share'}
+                icon={isScreenSharing ? <MonitorOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <MonitorUp className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
+              />
             </div>
           </div>
 

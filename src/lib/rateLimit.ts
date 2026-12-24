@@ -179,15 +179,17 @@ export function parseHaxchatQrPayload(raw: string):
     }
   }
 
-  // Raw 8-character pairing code format: XXXX-XXXX
-  if (/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/i.test(trimmed)) {
-    return { kind: 'link_device', code: trimmed.toUpperCase() };
+  // Raw 8-character pairing code format: XXXX-XXXX or XXXXXXXX
+  if (/^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i.test(trimmed)) {
+    const clean = trimmed.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    return { kind: 'link_device', code: `${clean.slice(0, 4)}-${clean.slice(4)}` };
   }
 
-  // Full URL: https://.../webhaxchat?pair=...&code=... or https://.../u/<username>
+  // Full URL: https://.../webhaxchat?pair=...&code=..., https://.../app/linked-devices?pair=...&code=..., or https://.../u/<username>
   try {
     const url = new URL(trimmed);
-    if (url.pathname.toLowerCase().startsWith('/webhaxchat')) {
+    const lowerPath = url.pathname.toLowerCase();
+    if (lowerPath.startsWith('/webhaxchat') || lowerPath.startsWith('/app/linked-devices')) {
       const pairId = url.searchParams.get('pair')?.trim() || undefined;
       const code = url.searchParams.get('code')?.trim().toUpperCase() || undefined;
       if (pairId || code) {

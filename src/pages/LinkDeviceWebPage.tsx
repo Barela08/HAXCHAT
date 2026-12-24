@@ -1,10 +1,15 @@
+import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Check, CheckCircle2, Clock, Copy, Laptop, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { db } from '../lib/firebase';
 import { parseDeviceLabel } from '../lib/rateLimit';
+
+const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const PAIR_TTL_MS = 5 * 60 * 1000;
 
 interface PairSessionState {
   pairId: string;
@@ -14,6 +19,22 @@ interface PairSessionState {
   expiresAt: number;
   status: 'pending' | 'approved' | 'expired';
   approvedDeviceId?: string | null;
+}
+
+function generatePairingCode(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let raw = '';
+  for (let i = 0; i < 8; i += 1) {
+    raw += PAIR_ALPHABET[bytes[i] % PAIR_ALPHABET.length];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+}
+
+function generatePairToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 async function generateQrImageUrl(payload: string): Promise<string> {
@@ -65,43 +86,51 @@ export function LinkDeviceWebPage() {
 
     try {
       const label = parseDeviceLabel(navigator.userAgent);
-      const res = await fetch('/api/devices/pair/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        cache: 'no-store',
-        body: JSON.stringify({
-          userAgent: navigator.userAgent,
-          deviceName: label.deviceName,
-        }),
-      });
+      const safeDeviceName = (label.deviceName || 'Web Browser').slice(0, 80);
+      const safeBrowser = (label.browser || 'Browser').slice(0, 40);
+      const safePlatform = (label.platform || 'Web').slice(0, 40);
 
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error('Pairing server returned an unexpected response. Please tap Retry.');
+      let codeStr = '';
+      let pairIdStr = '';
+      let lastErr: unknown = null;
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const candidateCode = generatePairingCode();
+        const candidateToken = generatePairToken();
+        try {
+          await setDoc(doc(db, 'devicePairingSessions', candidateCode), {
+            code: candidateCode,
+            pairToken: candidateToken,
+            deviceName: safeDeviceName,
+            browser: safeBrowser,
+            platform: safePlatform,
+            status: 'pending',
+            createdAt: serverTimestamp(),
+          });
+          codeStr = candidateCode;
+          pairIdStr = candidateToken;
+          break;
+        } catch (writeErr) {
+          lastErr = writeErr;
+        }
       }
 
-      const data = await res.json();
-      if (!res.ok) {
-        if (!mountedRef.current) return;
-        setError(data?.error || 'Unable to start a device pairing session.');
-        return;
+      if (!codeStr || !pairIdStr) {
+        throw lastErr || new Error('Could not create pairing session. Please tap Retry.');
       }
 
-      const payload = String(
-        data.qrPayload ||
-          `haxchat://link?pair=${encodeURIComponent(data.pairId)}&code=${encodeURIComponent(data.pairingCode)}`,
-      );
+      const payload = `${window.location.origin}/app/linked-devices?pair=${encodeURIComponent(pairIdStr)}&code=${encodeURIComponent(codeStr)}`;
 
       // Generate QR BEFORE clearing loading state so the image is always ready immediately
       const qrUrl = await generateQrImageUrl(payload);
 
       if (!mountedRef.current) return;
-      const expiresAt = Number(data.expiresAt) || Date.now() + 120_000;
+      const expiresAt = Date.now() + PAIR_TTL_MS;
       setSession({
-        pairId: String(data.pairId),
-        pairingCode: String(data.pairingCode),
+        pairId: pairIdStr,
+        pairingCode: codeStr,
         qrPayload: payload,
-        deviceName: String(data.deviceName || label.deviceName),
+        deviceName: safeDeviceName,
         expiresAt,
         status: 'pending',
       });
@@ -109,11 +138,17 @@ export function LinkDeviceWebPage() {
       setSecondsLeft(Math.max(0, Math.round((expiresAt - Date.now()) / 1000)));
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Could not generate pairing QR code. Check your connection and retry.',
-      );
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (code === 'permission-denied') {
+        setError('Pairing service permissions are updating. Please try again in a moment.');
+      } else if (code === 'unavailable') {
+        setError('Unable to reach the pairing service. Check your internet connection and tap Retry.');
+      } else {
+        setError('Could not generate pairing QR code. Check your connection and tap Retry.');
+      }
     } finally {
       inFlightRef.current = false;
       if (mountedRef.current) {
@@ -126,32 +161,30 @@ export function LinkDeviceWebPage() {
     void createSession();
   }, [createSession]);
 
-  // Countdown + server status polling
+  // Countdown + real-time Firestore listener (works on static hosting & live servers)
   useEffect(() => {
     if (!session || session.status !== 'pending') return;
 
-    const timer = setInterval(() => {
+    const timer = window.setInterval(() => {
       const left = Math.max(0, Math.round((session.expiresAt - Date.now()) / 1000));
       setSecondsLeft(left);
       if (left <= 0) {
-        setSession((cur) => (cur ? { ...cur, status: 'expired' } : cur));
+        setSession((cur) => (cur && cur.pairingCode === session.pairingCode ? { ...cur, status: 'expired' } : cur));
       }
     }, 1000);
 
-    const poll = setInterval(async () => {
-      try {
-        const res = await fetch(`/api/devices/pair/status/${encodeURIComponent(session.pairId)}`, {
-          cache: 'no-store',
-        });
-        if (!res.ok) {
-          if (res.status === 404) {
-            setSession((cur) => (cur ? { ...cur, status: 'expired' } : cur));
-          }
-          return;
-        }
-        const contentType = res.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) return;
-        const data = await res.json();
+    const unsub = onSnapshot(
+      doc(db, 'devicePairingSessions', session.pairingCode),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as {
+          status?: string;
+          approvedDeviceId?: string;
+          pairToken?: string;
+        };
+        // Ignore updates from mismatched session tokens
+        if (data.pairToken && data.pairToken !== session.pairId) return;
+
         if (data.status === 'approved') {
           try {
             localStorage.setItem('haxchat_web_linked', '1');
@@ -162,7 +195,7 @@ export function LinkDeviceWebPage() {
             // ignore storage errors
           }
           setSession((cur) =>
-            cur
+            cur && cur.pairingCode === session.pairingCode
               ? {
                   ...cur,
                   status: 'approved',
@@ -170,19 +203,18 @@ export function LinkDeviceWebPage() {
                 }
               : cur,
           );
-        } else if (data.status === 'expired') {
-          setSession((cur) => (cur ? { ...cur, status: 'expired' } : cur));
         }
-      } catch {
-        // Ignore transient polling blips
-      }
-    }, 3000);
+      },
+      () => {
+        // Keep countdown alive on transient offline reconnects
+      },
+    );
 
     return () => {
-      clearInterval(timer);
-      clearInterval(poll);
+      window.clearInterval(timer);
+      unsub();
     };
-  }, [session]);
+  }, [session?.pairingCode, session?.pairId, session?.expiresAt, session?.status]);
 
   const handleCopyCode = async () => {
     if (!session?.pairingCode) return;
@@ -289,11 +321,11 @@ export function LinkDeviceWebPage() {
                 <div className="space-y-4 py-6">
                   <CheckCircle2 className="mx-auto h-14 w-14 text-[var(--accent)]" />
                   <h2 className="font-display text-xl font-bold text-[var(--text)]">Device Linked!</h2>
-                  <p className="text-xs text-[var(--text-muted)]">
-                    <strong>{session.deviceName}</strong> has been approved and added to your HAXCHAT Linked Devices list.
+                  <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                    <strong>{session.deviceName}</strong> is now approved as a linked companion device. Sign in below — your phone and other linked browsers will stay logged in simultaneously.
                   </p>
                   <Link
-                    to="/login"
+                    to="/login?linked=1"
                     className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)]"
                   >
                     Continue to Sign In
@@ -304,7 +336,7 @@ export function LinkDeviceWebPage() {
                   <Clock className="mx-auto h-12 w-12 text-[var(--text-muted)]" />
                   <h2 className="font-display text-lg font-bold text-[var(--text)]">QR Code Expired</h2>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Pairing codes expire after 2 minutes for your security.
+                    Pairing codes expire after 5 minutes for your security.
                   </p>
                   <button
                     type="button"

@@ -28,7 +28,7 @@ export function mapAuthError(error: unknown): string {
     case 'auth/account-exists-with-different-credential':
       return 'An account already exists with this email using a different sign-in method. Sign in with that method first.';
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not yet enabled in the Firebase Console for project haxchat-855fb. Enable it under Authentication → Sign-in method, or use Continue with Google.';
+      return 'Email/Password sign-in is currently unavailable. Please try Continue with Google or contact support.';
     case 'auth/requires-recent-login':
       return 'For your security, please sign out and sign in again before completing this sensitive action.';
     default:

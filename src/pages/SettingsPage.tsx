@@ -840,7 +840,7 @@ export function SettingsPage() {
               <div className="rounded-2xl border border-[var(--danger)]/40 bg-[var(--surface)] p-6">
                 <h2 className="font-display text-base font-bold text-[var(--danger)]">Account Deletion</h2>
                 <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                  Permanently removes your username reservation, private info, phone discovery hash, public profile, and Firebase Authentication login.
+                  Permanently removes your username reservation, private info, phone discovery hash, public profile, and account login.
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <button

@@ -22,7 +22,7 @@ dotenv.config();
 const ROOT_DIR = import.meta.dirname;
 const PORT = Number(process.env.PORT || 3000);
 const ADMIN_BOOTSTRAP_EMAILS = ['barelanilesh483@gmail.com', 'hackifypro@gmail.com'];
-const DEVICE_PAIR_TTL_MS = 2 * 60 * 1000;
+const DEVICE_PAIR_TTL_MS = 5 * 60 * 1000;
 const PAIRING_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 interface FirebaseAppletConfig {
@@ -52,10 +52,12 @@ const otpSecret = process.env.OTP_HMAC_SECRET?.trim() || crypto.randomBytes(32).
 const otpStore = new OtpStore(otpSecret);
 
 function getSmtpConfig() {
-  const host = (process.env.SMTP_HOST || '').trim();
-  const port = Number(process.env.SMTP_PORT || 465);
   const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_APP_PASSWORD || '').trim();
+  const rawHost = (process.env.SMTP_HOST || '').trim();
+  const host = rawHost || (/@gmail\.com$/i.test(user) ? 'smtp.gmail.com' : '');
+  const port = Number(process.env.SMTP_PORT || 465);
+  // Google displays 16-char App Passwords with spaces; strip whitespace so SMTP auth succeeds.
+  const pass = (process.env.SMTP_APP_PASSWORD || '').replace(/\s+/g, '');
   const from = (process.env.EMAIL_FROM || user).trim();
   const missing: string[] = [];
   if (!host) missing.push('SMTP_HOST');
@@ -133,7 +135,7 @@ function normalizePairingCode(raw: string): string {
 
 function prunePairingSessions(now = Date.now()) {
   for (const [id, session] of pairingSessions.entries()) {
-    if (now > session.expiresAt + 60_000) {
+    if (now > session.expiresAt + 120_000) {
       pairingSessions.delete(id);
       pairingCodeIndex.delete(session.code);
     }
@@ -190,6 +192,44 @@ async function startServer() {
     });
   });
 
+  // Authenticated WebRTC ICE server configuration (STUN + env-configured TURN relay)
+  app.get('/api/webrtc/ice-config', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const decoded = await verifyBearerToken(req);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required to fetch ICE server config.' });
+      return;
+    }
+
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+    ];
+
+    const rawTurnUrls = (process.env.TURN_URLS || '').trim();
+    const turnUsername = (process.env.TURN_USERNAME || '').trim();
+    const turnCredential = (process.env.TURN_CREDENTIAL || '').trim();
+    const parsedUrls = rawTurnUrls
+      .split(',')
+      .map((u) => u.trim())
+      .filter((u) => /^turns?:\/\/.+|^turns?:.+/i.test(u));
+
+    const turnConfigured = parsedUrls.length > 0 && Boolean(turnUsername) && Boolean(turnCredential);
+    if (turnConfigured) {
+      iceServers.push({
+        urls: parsedUrls.length === 1 ? parsedUrls[0] : parsedUrls,
+        username: turnUsername,
+        credential: turnCredential,
+      });
+    }
+
+    res.json({
+      iceServers,
+      turnConfigured,
+    });
+  });
+
   // Public SMTP readiness indicator (never exposes secrets or email credentials)
   app.get('/api/otp/status', (_req: Request, res: Response) => {
     const smtp = getSmtpConfig();
@@ -219,10 +259,7 @@ async function startServer() {
     const smtp = getSmtpConfig();
     if (!smtp.configured) {
       res.status(503).json({
-        error: 'Email OTP delivery is not configured on this server yet.',
-        missingEnvVars: smtp.missing,
-        setupHint:
-          'Configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_APP_PASSWORD (Gmail App Password), EMAIL_FROM, and OTP_HMAC_SECRET in your server environment secrets.',
+        error: '6-digit OTP email delivery is temporarily unavailable. Please use the email verification link instead.',
       });
       return;
     }
@@ -249,6 +286,7 @@ async function startServer() {
         host: smtp.host!,
         port: smtp.port,
         secure: smtp.port === 465,
+        requireTLS: smtp.port === 587,
         auth: {
           user: smtp.user,
           pass: smtp.pass,
@@ -272,12 +310,22 @@ async function startServer() {
         expiresAt: challenge.expiresAt,
         resendAvailableAt: challenge.resendAvailableAt,
       });
-    } catch {
+    } catch (err) {
       // Clear challenge so user can retry immediately if SMTP rejected/timed out
       otpStore.clearChallenge(decoded.email);
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      console.error('[OTP SMTP ERROR]', code || 'UNKNOWN');
+      let errorMsg = 'Unable to send verification email right now. Please try again in a moment.';
+      if (code === 'EAUTH') {
+        errorMsg = 'Email delivery service authentication failed. Please use the verification link or try again later.';
+      } else if (code === 'ETIMEDOUT' || code === 'ESOCKET' || code === 'ECONNECTION') {
+        errorMsg = 'Email delivery service is temporarily unreachable. Please use the verification link or try again later.';
+      }
       res.status(502).json({
-        error:
-          'Unable to send verification email via SMTP. Verify your Gmail App Password, SMTP_HOST/PORT, and EMAIL_FROM settings.',
+        error: errorMsg,
       });
     }
   });
@@ -329,7 +377,7 @@ async function startServer() {
       authEmailVerifiedClaim: Boolean(decoded.email_verified),
       note: decoded.email_verified
         ? 'Your email address is verified.'
-        : 'OTP verified by HAXCHAT server. Because this project runs on the Firebase Starter Tier without Admin SDK IAM permissions, please also click the Firebase verification link sent to your inbox so Firestore security rules recognize your verified session.',
+        : 'OTP verified successfully. Please also click the verification link sent to your email inbox to finish activating your HAXCHAT account.',
     });
   });
 
@@ -463,7 +511,10 @@ async function startServer() {
       }
 
       const approvedAt = Date.now();
-      const approvedDeviceId = `dev_${crypto.randomBytes(10).toString('hex')}`;
+      const rawDeviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId.trim() : '';
+      const approvedDeviceId = /^dev_[a-f0-9]{16,24}$/i.test(rawDeviceId)
+        ? rawDeviceId
+        : `dev_${crypto.randomBytes(10).toString('hex')}`;
       const receiptPayload = `${session.pairId}.${approvedDeviceId}.${decoded.uid}.${approvedAt}`;
       const approvalReceipt = crypto.createHmac('sha256', otpSecret).update(receiptPayload).digest('hex');
 

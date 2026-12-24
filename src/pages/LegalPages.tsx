@@ -140,35 +140,35 @@ export function PrivacyPage() {
         </div>
 
         <div className="mt-10 space-y-8 text-sm leading-relaxed text-[var(--text-muted)]">
-          <section>
+          <section id="data-collected" className="scroll-mt-20">
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">1. Personal Data We Collect</h2>
             <p className="mt-2">
               We collect only what is needed to operate your HAXCHAT account: display name, unique @username, email address, optional bio, optional uploaded avatar (compressed client-side), optional phone number (stored privately, never required), communication content you actively send, moderation reports, consent logs, and privacy/grievance tickets.
             </p>
           </section>
 
-          <section>
+          <section id="purposes" className="scroll-mt-20">
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">2. Specific Purposes of Processing</h2>
             <p className="mt-2">
               Your data is processed for: (a) creating and securing your account via Email OTP or Google Sign-In, (b) delivering 1:1 chats, 24-hour updates, WebRTC calls, and communities, (c) preventing abuse and enforcing rate limits, (d) recording your DPDP consent choices and responding to data rights/grievance requests, and (e) optional features only when you separately opt in.
             </p>
           </section>
 
-          <section>
+          <section id="contact-discovery" className="scroll-mt-20">
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">3. Features Using Personal Data</h2>
             <p className="mt-2">
               Profile display uses only your chosen public handle fields. Private email and optional phone numbers remain isolated in owner-only storage (`users/{'{uid}'}/private/info`). Contact discovery is strictly opt-in using one-way SHA-256 hashes of phone numbers you explicitly pick.
             </p>
           </section>
 
-          <section>
+          <section id="legal-basis" className="scroll-mt-20">
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">4. Legal Basis &amp; Consent vs. Other Grounds</h2>
             <p className="mt-2">
               Essential authentication, delivery of messages you choose to send, security enforcement, and accountability logs operate to provide the requested service and fulfill safety/legal obligations. Optional promotional emails, phone contact discovery, optional diagnostics/analytics, and personalized community recommendations rely solely on your separate, unchecked, affirmative consent.
             </p>
           </section>
 
-          <section>
+          <section id="data-inventory" className="scroll-mt-20">
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">5. Data Inventory &amp; Retention Schedule</h2>
             <div className="mt-3 overflow-x-auto rounded-xl border border-[var(--border)]">
               <table className="w-full min-w-[640px] border-collapse text-left text-xs">
@@ -247,28 +247,28 @@ export function PrivacyPage() {
             </p>
           </section>
 
-          <section>
+          <section id="withdrawal" className="scroll-mt-20">
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">10. Withdrawal of Consent &amp; Consequences</h2>
             <p className="mt-2">
               Optional consents can be withdrawn individually at any time inside <strong className="text-[var(--text)]">Settings → Privacy</strong> without affecting core messaging, updates, calls, or communities. Withdrawing Contact Discovery immediately deletes your phone hash index entry. Withdrawn consent is never silently re-enabled.
             </p>
           </section>
 
-          <section>
+          <section id="deletion" className="scroll-mt-20">
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">11. Account &amp; Data Deletion</h2>
             <p className="mt-2">
               Permanent account deletion is available inside <strong className="text-[var(--text)]">Settings → Data Rights Centre</strong> after reauthentication and deliberate confirmation. Deletion removes your username reservation, public profile, private contact document, phone hash index, and Firebase Authentication account. Immutable consent/grievance logs may be retained for compliance accountability.
             </p>
           </section>
 
-          <section>
+          <section id="children-policy" className="scroll-mt-20">
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">12. Children&apos;s Data Policy</h2>
             <p className="mt-2">
               Under India&apos;s DPDP Act, 2023, processing personal data of individuals under 18 requires verifiable parent/guardian consent. During registration, users must explicitly confirm eligibility via an unchecked box. <strong className="text-[var(--text)]">Legal review required:</strong> Automated verifiable parental consent workflows are not yet deployed; accounts reported as belonging to minors without verified guardian consent will be restricted upon review.
             </p>
           </section>
 
-          <section>
+          <section id="storage-policy" className="scroll-mt-20">
             <h2 className="font-display text-lg font-semibold text-[var(--text)]">13. Cookie &amp; Device Storage Policy</h2>
             <p className="mt-2">
               HAXCHAT does not use advertising or cross-site tracking cookies. Essential browser storage is limited to the items listed below:

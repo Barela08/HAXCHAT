@@ -63,7 +63,15 @@ export function AdminShell() {
               ? 'Your administrator email address must be verified before opening the console.'
               : `The signed-in account (${user.email}) is not authorized to access the HAXCHAT Admin Panel.`}
           </p>
-          <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
+          <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
+            {!user.emailVerified && (
+              <Link
+                to="/verify-otp"
+                className="flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+              >
+                Verify Email
+              </Link>
+            )}
             <Link
               to="/app/chats"
               className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-[var(--border)] text-sm font-semibold hover:bg-[var(--surface-2)]"
@@ -73,7 +81,11 @@ export function AdminShell() {
             <button
               type="button"
               onClick={() => void logout().then(() => navigate('/admin/login'))}
-              className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)]"
+              className={`flex min-h-[44px] flex-1 items-center justify-center rounded-xl text-sm font-semibold ${
+                !user.emailVerified
+                  ? 'border border-[var(--border)] hover:bg-[var(--surface-2)]'
+                  : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+              }`}
             >
               Switch Account
             </button>

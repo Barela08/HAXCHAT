@@ -14,7 +14,6 @@ import {
   TabletSmartphone,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -141,12 +140,6 @@ export function InstallCenterPage() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Link
-              to="/"
-              className="hidden min-h-[36px] items-center rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] sm:inline-flex"
-            >
-              Open Web App
-            </Link>
             <ThemeToggle />
           </div>
         </div>
@@ -228,18 +221,12 @@ export function InstallCenterPage() {
           </div>
 
           {!isInstalled && !isInstallable && (
-            <div className="mt-5 flex flex-col gap-3 rounded-xl border border-[var(--accent)]/25 bg-[var(--bg)] p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="mt-5 rounded-xl border border-[var(--accent)]/25 bg-[var(--bg)] p-4">
               <p className="text-xs leading-relaxed text-[var(--text-muted)]">
                 {isIOS
                   ? 'On iPhone/iPad: open this page in Safari, tap Share, then choose "Add to Home Screen".'
                   : 'Not seeing the automatic install popup? Open this page directly in Chrome or Edge, tap the browser menu (⋮), and select "Install app" or "Add to Home screen".'}
               </p>
-              <Link
-                to="/login"
-                className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] sm:hidden"
-              >
-                Open Web App
-              </Link>
             </div>
           )}
 

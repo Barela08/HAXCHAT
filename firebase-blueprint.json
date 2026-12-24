@@ -430,6 +430,23 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["phoneHash", "uid", "username", "displayName", "updatedAt"]
+    },
+    "DevicePairingSession": {
+      "title": "DevicePairingSession",
+      "description": "Short-lived, zero-PII pairing session for Linked Devices QR/code handshakes (get-only, list denied, 5-minute server-enforced TTL).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 9, "maxLength": 9, "pattern": "^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$" },
+        "pairToken": { "type": "string", "minLength": 32, "maxLength": 32, "pattern": "^[a-f0-9]{32}$" },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "browser": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "platform": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved"] },
+        "approvedDeviceId": { "type": "string", "pattern": "^dev_[a-f0-9]{16,24}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "approvedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "pairToken", "deviceName", "browser", "platform", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -438,6 +455,7 @@
     "/users/{uid}/chats/{conversationId}": { "schema": { "$ref": "#/entities/UserChatMeta" }, "description": "Per-user inbox metadata" },
     "/users/{uid}/blocks/{blockedUid}": { "schema": { "$ref": "#/entities/BlockEntry" }, "description": "Blocked users" },
     "/users/{uid}/linkedDevices/{deviceId}": { "schema": { "$ref": "#/entities/LinkedDevice" }, "description": "Owner-only linked companion devices" },
+    "/devicePairingSessions/{code}": { "schema": { "$ref": "#/entities/DevicePairingSession" }, "description": "Short-lived zero-PII device pairing handshake" },
     "/userConsent/{uid}/records/{consentId}": { "schema": { "$ref": "#/entities/ConsentRecord" }, "description": "Immutable DPDP consent audit records" },
     "/dataRightsRequests/{requestId}": { "schema": { "$ref": "#/entities/DataRightsRequest" }, "description": "DPDP data rights requests" },
     "/grievances/{grievanceId}": { "schema": { "$ref": "#/entities/GrievanceRecord" }, "description": "DPDP grievance complaints" },

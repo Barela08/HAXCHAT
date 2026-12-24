@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -24,15 +25,35 @@ import { useToast } from '../contexts/ToastContext';
 import { db } from '../lib/firebase';
 import { checkClientRateLimit, parseHaxchatQrPayload } from '../lib/rateLimit';
 import type { LinkedDevice } from '../lib/types';
-import { formatRelativeTime, generateSafeId } from '../lib/validation';
+import { formatRelativeTime } from '../lib/validation';
+
+const PAIR_CODE_REGEX = /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
+const PAIR_TTL_MS = 5 * 60 * 1000;
 
 interface PendingApproval {
   pairId: string;
   pairingCode: string;
+  pairedVia: 'qr' | 'code';
   deviceName: string;
   browser: string;
   platform: string;
-  expiresAt: number;
+}
+
+interface PairingSessionDoc {
+  code?: string;
+  pairToken?: string;
+  deviceName?: string;
+  browser?: string;
+  platform?: string;
+  status?: 'pending' | 'approved';
+  createdAt?: { toMillis?: () => number };
+}
+
+function normalizePairingCode(raw?: string): string {
+  if (!raw) return '';
+  const clean = raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (clean.length === 8) return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+  return raw.trim().toUpperCase();
 }
 
 export function LinkedDevicesPage() {
@@ -78,28 +99,55 @@ export function LinkedDevicesPage() {
       return;
     }
 
+    const formatted = normalizePairingCode(params.code);
+    if (!PAIR_CODE_REGEX.test(formatted)) {
+      setError('Enter a valid 8-character pairing code (example: ABCD-2345).');
+      return;
+    }
+
     setLookingUp(true);
     try {
-      const token = await user.getIdToken();
-      const qs = new URLSearchParams();
-      if (params.pairId) qs.set('pairId', params.pairId);
-      if (params.code) {
-        const clean = params.code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-        const formatted = clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : params.code.trim().toUpperCase();
-        qs.set('code', formatted);
-      }
-      const res = await fetch(`/api/devices/pair/lookup?${qs.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store',
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Could not find that pairing code.');
+      const snap = await getDoc(doc(db, 'devicePairingSessions', formatted));
+      if (!snap.exists()) {
+        setError('Pairing code not found. Refresh the QR code on the other browser and try again.');
         return;
       }
-      setPending(data as PendingApproval);
-    } catch {
-      setError('Network error while checking pairing code.');
+
+      const data = snap.data() as PairingSessionDoc;
+      if (data.status !== 'pending') {
+        setError('This pairing code was already used. Generate a new QR code on the other browser.');
+        return;
+      }
+
+      if (params.pairId && data.pairToken && data.pairToken !== params.pairId) {
+        setError('That QR link does not match the active pairing session. Please rescan the latest QR.');
+        return;
+      }
+
+      const createdAtMs = data.createdAt?.toMillis?.() ?? 0;
+      if (createdAtMs > 0 && Date.now() > createdAtMs + PAIR_TTL_MS + 15_000) {
+        setError('This pairing code has expired. Tap Refresh Code on the other browser.');
+        return;
+      }
+
+      setPending({
+        pairId: String(data.pairToken || params.pairId || ''),
+        pairingCode: formatted,
+        pairedVia: params.pairId ? 'qr' : 'code',
+        deviceName: String(data.deviceName || 'Web Browser'),
+        browser: String(data.browser || 'Browser'),
+        platform: String(data.platform || 'Web'),
+      });
+    } catch (err) {
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (errCode === 'permission-denied') {
+        setError('Could not verify pairing code right now. Please refresh and try again.');
+      } else {
+        setError('Network error while checking pairing code.');
+      }
     } finally {
       setLookingUp(false);
     }
@@ -148,44 +196,48 @@ export function LinkedDevicesPage() {
     if (!pending || !user || !uid) return;
     setError(null);
     setApproving(true);
+    const bytes = new Uint8Array(10);
+    crypto.getRandomValues(bytes);
+    const deviceId = `dev_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    const devRef = doc(db, 'users', uid, 'linkedDevices', deviceId);
+    let wroteFirestoreDoc = false;
     try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/devices/pair/approve', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          pairId: pending.pairId,
-          code: pending.pairingCode,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Could not approve that device.');
-        setPending(null);
-        return;
-      }
-
-      const deviceId = String(data.deviceId || generateSafeId('dev'));
-      await setDoc(doc(db, 'users', uid, 'linkedDevices', deviceId), {
+      await setDoc(devRef, {
         deviceId,
         ownerUid: uid,
-        deviceName: String(data.deviceName || pending.deviceName).slice(0, 80),
-        browser: String(data.browser || pending.browser).slice(0, 40),
-        platform: String(data.platform || pending.platform).slice(0, 40),
+        deviceName: String(pending.deviceName || 'Web Browser').slice(0, 80),
+        browser: String(pending.browser || 'Browser').slice(0, 40),
+        platform: String(pending.platform || 'Web').slice(0, 40),
         status: 'active',
-        pairedVia: data.pairedVia === 'code' ? 'code' : 'qr',
+        pairedVia: pending.pairedVia,
         lastActiveAt: serverTimestamp(),
         createdAt: serverTimestamp(),
+      });
+      wroteFirestoreDoc = true;
+
+      await updateDoc(doc(db, 'devicePairingSessions', pending.pairingCode), {
+        status: 'approved',
+        approvedDeviceId: deviceId,
+        approvedAt: serverTimestamp(),
       });
 
       setPending(null);
       setManualCode('');
-      showToast(`Linked ${data.deviceName}`);
+      showToast(`Linked ${pending.deviceName}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save linked device.');
+      if (wroteFirestoreDoc) {
+        await deleteDoc(devRef).catch(() => {});
+      }
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (errCode === 'permission-denied') {
+        setError('This pairing code has expired or was already used. Refresh the QR code on the other browser and try again.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to save linked device.');
+      }
+      setPending(null);
     } finally {
       setApproving(false);
     }

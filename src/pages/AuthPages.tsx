@@ -8,7 +8,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthErrorAlert } from '../components/AuthErrorAlert';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
@@ -71,6 +71,11 @@ function AuthShell({ title, subtitle, children }: { title: string; subtitle: str
 export function LoginPage() {
   const { loginWithEmail, loginWithGoogle, user, needsProfileSetup } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const searchParams = new URLSearchParams(location.search);
+  const isLinkedReturn = searchParams.get('linked') === '1';
+  const rawFrom = (location.state as { from?: string } | null)?.from;
+  const safeFrom = rawFrom && rawFrom.startsWith('/app/') ? rawFrom : '/app/chats';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -79,25 +84,10 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    try {
-      const reason = sessionStorage.getItem('haxchat_logout_reason');
-      if (reason === 'other_device') {
-        sessionStorage.removeItem('haxchat_logout_reason');
-        setError('You were signed out because your account was logged in on another device.');
-      } else if (reason === 'revoked') {
-        sessionStorage.removeItem('haxchat_logout_reason');
-        setError('This linked web session was disconnected from your Linked Devices settings.');
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
-  useEffect(() => {
     if (user && !needsProfileSetup) {
-      navigate(user.emailVerified ? '/app/chats' : '/verify-otp', { replace: true });
+      navigate(user.emailVerified ? safeFrom : '/verify-otp', { replace: true });
     }
-  }, [user, needsProfileSetup, navigate]);
+  }, [user, needsProfileSetup, navigate, safeFrom]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -138,6 +128,14 @@ export function LoginPage() {
       title="Login to HAXCHAT"
       subtitle="Welcome back. Sign in to continue your conversations."
     >
+      {isLinkedReturn && (
+        <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 p-3 text-xs leading-relaxed text-[var(--text)]">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+          <span>
+            <strong>Device approved as Linked Device.</strong> Sign in below — your phone and other linked browsers will stay logged in together.
+          </span>
+        </div>
+      )}
       {error && <AuthErrorAlert message={error} />}
 
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
@@ -469,21 +467,45 @@ export function RegisterPage() {
           </>
         )}
 
-        {/* Zero-preselected DPDP Act 2023 Consent Section */}
+        {/* Compact DPDP Act 2023 Consent Section (zero-preselected, Select All option) */}
         <fieldset className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5">
           <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-[var(--text)]">
             Privacy &amp; Consent Choices
           </legend>
-          <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-            Notice version <span className="font-mono-tabular text-[var(--text)]">{PRIVACY_NOTICE_VERSION}</span>. Every box starts unchecked. Core account features work without optional consents.
-          </p>
 
-          <div className="space-y-2.5 border-b border-[var(--border-subtle)] pb-3">
-            <p className="text-[11px] font-semibold text-[var(--text)]">Required to create an account</p>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text)]">
+              <input
+                type="checkbox"
+                id="consent-select-all"
+                checked={CONSENT_PURPOSES.every((p) => consents[p.id])}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setConsents(
+                    CONSENT_PURPOSES.reduce(
+                      (acc, p) => {
+                        acc[p.id] = checked;
+                        return acc;
+                      },
+                      {} as Record<ConsentPurposeId, boolean>,
+                    ),
+                  );
+                }}
+                className="h-4 w-4 shrink-0 rounded border-[var(--border)] accent-[var(--accent)]"
+              />
+              <span>Select all</span>
+            </label>
+            <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">
+              v{PRIVACY_NOTICE_VERSION}
+            </span>
+          </div>
+
+          <div className="space-y-2 border-b border-[var(--border-subtle)] pb-3">
+            <p className="text-[11px] font-semibold text-[var(--text-muted)]">Required</p>
             {CONSENT_PURPOSES.filter((p) => p.required).map((purpose) => (
               <label
                 key={purpose.id}
-                className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] p-2.5 text-xs leading-relaxed text-[var(--text-muted)]"
+                className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-2 text-xs transition hover:border-[var(--accent)]/40"
               >
                 <input
                   type="checkbox"
@@ -492,53 +514,88 @@ export function RegisterPage() {
                   onChange={(e) =>
                     setConsents((prev) => ({ ...prev, [purpose.id]: e.target.checked }))
                   }
-                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--border)] accent-[var(--accent)]"
+                  className="h-4 w-4 shrink-0 rounded border-[var(--border)] accent-[var(--accent)]"
                 />
-                <span>
-                  <strong className="block text-[var(--text)]">{purpose.title}</strong>
-                  {purpose.description}{' '}
-                  {purpose.id === 'core_service_notice' && (
-                    <>
-                      Read the{' '}
-                      <Link to="/privacy" className="text-[var(--accent)] hover:underline">
-                        Privacy Notice
-                      </Link>{' '}
-                      and{' '}
-                      <Link to="/terms" className="text-[var(--accent)] hover:underline">
-                        Terms of Service
-                      </Link>
-                      .
-                    </>
-                  )}
+                <span className="min-w-0 flex-1 font-medium text-[var(--text)]">
+                  {purpose.title}
                 </span>
+                {purpose.id === 'core_service_notice' ? (
+                  <span className="inline-flex shrink-0 items-center gap-2 text-[11px] font-semibold">
+                    <Link
+                      to="/privacy"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-[var(--accent)] hover:underline whitespace-nowrap"
+                    >
+                      Privacy ↗
+                    </Link>
+                    <Link
+                      to="/terms"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-[var(--accent)] hover:underline whitespace-nowrap"
+                    >
+                      Terms ↗
+                    </Link>
+                  </span>
+                ) : (
+                  <Link
+                    to="/privacy#children-policy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="shrink-0 text-[11px] font-semibold text-[var(--accent)] hover:underline whitespace-nowrap"
+                  >
+                    Policy ↗
+                  </Link>
+                )}
               </label>
             ))}
           </div>
 
-          <div className="space-y-2">
-            <p className="text-[11px] font-semibold text-[var(--text)]">
-              Optional permissions (you can skip all of these)
-            </p>
-            {CONSENT_PURPOSES.filter((p) => !p.required).map((purpose) => (
-              <label
-                key={purpose.id}
-                className="flex cursor-pointer items-start gap-2.5 text-[11px] leading-relaxed text-[var(--text-muted)]"
-              >
-                <input
-                  type="checkbox"
-                  id={`consent-${purpose.id}`}
-                  checked={consents[purpose.id]}
-                  onChange={(e) =>
-                    setConsents((prev) => ({ ...prev, [purpose.id]: e.target.checked }))
-                  }
-                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--border)] accent-[var(--accent)]"
-                />
-                <span>
-                  <strong className="text-[var(--text)]">{purpose.title}:</strong>{' '}
-                  {purpose.description}
-                </span>
-              </label>
-            ))}
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-semibold text-[var(--text-muted)]">Optional</p>
+            {CONSENT_PURPOSES.filter((p) => !p.required).map((purpose) => {
+              const infoLinkMap: Record<string, { to: string; label: string }> = {
+                promotional_comms: { to: '/privacy#withdrawal', label: 'Details' },
+                contact_discovery: { to: '/privacy#contact-discovery', label: 'Details' },
+                optional_analytics: { to: '/privacy#data-inventory', label: 'Details' },
+                personalized_recommendations: { to: '/privacy#legal-basis', label: 'Details' },
+              };
+              const infoLink = infoLinkMap[purpose.id];
+              return (
+                <label
+                  key={purpose.id}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-transparent px-2 py-1.5 text-xs transition hover:border-[var(--border-subtle)] hover:bg-[var(--surface)]/60"
+                >
+                  <input
+                    type="checkbox"
+                    id={`consent-${purpose.id}`}
+                    checked={consents[purpose.id]}
+                    onChange={(e) =>
+                      setConsents((prev) => ({ ...prev, [purpose.id]: e.target.checked }))
+                    }
+                    className="h-4 w-4 shrink-0 rounded border-[var(--border)] accent-[var(--accent)]"
+                  />
+                  <span className="min-w-0 flex-1 text-[var(--text)]">
+                    {purpose.title.replace(/\s*\(Optional\)$/i, '')}
+                  </span>
+                  {infoLink && (
+                    <Link
+                      to={infoLink.to}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="shrink-0 text-[11px] font-semibold text-[var(--accent)] hover:underline whitespace-nowrap"
+                    >
+                      {infoLink.label} ↗
+                    </Link>
+                  )}
+                </label>
+              );
+            })}
           </div>
         </fieldset>
 

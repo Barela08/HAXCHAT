@@ -9,6 +9,13 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import {
+  registerCallAudioContext,
+  registerCallAudioElement,
+  registerCallAudioTimer,
+  registerCallBlobUrl,
+  stopAllActiveRingtones,
+} from '../lib/callAudio';
 import { db } from '../lib/firebase';
 import {
   getCustomRingtoneBlobUrl,
@@ -49,6 +56,36 @@ export function IncomingCallOverlay({
   const callerName = call.callerDisplayName || call.callerUsername;
   const isVideo = call.callType === 'video';
 
+  const forceStopRinging = () => {
+    if (customAudioRef.current) {
+      try {
+        customAudioRef.current.pause();
+        customAudioRef.current.currentTime = 0;
+        customAudioRef.current.src = '';
+      } catch {
+        // ignore
+      }
+      customAudioRef.current = null;
+    }
+    if (customBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(customBlobUrlRef.current);
+      } catch {
+        // ignore
+      }
+      customBlobUrlRef.current = null;
+    }
+    if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+      try {
+        void audioCtxRef.current.close().catch(() => {});
+      } catch {
+        // ignore
+      }
+      audioCtxRef.current = null;
+    }
+    stopAllActiveRingtones();
+  };
+
   // Listen for live ringtone preference changes
   useEffect(() => {
     const onPrefs = () => setRingtoneId(getSelectedRingtone());
@@ -83,27 +120,10 @@ export function IncomingCallOverlay({
 
   // Play user's uploaded custom audio ringtone OR synthesized preset + vibration loop
   useEffect(() => {
-    const stopCustomAudio = () => {
-      if (customAudioRef.current) {
-        customAudioRef.current.pause();
-        customAudioRef.current.currentTime = 0;
-        customAudioRef.current = null;
-      }
-      if (customBlobUrlRef.current) {
-        URL.revokeObjectURL(customBlobUrlRef.current);
-        customBlobUrlRef.current = null;
-      }
-    };
+    const unregisters: Array<() => void> = [];
 
     if (silenced || ringtoneId === 'silent') {
-      stopCustomAudio();
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try {
-          navigator.vibrate(0);
-        } catch {
-          // ignore
-        }
-      }
+      forceStopRinging();
       if (silenced) return;
     }
 
@@ -112,6 +132,7 @@ export function IncomingCallOverlay({
 
     const startSynthLoop = () => {
       const triggerRing = () => {
+        if (cancelled) return;
         if (!silenced && soundEnabled && ringtoneId !== 'silent' && typeof window !== 'undefined') {
           try {
             const AudioCtx =
@@ -119,7 +140,9 @@ export function IncomingCallOverlay({
               (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
             if (AudioCtx) {
               if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
-                audioCtxRef.current = new AudioCtx();
+                const ctx = new AudioCtx();
+                audioCtxRef.current = ctx;
+                unregisters.push(registerCallAudioContext(ctx));
               }
               playRingtonePattern(
                 audioCtxRef.current,
@@ -141,6 +164,7 @@ export function IncomingCallOverlay({
 
       triggerRing();
       synthInterval = window.setInterval(triggerRing, 2600);
+      unregisters.push(registerCallAudioTimer(synthInterval));
     };
 
     if (ringtoneId === 'custom' && !silenced && soundEnabled) {
@@ -154,12 +178,14 @@ export function IncomingCallOverlay({
           return;
         }
         customBlobUrlRef.current = blobUrl;
+        unregisters.push(registerCallBlobUrl(blobUrl));
         const audio = new Audio(blobUrl);
         audio.loop = true;
         customAudioRef.current = audio;
+        unregisters.push(registerCallAudioElement(audio));
         void audio.play().catch(() => {
-          stopCustomAudio();
-          startSynthLoop();
+          forceStopRinging();
+          if (!cancelled) startSynthLoop();
         });
         if (vibrationEnabled && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
           const vibe = () => {
@@ -171,6 +197,7 @@ export function IncomingCallOverlay({
           };
           vibe();
           synthInterval = window.setInterval(vibe, 2600);
+          unregisters.push(registerCallAudioTimer(synthInterval));
         }
       });
     } else {
@@ -179,23 +206,15 @@ export function IncomingCallOverlay({
 
     return () => {
       cancelled = true;
-      stopCustomAudio();
       if (synthInterval !== null) window.clearInterval(synthInterval);
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try {
-          navigator.vibrate(0);
-        } catch {
-          // ignore
-        }
-      }
+      unregisters.forEach((fn) => fn());
+      forceStopRinging();
     };
   }, [call.callId, silenced, soundEnabled, vibrationEnabled, ringtoneId]);
 
   useEffect(() => {
     return () => {
-      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
-        void audioCtxRef.current.close().catch(() => {});
-      }
+      forceStopRinging();
     };
   }, []);
 
@@ -323,7 +342,10 @@ export function IncomingCallOverlay({
             {onMessage && (
               <button
                 type="button"
-                onClick={() => onMessage(call)}
+                onClick={() => {
+                  forceStopRinging();
+                  onMessage(call);
+                }}
                 aria-label={`Message @${call.callerUsername} instead`}
                 className="flex flex-col items-center gap-1.5 text-white/75 transition hover:text-white"
               >
@@ -339,7 +361,10 @@ export function IncomingCallOverlay({
             <div className="flex flex-col items-center gap-2">
               <button
                 type="button"
-                onClick={() => onDecline(call)}
+                onClick={() => {
+                  forceStopRinging();
+                  onDecline(call);
+                }}
                 aria-label="Decline call"
                 className="flex h-16 w-16 items-center justify-center rounded-full bg-[#E5484D] text-white shadow-lg shadow-red-900/50 transition hover:scale-105 hover:bg-[#F2555A] active:scale-95"
               >
@@ -351,7 +376,10 @@ export function IncomingCallOverlay({
             <div className="flex flex-col items-center gap-2">
               <button
                 type="button"
-                onClick={() => onAccept(call)}
+                onClick={() => {
+                  forceStopRinging();
+                  onAccept(call);
+                }}
                 aria-label="Accept call"
                 className="relative flex h-16 w-16 items-center justify-center rounded-full bg-[#22C55E] text-[#04120A] shadow-lg shadow-emerald-900/50 transition hover:scale-105 hover:bg-[#39E879] active:scale-95"
               >
