@@ -437,7 +437,7 @@ service cloud.firestore {
         || data.photoURL == ''
         || (data.photoURL is string
           && data.photoURL.size() <= 160000
-          && (data.photoURL.matches('^https://.*') || data.photoURL.matches('^data:image/(jpeg|png|webp);base64,.*')));
+          && (data.photoURL.matches('^https?://.*') || data.photoURL.matches('^data:image/(jpeg|png|webp|gif);base64,.*')));
     }
 
     function isValidCommunity(data, communityId) {
@@ -977,7 +977,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isCommunityAdmin(communityId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'iconColor', 'photoURL', 'isPublic', 'inviteCode', 'memberCount', 'isLive', 'liveTitle', 'liveStartedBy', 'liveStartedAt', 'updatedAt'])) ||
+          ((isCommunityAdmin(communityId) || existing().ownerUid == request.auth.uid) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'iconColor', 'photoURL', 'isPublic', 'inviteCode', 'memberCount', 'isLive', 'liveTitle', 'liveStartedBy', 'liveStartedAt', 'updatedAt'])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
             && incoming().memberCount == existing().memberCount + 1
             && !exists(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid))
@@ -1023,7 +1023,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && (isCommunityStaff(communityId) || getAfter(/databases/$(database)/documents/communities/$(communityId)).data.ownerUid == request.auth.uid);
         allow update: if isVerified() && isValidId(communityId) && isValidId(channelId)
-          && isCommunityAdmin(communityId)
+          && (isCommunityAdmin(communityId) || get(/databases/$(database)/documents/communities/$(communityId)).data.ownerUid == request.auth.uid)
           && isValidChannel(incoming(), channelId)
           && incoming().channelId == existing().channelId
           && incoming().createdBy == existing().createdBy

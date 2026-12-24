@@ -103,15 +103,20 @@ export function LinkDeviceWebPage() {
         const candidateCode = generatePairingCode();
         const candidateToken = generatePairToken();
         try {
-          await setDoc(doc(db, 'devicePairingSessions', candidateCode), {
-            code: candidateCode,
-            pairToken: candidateToken,
-            deviceName: safeDeviceName,
-            browser: safeBrowser,
-            platform: safePlatform,
-            status: 'pending',
-            createdAt: serverTimestamp(),
-          });
+          await Promise.race([
+            setDoc(doc(db, 'devicePairingSessions', candidateCode), {
+              code: candidateCode,
+              pairToken: candidateToken,
+              deviceName: safeDeviceName,
+              browser: safeBrowser,
+              platform: safePlatform,
+              status: 'pending',
+              createdAt: serverTimestamp(),
+            }),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'unavailable' })), 8000),
+            ),
+          ]);
           codeStr = candidateCode;
           pairIdStr = candidateToken;
           mode = 'firestore';
@@ -122,8 +127,8 @@ export function LinkDeviceWebPage() {
             typeof writeErr === 'object' && writeErr !== null && 'code' in writeErr
               ? String((writeErr as { code?: unknown }).code)
               : '';
-          // No point retrying random codes on permission-denied — try backend API fallback immediately
-          if (errCode === 'permission-denied') break;
+          // No point retrying random codes on permission-denied or timeout — try backend API fallback immediately
+          if (errCode === 'permission-denied' || errCode === 'unavailable') break;
         }
       }
 
@@ -428,7 +433,7 @@ export function LinkDeviceWebPage() {
                         alt="HAXCHAT linked device pairing QR code"
                         width={240}
                         height={240}
-                        className="block h-56 w-56 sm:h-60 sm:w-60"
+                        className="block h-56 w-56 [image-rendering:pixelated] sm:h-60 sm:w-60"
                       />
                     </div>
                   )}

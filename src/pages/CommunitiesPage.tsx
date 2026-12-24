@@ -1172,6 +1172,9 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     if (!file) return;
     try {
       const dataUrl = await compressImageToDataUrl(file, 256, 0.78, 120000);
+      if (dataUrl.length > 158000) {
+        throw new Error('This photo is still too large after compression. Please pick a smaller image.');
+      }
       if (target === 'create') {
         setNewPhotoUrl(dataUrl);
         setCreateError(null);
@@ -1234,13 +1237,26 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         const nextType: 'subgroup' | 'announcement' =
           editSendPermission === 'admins' ? 'announcement' : 'subgroup';
         if (nextType !== activeChannel.type) {
+          const nextDesc =
+            nextType === 'announcement'
+              ? 'Only admins and moderators can send messages'
+              : 'All members can send messages';
           await updateDoc(doc(db, 'communities', cId, 'channels', activeChannel.channelId), {
             type: nextType,
-            description:
-              nextType === 'announcement'
-                ? 'Only admins and moderators can send messages'
-                : 'All members can send messages',
+            description: nextDesc,
           });
+          setActiveChannel((prev) =>
+            prev && prev.channelId === activeChannel.channelId
+              ? { ...prev, type: nextType, description: nextDesc }
+              : prev,
+          );
+          setChannels((prev) =>
+            prev.map((ch) =>
+              ch.channelId === activeChannel.channelId
+                ? { ...ch, type: nextType, description: nextDesc }
+                : ch,
+            ),
+          );
         }
       }
 
@@ -1261,7 +1277,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
       if (isPermissionDeniedError(err)) {
         setSettingsMsg({
           kind: 'err',
-          text: 'Saving photos or message permissions requires the latest database rules to be published in Firebase Console.',
+          text: 'Permission denied while saving settings. Verify your email is verified and that you are an admin or owner of this space.',
         });
       } else {
         setSettingsMsg({

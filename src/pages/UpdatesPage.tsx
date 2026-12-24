@@ -54,7 +54,6 @@ import {
   verifyFileMagicBytes,
 } from '../lib/mediaValidation';
 import { checkClientRateLimit } from '../lib/rateLimit';
-import { MAX_INLINE_FILE_BYTES } from '../lib/storageUpload';
 import {
   getStoryBackgroundStyle,
   getStoryFilterCss,
@@ -140,6 +139,13 @@ function isStorageUnavailableError(err: unknown): boolean {
   );
 }
 
+const MAX_INLINE_STORY_VIDEO_BYTES = 650 * 1024;
+const MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS = 890000;
+
+type VideoCompressResult =
+  | { ok: true; blob: Blob; mimeType: 'video/mp4' | 'video/webm'; durationSec: number }
+  | { ok: false; reason: 'unsupported' | 'decode_error' | 'too_large' };
+
 /**
  * Trims a video of any file size to at most maxDurationSec (default 30s) and optionally
  * compresses it to fit within maxBytes for inline Firestore fallback when Storage is unavailable.
@@ -151,16 +157,17 @@ async function trimAndCompressVideo(
     maxBytes?: number;
     maxDim?: number;
     fps?: number;
+    bitrateFactor?: number;
     includeAudio?: boolean;
     onProgress?: (pct: number) => void;
   },
-): Promise<{ blob: Blob; mimeType: 'video/mp4' | 'video/webm'; durationSec: number } | null> {
+): Promise<VideoCompressResult> {
   if (
     typeof document === 'undefined' ||
     typeof MediaRecorder === 'undefined' ||
     typeof HTMLCanvasElement === 'undefined'
   ) {
-    return null;
+    return { ok: false, reason: 'unsupported' };
   }
 
   const maxDurationSec = options.maxDurationSec ?? MAX_STORY_VIDEO_SECONDS;
@@ -179,9 +186,10 @@ async function trimAndCompressVideo(
       return false;
     }
   });
-  if (!preferredMime) return null;
+  if (!preferredMime) return { ok: false, reason: 'unsupported' };
 
-  const url = URL.createObjectURL(file);
+  const normalizedMime = normalizeStoryVideoMime(file);
+  const url = URL.createObjectURL(new Blob([file], { type: normalizedMime }));
   const video = document.createElement('video');
   video.muted = !options.includeAudio;
   video.volume = options.includeAudio ? 1 : 0;
@@ -191,11 +199,13 @@ async function trimAndCompressVideo(
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const timeout = window.setTimeout(() => reject(new Error('timeout')), 12000);
-      video.onloadedmetadata = () => {
+      const timeout = window.setTimeout(() => reject(new Error('timeout')), 14000);
+      const onReady = () => {
         window.clearTimeout(timeout);
         resolve();
       };
+      video.onloadeddata = onReady;
+      video.onloadedmetadata = onReady;
       video.onerror = () => {
         window.clearTimeout(timeout);
         reject(new Error('decode_error'));
@@ -204,7 +214,7 @@ async function trimAndCompressVideo(
 
     const rawDuration = video.duration;
     if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
-      return null;
+      return { ok: false, reason: 'decode_error' };
     }
     const targetDuration = Math.min(rawDuration, maxDurationSec);
 
@@ -218,7 +228,9 @@ async function trimAndCompressVideo(
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
-    if (!ctx || typeof canvas.captureStream !== 'function') return null;
+    if (!ctx || typeof canvas.captureStream !== 'function') {
+      return { ok: false, reason: 'unsupported' };
+    }
 
     const canvasStream = canvas.captureStream(fps);
     const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
@@ -249,16 +261,17 @@ async function trimAndCompressVideo(
     const combinedStream = new MediaStream(combinedTracks);
 
     const hasAudio = combinedStream.getAudioTracks().length > 0;
-    const audioBps = hasAudio ? 48_000 : 0;
+    const audioBps = hasAudio ? 40_000 : 0;
+    const factor = options.bitrateFactor ?? 0.68;
     const videoBps = options.maxBytes
       ? Math.max(
-          90_000,
+          70_000,
           Math.min(
-            900_000,
-            Math.floor((options.maxBytes * 0.82 * 8) / Math.max(1, targetDuration)) - audioBps,
+            720_000,
+            Math.floor((options.maxBytes * factor * 8) / Math.max(1, targetDuration)) - audioBps,
           ),
         )
-      : 1_100_000;
+      : 1_050_000;
 
     const recorderOptions: MediaRecorderOptions = {
       mimeType: preferredMime,
@@ -321,16 +334,23 @@ async function trimAndCompressVideo(
     if (recorder.state !== 'inactive') recorder.stop();
 
     const resultBlob = await done;
-    if (resultBlob.size === 0) return null;
-    if (options.maxBytes && resultBlob.size > options.maxBytes) return null;
+    if (resultBlob.size === 0) return { ok: false, reason: 'decode_error' };
+    if (options.maxBytes && resultBlob.size > options.maxBytes) {
+      return { ok: false, reason: 'too_large' };
+    }
     const baseMime = preferredMime.split(';')[0] === 'video/mp4' ? 'video/mp4' : 'video/webm';
     return {
+      ok: true,
       blob: resultBlob,
       mimeType: baseMime,
       durationSec: Math.max(3, Math.min(maxDurationSec, Math.round(targetDuration))),
     };
-  } catch {
-    return null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg === 'decode_error' || msg === 'timeout') {
+      return { ok: false, reason: 'decode_error' };
+    }
+    return { ok: false, reason: 'unsupported' };
   } finally {
     video.pause();
     video.src = '';
@@ -355,13 +375,17 @@ export function UpdatesPage() {
     }
   }, [location.pathname]);
 
-  // Create state (minimal: Photo/Video or Text only)
+  // Create state (WhatsApp / Instagram style inline preview composer)
   const [storyType, setStoryType] = useState<'text' | 'image' | 'video'>('text');
   const [text, setText] = useState('');
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
+  const [videoPreviewMime, setVideoPreviewMime] = useState<'video/mp4' | 'video/webm' | 'video/quicktime'>('video/mp4');
+  const [videoPreviewFallbackStage, setVideoPreviewFallbackStage] = useState<0 | 1 | 2>(0);
   const [videoPreviewError, setVideoPreviewError] = useState(false);
+  const [previewPaused, setPreviewPaused] = useState(false);
+  const [previewMuted, setPreviewMuted] = useState(true);
   const [videoDurationSec, setVideoDurationSec] = useState(0);
   const [uploadStatusLabel, setUploadStatusLabel] = useState('');
 
@@ -397,6 +421,8 @@ export function UpdatesPage() {
   const [showAuthorDrawer, setShowAuthorDrawer] = useState(false);
 
   const mediaInputRef = useRef<HTMLInputElement>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const activeObjectUrlRef = useRef<string | null>(null);
   const viewerVideoRef = useRef<HTMLVideoElement | null>(null);
   const viewerAudioRef = useRef<HTMLAudioElement | null>(null);
   const viewerPresetRef = useRef<PresetAudioHandle | null>(null);
@@ -417,9 +443,12 @@ export function UpdatesPage() {
   useEffect(() => {
     return () => {
       stopViewerMusic();
-      if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+      if (activeObjectUrlRef.current && activeObjectUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(activeObjectUrlRef.current);
+        activeObjectUrlRef.current = null;
+      }
     };
-  }, [stopViewerMusic, videoPreviewUrl]);
+  }, [stopViewerMusic]);
 
   // Load saved default story privacy preference + user's contacts list
   useEffect(() => {
@@ -685,10 +714,16 @@ export function UpdatesPage() {
   }, [activeStory, isPaused, goNextStory]);
 
   const clearVideoSelection = () => {
-    if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+    if (activeObjectUrlRef.current && activeObjectUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(activeObjectUrlRef.current);
+      activeObjectUrlRef.current = null;
+    }
     setVideoFile(null);
     setVideoPreviewUrl(null);
+    setVideoPreviewFallbackStage(0);
     setVideoPreviewError(false);
+    setPreviewPaused(false);
+    setPreviewMuted(true);
     setVideoDurationSec(0);
   };
 
@@ -817,7 +852,10 @@ export function UpdatesPage() {
     if (!file) return;
     setCreateError(null);
     try {
-      const dataUrl = await compressImageToDataUrl(file, 960, 0.72, 340000);
+      const dataUrl = await compressImageToDataUrl(file, 960, 0.74, 340000);
+      if (dataUrl.length > 445000) {
+        throw new Error('This photo is still too large after compression. Please pick a smaller photo.');
+      }
       clearVideoSelection();
       setStoryType('image');
       setImageDataUrl(dataUrl);
@@ -834,6 +872,9 @@ export function UpdatesPage() {
     if (!file) return;
     setCreateError(null);
     setVideoPreviewError(false);
+    setVideoPreviewFallbackStage(0);
+    setPreviewPaused(false);
+    setPreviewMuted(true);
     setVideoDurationSec(0);
     const check = validateStoryVideoFile(file);
     if (!check.valid) {
@@ -849,13 +890,54 @@ export function UpdatesPage() {
       setShowCreate(true);
       return;
     }
-    if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+    if (activeObjectUrlRef.current && activeObjectUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(activeObjectUrlRef.current);
+      activeObjectUrlRef.current = null;
+    }
+    const normalizedMime = normalizeStoryVideoMime(file);
+    const typedBlobUrl = URL.createObjectURL(new Blob([file], { type: normalizedMime }));
+    activeObjectUrlRef.current = typedBlobUrl;
+
     setImageDataUrl(null);
     setStoryType('video');
     setVideoFile(file);
-    setVideoPreviewUrl(URL.createObjectURL(file));
+    setVideoPreviewMime(normalizedMime);
+    setVideoPreviewUrl(typedBlobUrl);
     setCreateStep('compose');
     setShowCreate(true);
+  };
+
+  const handlePreviewVideoError = () => {
+    if (!videoFile) {
+      setVideoPreviewError(true);
+      return;
+    }
+    // Stage 0 -> Stage 1: retry with raw FileReader data URL for small clips (helps some Android WebViews)
+    if (videoPreviewFallbackStage === 0 && videoFile.size <= 4 * 1024 * 1024) {
+      setVideoPreviewFallbackStage(1);
+      void readBlobAsDataUrl(videoFile, videoPreviewMime)
+        .then((dataUrl) => {
+          setVideoPreviewUrl(dataUrl);
+        })
+        .catch(() => {
+          setVideoPreviewFallbackStage(2);
+          setVideoPreviewError(true);
+        });
+      return;
+    }
+    setVideoPreviewFallbackStage(2);
+    setVideoPreviewError(true);
+  };
+
+  const togglePreviewPlayPause = () => {
+    const vid = previewVideoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
+      void vid.play().then(() => setPreviewPaused(false)).catch(() => {});
+    } else {
+      vid.pause();
+      setPreviewPaused(true);
+    }
   };
 
   const handleUnifiedMediaPick = async (file: File | undefined) => {
@@ -976,7 +1058,7 @@ export function UpdatesPage() {
             includeAudio: true,
             onProgress: (pct) => setUploadPct(pct),
           });
-          if (trimmed) {
+          if (trimmed.ok) {
             vMime = trimmed.mimeType;
             fileToUpload = new File(
               [trimmed.blob],
@@ -991,12 +1073,19 @@ export function UpdatesPage() {
         }
 
         payload.mediaMimeType = vMime;
-        if (fileToUpload.size <= MAX_INLINE_FILE_BYTES) {
-          setUploadStatusLabel('Uploading…');
+        let inlineSaved = false;
+        if (fileToUpload.size <= MAX_INLINE_STORY_VIDEO_BYTES) {
+          setUploadStatusLabel('Preparing video…');
           setUploadPct(80);
-          payload.videoUrl = await readBlobAsDataUrl(fileToUpload, vMime);
-          setUploadPct(100);
-        } else {
+          const inlineUrl = await readBlobAsDataUrl(fileToUpload, vMime);
+          if (inlineUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
+            payload.videoUrl = inlineUrl;
+            inlineSaved = true;
+            setUploadPct(100);
+          }
+        }
+
+        if (!inlineSaved) {
           setUploadStatusLabel('Uploading video…');
           try {
             const uploadedVideo = await uploadMediaToStorage(storyId, fileToUpload, vMime);
@@ -1006,25 +1095,51 @@ export function UpdatesPage() {
             if (!isStorageUnavailableError(storageErr)) {
               throw storageErr;
             }
-            // Cloud Storage not ready: trim to <= 30s AND compress to fit inside inline Firestore limit
-            setUploadStatusLabel(needsTrim ? 'Trimming & compressing…' : 'Compressing video…');
-            setUploadPct(10);
-            const compressed = await trimAndCompressVideo(videoFile, {
-              maxDurationSec: MAX_STORY_VIDEO_SECONDS,
-              maxBytes: MAX_INLINE_FILE_BYTES,
-              maxDim: 360,
-              fps: 15,
-              includeAudio: false,
-              onProgress: (pct) => setUploadPct(pct),
-            });
-            if (compressed) {
-              payload.mediaMimeType = compressed.mimeType;
-              payload.durationSec = compressed.durationSec;
-              payload.videoUrl = await readBlobAsDataUrl(compressed.blob, compressed.mimeType);
-              setUploadPct(100);
-            } else {
+            // Cloud Storage not ready: run multi-pass trim & compress to fit inline Firestore limit
+            const passes = [
+              { maxDim: 480, fps: 18, bitrateFactor: 0.68, includeAudio: videoDurationSec > 0 && videoDurationSec <= 12, label: 'Optimizing video…' },
+              { maxDim: 360, fps: 14, bitrateFactor: 0.5, includeAudio: false, label: 'Compressing video…' },
+              { maxDim: 280, fps: 12, bitrateFactor: 0.36, includeAudio: false, label: 'Compressing further…' },
+            ];
+            let lastReason: 'unsupported' | 'decode_error' | 'too_large' = 'too_large';
+            for (const pass of passes) {
+              setUploadStatusLabel(needsTrim ? 'Trimming & optimizing…' : pass.label);
+              setUploadPct(12);
+              const compressed = await trimAndCompressVideo(videoFile, {
+                maxDurationSec: MAX_STORY_VIDEO_SECONDS,
+                maxBytes: MAX_INLINE_STORY_VIDEO_BYTES,
+                maxDim: pass.maxDim,
+                fps: pass.fps,
+                bitrateFactor: pass.bitrateFactor,
+                includeAudio: pass.includeAudio,
+                onProgress: (pct) => setUploadPct(pct),
+              });
+              if (compressed.ok) {
+                const compressedDataUrl = await readBlobAsDataUrl(compressed.blob, compressed.mimeType);
+                if (compressedDataUrl.length <= MAX_INLINE_STORY_VIDEO_DATA_URL_CHARS) {
+                  payload.mediaMimeType = compressed.mimeType;
+                  payload.durationSec = compressed.durationSec;
+                  payload.videoUrl = compressedDataUrl;
+                  inlineSaved = true;
+                  setUploadPct(100);
+                  break;
+                }
+                lastReason = 'too_large';
+              } else {
+                lastReason = compressed.reason;
+                if (compressed.reason === 'decode_error' || compressed.reason === 'unsupported') {
+                  break;
+                }
+              }
+            }
+            if (!inlineSaved) {
+              if (lastReason === 'decode_error') {
+                throw new Error(
+                  `This browser could not decode "${videoFile.name}" (${formatFileSize(videoFile.size)}) to compress it. Export it as standard H.264 MP4 or enable Firebase Storage for direct upload.`,
+                );
+              }
               throw new Error(
-                `This video (${formatFileSize(videoFile.size)}${videoDurationSec > 0 ? `, ${formatClipDuration(videoDurationSec)}` : ''}) could not fit without cloud video storage enabled. Try enabling Firebase Storage or pick a lighter clip.`,
+                `This video (${formatFileSize(videoFile.size)}${videoDurationSec > 0 ? `, ${formatClipDuration(videoDurationSec)}` : ''}) exceeds the free inline limit without Firebase Storage enabled. Try a shorter clip or enable Firebase Storage in Firebase Console.`,
               );
             }
           }
@@ -1132,7 +1247,7 @@ export function UpdatesPage() {
         )}
         {s.storyType === 'video' && s.videoUrl && (
           <video
-            src={s.videoUrl}
+            src={s.videoUrl.startsWith('data:') ? s.videoUrl : `${s.videoUrl}${s.videoUrl.includes('#') ? '' : '#t=0.001'}`}
             muted
             playsInline
             preload="metadata"
@@ -1422,15 +1537,123 @@ export function UpdatesPage() {
       )}
 
       {showCreate && createStep === 'compose' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/92 sm:p-4 sm:backdrop-blur-md">
           <form
             onSubmit={handleCreateStory}
             role="dialog"
             aria-modal="true"
-            className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl"
+            aria-label={storyType === 'image' ? 'Photo Update Preview' : storyType === 'video' ? 'Video Update Preview' : 'Text Update'}
+            style={
+              storyType === 'text'
+                ? { background: STORY_BACKGROUNDS[0].backgroundCss }
+                : undefined
+            }
+            className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-black text-white sm:h-[90dvh] sm:max-h-[760px] sm:max-w-[420px] sm:rounded-3xl sm:border sm:border-white/15 sm:shadow-2xl"
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
+            {/* Full-bleed WhatsApp / Instagram-style live media canvas */}
+            {storyType === 'image' && imageDataUrl && (
+              <>
+                <img
+                  src={imageDataUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-2xl"
+                />
+                <img
+                  src={imageDataUrl}
+                  alt="Selected photo preview"
+                  className="absolute inset-0 h-full w-full object-contain"
+                />
+              </>
+            )}
+
+            {storyType === 'video' && videoPreviewUrl && !videoPreviewError && (
+              <div
+                onClick={togglePreviewPlayPause}
+                className="absolute inset-0 flex cursor-pointer items-center justify-center bg-black"
+              >
+                <video
+                  ref={previewVideoRef}
+                  key={`${videoPreviewFallbackStage}_${videoPreviewUrl}`}
+                  autoPlay
+                  loop
+                  muted={previewMuted}
+                  playsInline
+                  preload="auto"
+                  onLoadedMetadata={(e) => {
+                    const vid = e.currentTarget;
+                    if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                      setVideoDurationSec(vid.duration);
+                    }
+                  }}
+                  onPlay={() => setPreviewPaused(false)}
+                  onPause={() => setPreviewPaused(true)}
+                  onTimeUpdate={(e) => {
+                    if (e.currentTarget.currentTime >= MAX_STORY_VIDEO_SECONDS) {
+                      e.currentTarget.currentTime = 0;
+                    }
+                  }}
+                  onError={handlePreviewVideoError}
+                  className="h-full w-full object-contain"
+                >
+                  <source src={videoPreviewUrl} type={videoPreviewMime} />
+                  <source src={videoPreviewUrl} />
+                </video>
+                {previewPaused && (
+                  <span className="pointer-events-none flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md">
+                    <Play className="ml-1 h-7 w-7 fill-current" />
+                  </span>
+                )}
+              </div>
+            )}
+
+            {storyType === 'video' && (!videoPreviewUrl || videoPreviewError) && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#09120D] px-8 text-center">
+                <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white/10 text-[#39E879]">
+                  <Video className="h-8 w-8" />
+                </span>
+                <p className="max-w-full truncate text-sm font-semibold text-white">
+                  {videoFile?.name || 'No video selected'}
+                </p>
+                <p className="text-xs leading-relaxed text-white/70">
+                  {videoPreviewError
+                    ? 'This video codec (such as HEVC/H.265) cannot be previewed in this browser. Pick a standard H.264 MP4/WebM clip to see the live preview.'
+                    : 'Tap below to choose a video clip for your 24-hour update.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => mediaInputRef.current?.click()}
+                  className="mt-1 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#39E879] px-5 text-xs font-bold text-[#080D0B]"
+                >
+                  <ImageIcon className="h-4 w-4" />
+                  Choose Another Video
+                </button>
+              </div>
+            )}
+
+            {storyType === 'image' && !imageDataUrl && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#09120D] px-8 text-center">
+                <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white/10 text-[#39E879]">
+                  <ImageIcon className="h-8 w-8" />
+                </span>
+                <p className="text-sm font-semibold text-white">Select a photo</p>
+                <button
+                  type="button"
+                  onClick={() => mediaInputRef.current?.click()}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#39E879] px-5 text-xs font-bold text-[#080D0B]"
+                >
+                  Choose Photo
+                </button>
+              </div>
+            )}
+
+            {/* Top & bottom gradient scrims for crisp legibility over any media */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-[1] h-28 bg-gradient-to-b from-black/75 via-black/35 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-52 bg-gradient-to-t from-black/88 via-black/50 to-transparent" />
+
+            {/* Floating Top Toolbar */}
+            <div className="relative z-10 flex items-center justify-between gap-2 px-3.5 pt-4 sm:px-4">
+              <div className="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -1438,187 +1661,149 @@ export function UpdatesPage() {
                     setCreateStep('choose');
                   }}
                   aria-label="Back"
-                  className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition hover:bg-black/65"
                 >
-                  <ChevronLeft className="h-4 w-4" />
+                  <ChevronLeft className="h-5 w-5" />
                 </button>
-                <h2 className="font-display text-lg font-bold">
-                  {storyType === 'image' ? 'Photo Update' : storyType === 'video' ? 'Video Update' : 'Text Update'}
-                </h2>
+                <div className="min-w-0">
+                  <p className="truncate font-display text-sm font-bold leading-tight text-white drop-shadow">
+                    {storyType === 'image' ? 'Photo Update' : storyType === 'video' ? 'Video Update' : 'Text Update'}
+                  </p>
+                  {storyType === 'video' && videoFile && (
+                    <p className="flex items-center gap-1.5 truncate font-mono-tabular text-[11px] text-white/80 drop-shadow">
+                      <span>{formatFileSize(videoFile.size)}</span>
+                      {videoDurationSec > 0 && <span>· {formatClipDuration(videoDurationSec)}</span>}
+                      {videoDurationSec > MAX_STORY_VIDEO_SECONDS + 0.25 && (
+                        <span className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#39E879]">
+                          <Scissors className="h-3 w-3" /> 0:30
+                        </span>
+                      )}
+                    </p>
+                  )}
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCreate(false);
-                  resetCreateForm();
-                }}
-                aria-label="Close"
-                className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {(storyType === 'image' || storyType === 'video') && (
+                  <button
+                    type="button"
+                    onClick={() => mediaInputRef.current?.click()}
+                    title="Change photo or video"
+                    aria-label="Change photo or video"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-black/45 px-3 text-xs font-semibold text-white backdrop-blur-md transition hover:bg-black/65"
+                  >
+                    <ImageIcon className="h-4 w-4 text-[#39E879]" />
+                    <span className="hidden xs:inline">Change</span>
+                  </button>
+                )}
+                {storyType === 'video' && videoPreviewUrl && !videoPreviewError && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMuted((m) => !m)}
+                    aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'}
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition hover:bg-black/65"
+                  >
+                    {previewMuted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4" />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreate(false);
+                    resetCreateForm();
+                  }}
+                  aria-label="Close"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition hover:bg-black/65"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
-            {storyType === 'image' && (
-              <div className="space-y-2.5">
-                {imageDataUrl ? (
-                  <div className="relative overflow-hidden rounded-2xl border border-[var(--border)] bg-black">
-                    <img src={imageDataUrl} alt="Selected preview" className="max-h-72 w-full object-contain" />
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => mediaInputRef.current?.click()}
-                    className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text-muted)] hover:border-[var(--accent)]"
-                  >
-                    <ImageIcon className="h-7 w-7" />
-                    <span>Tap to select a photo</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => mediaInputRef.current?.click()}
-                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2 text-xs font-semibold hover:border-[var(--accent)]"
-                >
-                  Change Photo / Video
-                </button>
-              </div>
-            )}
+            {/* Center Area: Text composer OR live caption preview floating on media */}
+            <div className="relative z-10 flex flex-1 flex-col justify-center px-6">
+              {storyType === 'text' ? (
+                <textarea
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="Type your update…"
+                  maxLength={STORY_TEXT_MAX}
+                  rows={5}
+                  autoFocus
+                  className="w-full resize-none bg-transparent text-center font-display text-2xl font-extrabold leading-snug text-white placeholder:text-white/50 focus:outline-none sm:text-3xl"
+                />
+              ) : text.trim() ? (
+                <div className="pointer-events-none mt-auto pb-3 text-center">
+                  <p className="inline-block max-w-full rounded-xl bg-black/55 px-4 py-2 text-sm font-medium leading-snug text-white backdrop-blur-sm">
+                    {text}
+                  </p>
+                </div>
+              ) : null}
+            </div>
 
-            {storyType === 'video' && (
-              <div className="space-y-2.5">
-                {videoPreviewUrl && !videoPreviewError ? (
-                  <div className="relative overflow-hidden rounded-2xl border border-[var(--border)] bg-black">
-                    <video
-                      key={videoPreviewUrl}
-                      src={videoPreviewUrl}
-                      controls
-                      muted
-                      playsInline
-                      preload="metadata"
-                      onLoadedMetadata={(e) => {
-                        const vid = e.currentTarget;
-                        if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                          setVideoDurationSec(vid.duration);
-                          try {
-                            if (vid.currentTime === 0) vid.currentTime = Math.min(0.1, vid.duration / 10);
-                          } catch {
-                            // ignore seek errors on streaming blobs
-                          }
-                        }
-                      }}
-                      onTimeUpdate={(e) => {
-                        if (e.currentTarget.currentTime >= MAX_STORY_VIDEO_SECONDS) {
-                          e.currentTarget.pause();
-                          e.currentTarget.currentTime = 0;
-                        }
-                      }}
-                      onError={() => setVideoPreviewError(true)}
-                      className="max-h-72 w-full bg-black object-contain"
+            {/* Floating Bottom Controls (WhatsApp / Instagram Status style) */}
+            <div className="relative z-10 space-y-2.5 px-3.5 pb-safe pb-4 sm:px-4">
+              {createError && (
+                <p role="alert" className="rounded-xl border border-rose-400/35 bg-rose-950/85 px-3.5 py-2.5 text-xs leading-relaxed text-rose-100 backdrop-blur-md">
+                  {createError}
+                </p>
+              )}
+
+              {creating && (
+                <div className="space-y-1.5 rounded-xl bg-black/60 px-3.5 py-2.5 backdrop-blur-md">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-white">
+                    <span>{uploadStatusLabel || 'Publishing…'}</span>
+                    {uploadPct > 0 && <span className="font-mono-tabular text-[#39E879]">{uploadPct}%</span>}
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                    <div
+                      className="h-full rounded-full bg-[#39E879] transition-[width] duration-150"
+                      style={{ width: `${Math.max(8, uploadPct)}%` }}
                     />
                   </div>
-                ) : videoPreviewUrl && videoPreviewError ? (
-                  <div className="flex h-40 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-4 text-center">
-                    <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--accent)]">
-                      <Video className="h-5 w-5" />
-                    </span>
-                    <p className="max-w-full truncate text-xs font-semibold text-[var(--text)]">
-                      {videoFile?.name || 'Selected video'}
-                    </p>
-                    <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                      Preview isn&apos;t supported for this video format on your browser. Use a standard MP4/WebM clip for best playback.
-                    </p>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => mediaInputRef.current?.click()}
-                    className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--text-muted)] hover:border-[var(--accent)]"
-                  >
-                    <Video className="h-7 w-7" />
-                    <span>Tap to select a video</span>
-                  </button>
-                )}
+                </div>
+              )}
 
-                {videoFile && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[var(--text-muted)]">
-                    <span className="font-mono-tabular">
-                      {formatFileSize(videoFile.size)}
-                      {videoDurationSec > 0 ? ` · ${formatClipDuration(videoDurationSec)}` : ''}
-                    </span>
-                    {videoDurationSec > MAX_STORY_VIDEO_SECONDS + 0.25 ? (
-                      <span className="inline-flex items-center gap-1 font-medium text-[var(--accent)]">
-                        <Scissors className="h-3 w-3" aria-hidden="true" />
-                        Auto-cuts at 0:30
-                      </span>
-                    ) : videoFile.size > MAX_INLINE_FILE_BYTES ? (
-                      <span className="text-amber-400">
-                        Auto-optimizes for upload
-                      </span>
-                    ) : null}
-                  </div>
-                )}
+              {storyType !== 'text' && (
+                <input
+                  type="text"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="Add a caption…"
+                  maxLength={STORY_TEXT_MAX}
+                  className="min-h-[46px] w-full rounded-full border border-white/25 bg-black/55 px-4 text-sm text-white placeholder:text-white/65 backdrop-blur-md focus:border-[#39E879] focus:outline-none"
+                />
+              )}
 
+              <div className="flex items-center justify-between gap-2.5">
                 <button
                   type="button"
-                  onClick={() => mediaInputRef.current?.click()}
-                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2 text-xs font-semibold hover:border-[var(--accent)]"
+                  onClick={() => setPrivacyModalTarget({ mode: 'compose' })}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-white/25 bg-black/55 px-4 text-xs font-semibold text-white backdrop-blur-md transition hover:border-[#39E879]"
                 >
-                  Change Photo / Video
+                  {(() => {
+                    const Icon = getAudienceIcon(composePrivacy.audience);
+                    return <Icon className="h-4 w-4 text-[#39E879]" aria-hidden="true" />;
+                  })()}
+                  <span>
+                    {getAudienceSummary(
+                      composePrivacy.audience,
+                      composePrivacy.allowedUids.length,
+                      composePrivacy.excludedUids.length,
+                    )}
+                  </span>
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-[#39E879] px-6 text-sm font-bold text-[#080D0B] shadow-lg transition hover:bg-[#2DD66B] disabled:opacity-60"
+                >
+                  <span>{creating ? 'Sending…' : 'Publish'}</span>
+                  <Send className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
-            )}
-
-            <textarea
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder={storyType === 'text' ? 'Write your update…' : 'Add a caption (optional)…'}
-              maxLength={STORY_TEXT_MAX}
-              rows={storyType === 'text' ? 5 : 2}
-              autoFocus={storyType === 'text'}
-              className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-            />
-
-            {/* Per-update View Privacy selector */}
-            <button
-              type="button"
-              onClick={() => setPrivacyModalTarget({ mode: 'compose' })}
-              className="flex min-h-[42px] w-full items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-xs transition hover:border-[var(--accent)]"
-            >
-              <span className="flex items-center gap-2 font-medium text-[var(--text-muted)]">
-                {(() => {
-                  const Icon = getAudienceIcon(composePrivacy.audience);
-                  return <Icon className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />;
-                })()}
-                Who can see
-              </span>
-              <span className="inline-flex items-center gap-1 font-semibold text-[var(--text)]">
-                {getAudienceSummary(
-                  composePrivacy.audience,
-                  composePrivacy.allowedUids.length,
-                  composePrivacy.excludedUids.length,
-                )}
-                <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              </span>
-            </button>
-
-            {createError && (
-              <p role="alert" className="rounded-lg bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger)]">
-                {createError}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={creating}
-              className="min-h-[44px] w-full rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
-              {creating
-                ? uploadPct > 0
-                  ? `${uploadStatusLabel || 'Uploading…'} ${uploadPct}%`
-                  : uploadStatusLabel || 'Publishing…'
-                : 'Publish'}
-            </button>
+            </div>
           </form>
         </div>
       )}
