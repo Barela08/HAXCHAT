@@ -177,6 +177,13 @@ export function ChatsPage() {
   const [rowRequestBusyId, setRowRequestBusyId] = useState<string | null>(null);
   const [showClearChatConfirm, setShowClearChatConfirm] = useState(false);
   const [clearingChat, setClearingChat] = useState(false);
+  const [rowProfileChat, setRowProfileChat] = useState<UserChatMeta | null>(null);
+  const [rowActionChat, setRowActionChat] = useState<UserChatMeta | null>(null);
+  const [deleteChatTarget, setDeleteChatTarget] = useState<UserChatMeta | null>(null);
+  const [deletingChat, setDeletingChat] = useState(false);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
 
   // New chat modal
   const [showNewChat, setShowNewChat] = useState(false);
@@ -722,6 +729,144 @@ export function ChatsPage() {
     } finally {
       if (target) setRowRequestBusyId(null);
       else setRequestBusy(false);
+    }
+  };
+
+  const getRowRequestState = (
+    convId: string,
+  ): 'accepted' | 'pending_incoming' | 'pending_outgoing' | 'declined' => {
+    const conv = convMap[convId] ?? (convId === activeConvId ? activeConv : null);
+    const status = conv?.requestStatus ?? 'accepted';
+    if (status === 'declined') return 'declined';
+    if (status === 'pending') {
+      if (conv?.requestInitiatorUid === uid) return 'pending_outgoing';
+      if (conv?.requestInitiatorUid) return 'pending_incoming';
+    }
+    return 'accepted';
+  };
+
+  const handleResendRequest = async (target?: UserChatMeta) => {
+    const chat = target || activeChat;
+    if (!chat || !uid) return;
+    const convId = chat.conversationId;
+    if (target) setRowRequestBusyId(convId);
+    else setRequestBusy(true);
+    setComposerError(null);
+    try {
+      const myBlockSnap = await getDoc(doc(db, 'users', uid, 'blocks', chat.peerUid));
+      if (myBlockSnap.exists()) {
+        const msg = `Unblock @${chat.peerUsername} first to send a message request again.`;
+        notify(msg);
+        if (!target) setComposerError(msg);
+        return;
+      }
+      await updateDoc(doc(db, 'conversations', convId), {
+        requestStatus: 'pending',
+        requestInitiatorUid: uid,
+        initiatorMessageCount: 0,
+        updatedAt: serverTimestamp(),
+      });
+      notify(`Message request sent again to @${chat.peerUsername}.`);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      const msg =
+        code === 'permission-denied'
+          ? `Unable to send request — you may be blocked by @${chat.peerUsername}.`
+          : err instanceof Error
+            ? err.message
+            : 'Unable to send message request again.';
+      notify(msg);
+      if (!target) setComposerError(msg);
+    } finally {
+      if (target) setRowRequestBusyId(null);
+      else setRequestBusy(false);
+    }
+  };
+
+  const handleDeleteChat = async (target: UserChatMeta) => {
+    if (!uid) return;
+    setDeletingChat(true);
+    try {
+      await deleteDoc(doc(db, 'users', uid, 'chats', target.conversationId));
+      if (isChatLocked(target.conversationId)) {
+        removeLockedChat(target.conversationId);
+      }
+      if (activeConvId === target.conversationId) {
+        navigate('/app/chats');
+      }
+      setDeleteChatTarget(null);
+      setRowActionChat(null);
+      setRowProfileChat(null);
+      setShowPeerProfile(false);
+      notify('Chat deleted.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to delete chat.');
+    } finally {
+      setDeletingChat(false);
+    }
+  };
+
+  const handleToggleRowLock = (target: UserChatMeta) => {
+    const convId = target.conversationId;
+    const label = resolveName(target.peerUid, target.peerDisplayName);
+    const locked = isChatLocked(convId);
+    if (locked) {
+      openVerifyModal({
+        title: 'Unlock chat',
+        subtitle: `Remove lock from ${label} and move it back to Chats.`,
+        confirmLabel: 'Unlock Chat',
+        onSuccess: () => {
+          removeLockedChat(convId);
+          notify('Chat unlocked and moved back to Chats.');
+        },
+      });
+    } else if (!hasPasscode) {
+      openSetupModal({
+        purpose: 'chat_lock',
+        chatIdToLock: convId,
+        chatName: label,
+        onSuccess: () => {
+          if (activeConvId === convId) navigate('/app/chats');
+          notify('Chat locked! Open "Locked chats" to view it.');
+        },
+      });
+    } else {
+      addLockedChat(convId);
+      if (activeConvId === convId) navigate('/app/chats');
+      notify('Chat locked! Open "Locked chats" to view it.');
+    }
+  };
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    };
+  }, []);
+
+  const handleRowPointerDown = (chat: UserChatMeta, clientX: number, clientY: number) => {
+    longPressFiredRef.current = false;
+    clearLongPress();
+    longPressStartRef.current = { x: clientX, y: clientY };
+    longPressTimerRef.current = setTimeout(() => {
+      longPressFiredRef.current = true;
+      longPressTimerRef.current = null;
+      setRowActionChat(chat);
+    }, 500);
+  };
+
+  const handleRowPointerMove = (clientX: number, clientY: number) => {
+    const start = longPressStartRef.current;
+    if (!start) return;
+    if (Math.hypot(clientX - start.x, clientY - start.y) > 10) {
+      clearLongPress();
     }
   };
 
@@ -1893,31 +2038,73 @@ export function ChatsPage() {
               )}
               {visibleChats.map((c) => {
                 const isSelected = c.conversationId === activeConvId;
-                const rowConv = convMap[c.conversationId];
-                const isRowRecipientPending =
-                  rowConv?.requestStatus === 'pending' &&
-                  Boolean(rowConv.requestInitiatorUid) &&
-                  rowConv.requestInitiatorUid !== uid;
+                const rowReqState = getRowRequestState(c.conversationId);
+                const isRowRecipientPending = rowReqState === 'pending_incoming';
+                const isRowDeclined = rowReqState === 'declined';
+                const isRowLocked = lockedChatIds.includes(c.conversationId);
+                const hideLockedPreview = isRowLocked && !isChatUnlockedInSession(c.conversationId);
                 const isRowBusy = rowRequestBusyId === c.conversationId;
+                const displayName = resolveName(c.peerUid, c.peerDisplayName);
                 return (
-                  <li key={c.conversationId} className="border-b border-[var(--border-subtle)]">
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/app/chats/${c.conversationId}`)}
-                      className={`flex w-full items-center gap-3 px-4 py-3 text-left transition ${
-                        isSelected ? 'bg-[var(--surface-2)]' : 'hover:bg-[var(--surface-2)]/60'
-                      }`}
+                  <li
+                    key={c.conversationId}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      clearLongPress();
+                      setRowActionChat(c);
+                    }}
+                    className={`border-b border-[var(--border-subtle)] transition select-none ${
+                      isSelected ? 'bg-[var(--surface-2)]' : 'hover:bg-[var(--surface-2)]/60'
+                    }`}
+                  >
+                    <div
+                      onPointerDown={(e) => {
+                        if (e.pointerType === 'mouse' && e.button !== 0) return;
+                        handleRowPointerDown(c, e.clientX, e.clientY);
+                      }}
+                      onPointerMove={(e) => handleRowPointerMove(e.clientX, e.clientY)}
+                      onPointerUp={clearLongPress}
+                      onPointerCancel={clearLongPress}
+                      onPointerLeave={clearLongPress}
+                      className="flex w-full items-center gap-2.5 px-3 py-2.5 sm:px-4"
                     >
-                      <Avatar name={resolveName(c.peerUid, c.peerDisplayName)} photoURL={c.peerPhotoURL} size="md" />
-                      <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          clearLongPress();
+                          setRowProfileChat(c);
+                        }}
+                        aria-label={`View ${displayName}'s profile`}
+                        title={`View ${displayName}'s profile`}
+                        className="shrink-0 rounded-full ring-2 ring-transparent transition hover:ring-[var(--accent)]/60 focus-visible:outline-none focus-visible:ring-[var(--accent)]"
+                      >
+                        <Avatar name={displayName} photoURL={c.peerPhotoURL} size="md" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (longPressFiredRef.current) {
+                            longPressFiredRef.current = false;
+                            return;
+                          }
+                          navigate(`/app/chats/${c.conversationId}`);
+                        }}
+                        className="min-w-0 flex-1 py-0.5 text-left"
+                      >
                         <div className="flex items-center justify-between gap-2">
                           <span className="flex min-w-0 items-center gap-1.5">
                             <span className="truncate text-sm font-semibold text-[var(--text)]">
-                              {resolveName(c.peerUid, c.peerDisplayName)}
+                              {displayName}
                             </span>
                             {isRowRecipientPending && (
                               <span className="shrink-0 rounded-md bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
                                 Request
+                              </span>
+                            )}
+                            {isRowDeclined && (
+                              <span className="shrink-0 rounded-md bg-[var(--danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--danger)]">
+                                Declined
                               </span>
                             )}
                           </span>
@@ -1927,23 +2114,36 @@ export function ChatsPage() {
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
                           <p className="truncate text-xs text-[var(--text-muted)]">
-                            {c.lastMessageText || `@${c.peerUsername}`}
+                            {hideLockedPreview ? 'Locked chat' : c.lastMessageText || `@${c.peerUsername}`}
                           </p>
                           <span className="flex shrink-0 items-center gap-1.5">
-                            {lockedChatIds.includes(c.conversationId) && (
+                            {isRowLocked && (
                               <Lock className="h-3 w-3 text-[var(--accent)]" aria-label="Locked" />
                             )}
                             {c.pinned && <Pin className="h-3 w-3 text-[var(--text-muted)]" aria-label="Pinned" />}
                             {c.muted && <VolumeX className="h-3 w-3 text-[var(--text-muted)]" aria-label="Muted" />}
-                            {c.unreadCount > 0 && (
+                            {c.unreadCount > 0 && !hideLockedPreview && (
                               <span className="font-mono-tabular inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-fg)]">
                                 {c.unreadCount}
                               </span>
                             )}
                           </span>
                         </div>
-                      </div>
-                    </button>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          clearLongPress();
+                          setRowActionChat(c);
+                        }}
+                        aria-label={`More options for ${displayName}`}
+                        title="Chat options"
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--text)]"
+                      >
+                        <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
                     {isRowRecipientPending && (
                       <div className="flex items-center gap-2 px-4 pb-3 pl-[68px]">
                         <button
@@ -2027,6 +2227,14 @@ export function ChatsPage() {
               >
                 <Unlock className="h-4 w-4" />
                 Unlock Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPeerProfile(true)}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 text-sm font-semibold hover:bg-[var(--surface-2)]"
+              >
+                <User className="h-4 w-4" aria-hidden="true" />
+                View Profile
               </button>
               <button
                 type="button"
@@ -2270,8 +2478,19 @@ export function ChatsPage() {
               )}
 
               {!isBlocked && isDeclined && (
-                <div className="mx-auto mb-4 max-w-lg rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-center text-xs text-[var(--text-muted)]">
-                  This message request was declined.
+                <div className="mx-auto mb-4 max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-center">
+                  <p className="text-xs font-medium text-[var(--text-muted)]">
+                    This message request was declined.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={requestBusy}
+                    onClick={() => void handleResendRequest()}
+                    className="mt-3 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    Send Request Again
+                  </button>
                 </div>
               )}
 
@@ -2937,17 +3156,207 @@ export function ChatsPage() {
         </div>
       )}
 
-      {/* Peer Profile Modal */}
+      {/* Peer Profile Modal (active conversation) */}
       {showPeerProfile && activeChat && (
         <UserProfileModal
           uid={activeChat.peerUid}
           fallbackName={peerProfile?.displayName || activeChat.peerDisplayName}
           fallbackUsername={activeChat.peerUsername}
           fallbackPhotoURL={peerProfile?.photoURL || activeChat.peerPhotoURL}
+          requestState={getRowRequestState(activeChat.conversationId)}
+          isLocked={activeChatIsLocked}
           onClose={() => setShowPeerProfile(false)}
           onVoiceCall={() => handleCallNavigation('voice')}
           onVideoCall={() => handleCallNavigation('video')}
+          onAcceptRequest={() => void handleAcceptRequest(activeChat)}
+          onResendRequest={() => void handleResendRequest(activeChat)}
+          onToggleLock={() => handleToggleRowLock(activeChat)}
+          onDeleteChat={() => setDeleteChatTarget(activeChat)}
         />
+      )}
+
+      {/* Row Profile Modal (opened by tapping avatar in Chats or Locked Chats list) */}
+      {rowProfileChat && (
+        <UserProfileModal
+          uid={rowProfileChat.peerUid}
+          fallbackName={resolveName(rowProfileChat.peerUid, rowProfileChat.peerDisplayName)}
+          fallbackUsername={rowProfileChat.peerUsername}
+          fallbackPhotoURL={rowProfileChat.peerPhotoURL}
+          requestState={getRowRequestState(rowProfileChat.conversationId)}
+          isLocked={isChatLocked(rowProfileChat.conversationId)}
+          onClose={() => setRowProfileChat(null)}
+          onMessage={() => navigate(`/app/chats/${rowProfileChat.conversationId}`)}
+          onAcceptRequest={() => void handleAcceptRequest(rowProfileChat)}
+          onResendRequest={() => void handleResendRequest(rowProfileChat)}
+          onToggleLock={() => handleToggleRowLock(rowProfileChat)}
+          onDeleteChat={() => setDeleteChatTarget(rowProfileChat)}
+        />
+      )}
+
+      {/* Chat Row Quick Actions Menu (long-press, right-click, or options button) */}
+      {rowActionChat && (() => {
+        const reqState = getRowRequestState(rowActionChat.conversationId);
+        const locked = isChatLocked(rowActionChat.conversationId);
+        const rowBusy = rowRequestBusyId === rowActionChat.conversationId;
+        const label = resolveName(rowActionChat.peerUid, rowActionChat.peerDisplayName);
+        return (
+          <div
+            className="fixed inset-0 z-[105] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            onClick={() => setRowActionChat(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Options for ${label}`}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-t-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl sm:rounded-3xl"
+            >
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <Avatar name={label} photoURL={rowActionChat.peerPhotoURL} size="md" />
+                  <div className="min-w-0">
+                    <p className="truncate font-display text-sm font-bold text-[var(--text)]">{label}</p>
+                    <p className="truncate text-xs text-[var(--text-muted)]">@{rowActionChat.peerUsername}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRowActionChat(null)}
+                  aria-label="Close options"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = rowActionChat;
+                    setRowActionChat(null);
+                    setRowProfileChat(target);
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)]"
+                >
+                  <User className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+                  View Profile
+                </button>
+
+                {reqState === 'pending_incoming' && (
+                  <button
+                    type="button"
+                    disabled={rowBusy}
+                    onClick={() => {
+                      const target = rowActionChat;
+                      setRowActionChat(null);
+                      void handleAcceptRequest(target);
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl bg-[var(--accent)]/12 px-3.5 text-left text-sm font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/20 disabled:opacity-50"
+                  >
+                    <Check className="h-4 w-4" aria-hidden="true" />
+                    Accept Message Request
+                  </button>
+                )}
+
+                {reqState === 'declined' && (
+                  <button
+                    type="button"
+                    disabled={rowBusy}
+                    onClick={() => {
+                      const target = rowActionChat;
+                      setRowActionChat(null);
+                      void handleResendRequest(target);
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl bg-[var(--accent)]/12 px-3.5 text-left text-sm font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/20 disabled:opacity-50"
+                  >
+                    <Send className="h-4 w-4" aria-hidden="true" />
+                    Send Request Again
+                  </button>
+                )}
+
+                {reqState === 'pending_outgoing' && (
+                  <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-300">
+                    Request sent — waiting for @{rowActionChat.peerUsername} to accept.
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = rowActionChat;
+                    setRowActionChat(null);
+                    handleToggleRowLock(target);
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)]"
+                >
+                  {locked ? (
+                    <Unlock className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  ) : (
+                    <Lock className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  )}
+                  {locked ? 'Unlock Chat' : 'Lock Chat'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = rowActionChat;
+                    setRowActionChat(null);
+                    setDeleteChatTarget(target);
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-sm font-semibold text-[var(--danger)] transition hover:bg-[var(--danger-bg)]"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  Delete Chat
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Delete Chat Confirmation Modal */}
+      {deleteChatTarget && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => !deletingChat && setDeleteChatTarget(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete chat confirmation"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-2xl"
+          >
+            <h3 className="font-display text-lg font-bold text-[var(--text)]">Delete chat?</h3>
+            <p className="mt-2 text-sm text-[var(--text-muted)]">
+              This removes your conversation with{' '}
+              <span className="font-semibold text-[var(--text)]">
+                {resolveName(deleteChatTarget.peerUid, deleteChatTarget.peerDisplayName)}
+              </span>{' '}
+              from your inbox. The other person&apos;s copy won&apos;t be removed.
+            </p>
+            <div className="mt-5 flex gap-2.5">
+              <button
+                type="button"
+                disabled={deletingChat}
+                onClick={() => setDeleteChatTarget(null)}
+                className="min-h-[42px] flex-1 rounded-xl border border-[var(--border)] text-sm font-semibold hover:bg-[var(--surface-2)] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingChat}
+                onClick={() => void handleDeleteChat(deleteChatTarget)}
+                className="min-h-[42px] flex-1 rounded-xl bg-[var(--danger)] text-sm font-semibold text-white disabled:opacity-50"
+              >
+                {deletingChat ? 'Deleting…' : 'Delete Chat'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Share Location / Live Location Modal */}

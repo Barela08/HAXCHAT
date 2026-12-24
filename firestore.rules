@@ -854,6 +854,15 @@ service cloud.firestore {
             && (!('requestInitiatorUid' in existing()) || request.auth.uid != existing().requestInitiatorUid)
             && incoming().diff(existing()).affectedKeys().hasOnly(['requestStatus', 'updatedAt'])
           )
+          || (
+            'requestStatus' in existing()
+            && existing().requestStatus == 'declined'
+            && incoming().requestStatus == 'pending'
+            && incoming().requestInitiatorUid == request.auth.uid
+            && incoming().initiatorMessageCount == 0
+            && !isBlockedBetween(existing().participants[0], existing().participants[1])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['requestStatus', 'requestInitiatorUid', 'initiatorMessageCount', 'updatedAt'])
+          )
         );
 
       match /participants/{uid} {

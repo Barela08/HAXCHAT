@@ -1,9 +1,14 @@
 import { doc, getDoc } from 'firebase/firestore';
 import {
   BadgeCheck,
+  Check,
   ExternalLink,
+  Lock,
   MessageSquare,
   Phone,
+  Send,
+  Trash2,
+  Unlock,
   Video,
   X,
 } from 'lucide-react';
@@ -19,10 +24,16 @@ interface UserProfileModalProps {
   fallbackName?: string;
   fallbackUsername?: string;
   fallbackPhotoURL?: string;
+  requestState?: 'accepted' | 'pending_incoming' | 'pending_outgoing' | 'declined';
+  isLocked?: boolean;
   onClose: () => void;
   onMessage?: (profile: { uid: string; username: string; displayName: string; photoURL?: string }) => void;
   onVoiceCall?: (profile: { uid: string; username: string; displayName: string; photoURL?: string }) => void;
   onVideoCall?: (profile: { uid: string; username: string; displayName: string; photoURL?: string }) => void;
+  onAcceptRequest?: () => void;
+  onResendRequest?: () => void;
+  onToggleLock?: () => void;
+  onDeleteChat?: () => void;
 }
 
 export function UserProfileModal({
@@ -30,10 +41,16 @@ export function UserProfileModal({
   fallbackName,
   fallbackUsername,
   fallbackPhotoURL,
+  requestState,
+  isLocked,
   onClose,
   onMessage,
   onVoiceCall,
   onVideoCall,
+  onAcceptRequest,
+  onResendRequest,
+  onToggleLock,
+  onDeleteChat,
 }: UserProfileModalProps) {
   const [profile, setProfile] = useState<UserPublicProfile | null>(null);
   const [loading, setLoading] = useState(false);
@@ -139,47 +156,125 @@ export function UserProfileModal({
           )}
 
           {/* Quick Actions */}
-          <div className="mt-5 grid w-full grid-cols-3 gap-2">
-            {onMessage && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onMessage(payload);
-                }}
-                className="flex flex-col items-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--bg)] py-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-              >
-                <MessageSquare className="h-4 w-4" />
-                Message
-              </button>
-            )}
-            {onVoiceCall && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onVoiceCall(payload);
-                }}
-                className="flex flex-col items-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--bg)] py-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-              >
-                <Phone className="h-4 w-4" />
-                Voice
-              </button>
-            )}
-            {onVideoCall && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onVideoCall(payload);
-                }}
-                className="flex flex-col items-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--bg)] py-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-              >
-                <Video className="h-4 w-4" />
-                Video
-              </button>
-            )}
-          </div>
+          {(onMessage || onVoiceCall || onVideoCall) && (
+            <div className="mt-5 grid w-full grid-cols-3 gap-2">
+              {onMessage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onMessage(payload);
+                  }}
+                  className="flex flex-col items-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--bg)] py-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  <MessageSquare className="h-4 w-4" />
+                  Message
+                </button>
+              )}
+              {onVoiceCall && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onVoiceCall(payload);
+                  }}
+                  className="flex flex-col items-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--bg)] py-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  <Phone className="h-4 w-4" />
+                  Voice
+                </button>
+              )}
+              {onVideoCall && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onVideoCall(payload);
+                  }}
+                  className="flex flex-col items-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--bg)] py-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  <Video className="h-4 w-4" />
+                  Video
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Chat Management Actions (Request, Lock/Unlock, Delete Chat) */}
+          {(onAcceptRequest || onResendRequest || onToggleLock || onDeleteChat || requestState === 'pending_outgoing') && (
+            <div className="mt-3 flex w-full flex-col gap-2">
+              {requestState === 'pending_incoming' && onAcceptRequest && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onAcceptRequest();
+                  }}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+                >
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  Accept Message Request
+                </button>
+              )}
+              {requestState === 'declined' && onResendRequest && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onResendRequest();
+                  }}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+                >
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                  Send Request Again
+                </button>
+              )}
+              {requestState === 'pending_outgoing' && (
+                <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-300">
+                  Request sent — waiting for @{username} to accept.
+                </p>
+              )}
+              {(onToggleLock || onDeleteChat) && (
+                <div className="grid grid-cols-2 gap-2">
+                  {onToggleLock && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onToggleLock();
+                      }}
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    >
+                      {isLocked ? (
+                        <>
+                          <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                          Unlock Chat
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                          Lock Chat
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {onDeleteChat && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onDeleteChat();
+                      }}
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 text-xs font-semibold text-[var(--danger)] transition hover:brightness-110"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Delete Chat
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <Link
             to={`/u/${username}`}
