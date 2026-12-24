@@ -1,7 +1,6 @@
 import { collection, doc, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
 import {
   Ban,
-  Bell,
   BellOff,
   CircleDashed,
   Laptop,
@@ -62,7 +61,6 @@ export function AppShell() {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [banner, setBanner] = useState<HeadsUpBanner | null>(null);
-  const [masterNotifsOn, setMasterNotifsOn] = useState<boolean>(() => isGlobalNotificationsEnabled());
   const [permsModalOpen, setPermsModalOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const seenNotifEventsRef = useRef<Set<string>>(new Set());
@@ -74,12 +72,6 @@ export function AppShell() {
 
   const unreadBgCountRef = useRef(0);
   const baseTitleRef = useRef<string>(typeof document !== 'undefined' ? document.title : 'HAXCHAT');
-
-  useEffect(() => {
-    const onPrefs = () => setMasterNotifsOn(isGlobalNotificationsEnabled());
-    window.addEventListener('haxchat:prefs-updated', onPrefs);
-    return () => window.removeEventListener('haxchat:prefs-updated', onPrefs);
-  }, []);
 
   // Reset unread title badge & clear active chat notification when user returns or opens the chat
   useEffect(() => {
@@ -471,20 +463,6 @@ export function AppShell() {
               </div>
 
               <div className="flex items-center gap-1.5 sm:gap-2">
-                <button
-                  type="button"
-                  onClick={() => setGlobalNotificationsEnabled(!masterNotifsOn)}
-                  aria-label={masterNotifsOn ? 'Turn off notifications' : 'Turn on notifications'}
-                  title={masterNotifsOn ? 'Notifications ON — tap to mute' : 'Notifications OFF — tap to enable'}
-                  className={`flex h-9 w-9 items-center justify-center rounded-xl border transition ${
-                    masterNotifsOn
-                      ? 'border-[var(--border)] text-[var(--accent)] hover:border-[var(--accent)]'
-                      : 'border-[var(--danger)]/40 bg-[var(--danger-bg)] text-[var(--danger)]'
-                  }`}
-                >
-                  {masterNotifsOn ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
-                </button>
-
                 <button
                   type="button"
                   onClick={() => navigate('/app/chats?new=1')}

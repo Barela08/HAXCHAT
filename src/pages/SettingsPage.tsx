@@ -1,17 +1,23 @@
-import { collection, deleteDoc, doc, onSnapshot, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, onSnapshot, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
   Bell,
   BellOff,
+  Bug,
   Copy,
   Download,
   FileText,
   HardDrive,
   Image as ImageIcon,
+  Info,
+  KeyRound,
   Laptop,
+  LifeBuoy,
   Lock,
   LogOut,
+  Mail,
+  MessageSquare,
   MessageSquareWarning,
   Monitor,
   Moon,
@@ -23,6 +29,7 @@ import {
   ScanLine,
   Shield,
   Square,
+  Star,
   Sun,
   Trash2,
   Upload,
@@ -66,10 +73,14 @@ import { checkClientRateLimit, parseHaxchatQrPayload } from '../lib/rateLimit';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   DEFAULT_PRIVACY_SETTINGS,
+  SUPPORT_EMAILS,
+  SUPPORT_PHONE,
+  SUPPORT_PHONE_TEL,
   type BlockEntry,
   type ConsentRecord,
   type NotificationSettings,
   type PrivacySettings,
+  type SupportThread,
   type ThemePreference,
   type UserChatMeta,
   type VisibilityOption,
@@ -114,8 +125,29 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const { section: routeSection } = useParams<{ section?: string }>();
 
-  type SettingsSection = 'account' | 'privacy' | 'security' | 'appearance' | 'notifications' | 'storage' | 'qr' | 'about';
-  const validSections: SettingsSection[] = ['account', 'privacy', 'security', 'appearance', 'notifications', 'storage', 'qr', 'about'];
+  type SettingsSection =
+    | 'account'
+    | 'privacy'
+    | 'permissions'
+    | 'security'
+    | 'appearance'
+    | 'notifications'
+    | 'storage'
+    | 'qr'
+    | 'help'
+    | 'about';
+  const validSections: SettingsSection[] = [
+    'account',
+    'privacy',
+    'permissions',
+    'security',
+    'appearance',
+    'notifications',
+    'storage',
+    'qr',
+    'help',
+    'about',
+  ];
   const initialSection: SettingsSection =
     routeSection && validSections.includes(routeSection as SettingsSection)
       ? (routeSection as SettingsSection)
@@ -318,6 +350,18 @@ export function SettingsPage() {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletePass, setDeletePass] = useState('');
 
+  // Bug Report & Review/Feedback modals
+  const [showBugModal, setShowBugModal] = useState(false);
+  const [bugArea, setBugArea] = useState('Chats & Messaging');
+  const [bugTitle, setBugTitle] = useState('');
+  const [bugDetails, setBugDetails] = useState('');
+  const [submittingBug, setSubmittingBug] = useState(false);
+
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const [feedbackRating, setFeedbackRating] = useState(5);
+  const [feedbackText, setFeedbackText] = useState('');
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+
   const uid = user?.uid || '';
   const hasPasswordProvider = Boolean(user?.providerData.some((p) => p.providerId === 'password'));
   const profileShareUrl = `https://haxchat.nileshbarela.site/u/${profile?.username || ''}`;
@@ -347,8 +391,10 @@ export function SettingsPage() {
   }, [uid]);
 
   useEffect(() => {
-    if (!uid || (section !== 'privacy' && section !== 'notifications')) return;
-    void queryAllPermissions(uid).then(setPermStates);
+    if (!uid || (section !== 'privacy' && section !== 'permissions' && section !== 'notifications')) return;
+    if (section === 'permissions' || section === 'notifications') {
+      void queryAllPermissions(uid).then(setPermStates);
+    }
     if (section === 'privacy') {
       setLoadingConsents(true);
       void fetchConsentHistory(uid)
@@ -669,15 +715,110 @@ export function SettingsPage() {
     }
   };
 
+  const sendSupportTaggedMessage = async (fullText: string) => {
+    if (!user || !profile) throw new Error('Please sign in first.');
+    const rate = checkClientRateLimit('chat_message', user.uid);
+    if (!rate.allowed) throw new Error(rate.message || 'Sending too fast. Please wait a moment.');
+
+    const msgId = `smsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const threadRef = doc(db, 'supportChats', user.uid);
+    const msgRef = doc(db, 'supportChats', user.uid, 'messages', msgId);
+    const snippet = fullText.slice(0, 200);
+    const safeDisplayName = (profile.displayName || profile.username || 'User').slice(0, 60);
+    const safePhoto = (profile.photoURL || '').slice(0, 120000);
+    const existingSnap = await getDoc(threadRef);
+    const batch = writeBatch(db);
+
+    if (!existingSnap.exists()) {
+      batch.set(threadRef, {
+        ownerUid: user.uid,
+        username: profile.username,
+        displayName: safeDisplayName,
+        photoURL: safePhoto,
+        status: 'open',
+        lastMessageText: snippet,
+        lastSenderRole: 'user',
+        adminUnreadCount: 1,
+        userUnreadCount: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const existing = existingSnap.data() as SupportThread;
+      batch.update(threadRef, {
+        displayName: safeDisplayName,
+        photoURL: safePhoto,
+        status: 'open',
+        lastMessageText: snippet,
+        lastSenderRole: 'user',
+        adminUnreadCount: Math.min(9999, (existing.adminUnreadCount || 0) + 1),
+        userUnreadCount: 0,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(msgRef, {
+      messageId: msgId,
+      senderUid: user.uid,
+      senderRole: 'user',
+      senderName: safeDisplayName,
+      text: fullText.slice(0, 2000),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  };
+
+  const handleSubmitBug = async (e: FormEvent) => {
+    e.preventDefault();
+    const title = bugTitle.trim();
+    const details = bugDetails.trim();
+    if (!title || !details) return flash('Please enter both a bug title and description.', true);
+    setSubmittingBug(true);
+    try {
+      const text = `[BUG REPORT]\nArea: ${bugArea}\nTitle: ${title}\n\n${details}`;
+      await sendSupportTaggedMessage(text);
+      setBugTitle('');
+      setBugDetails('');
+      setShowBugModal(false);
+      flash('Bug report sent! You can also follow updates inside HAXCHAT Support in Chats.');
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Could not send bug report right now.', true);
+    } finally {
+      setSubmittingBug(false);
+    }
+  };
+
+  const handleSubmitFeedback = async (e: FormEvent) => {
+    e.preventDefault();
+    const details = feedbackText.trim();
+    if (!details) return flash('Please write a short review or suggestion.', true);
+    setSubmittingFeedback(true);
+    try {
+      const stars = '★'.repeat(feedbackRating) + '☆'.repeat(5 - feedbackRating);
+      const text = `[REVIEW & FEEDBACK ${stars} (${feedbackRating}/5)]\n\n${details}`;
+      await sendSupportTaggedMessage(text);
+      setFeedbackText('');
+      setFeedbackRating(5);
+      setShowFeedbackModal(false);
+      flash('Thank you! Your review & feedback has been sent to HackifyPro.');
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Could not send feedback right now.', true);
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
+
   const navTabs = [
     { id: 'account', label: 'Account', icon: User },
     { id: 'privacy', label: 'Privacy', icon: Shield },
+    { id: 'permissions', label: 'Permissions', icon: KeyRound },
     { id: 'security', label: 'Security', icon: Lock },
     { id: 'appearance', label: 'Appearance', icon: Sun },
     { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'storage', label: 'Storage', icon: HardDrive },
     { id: 'qr', label: 'QR Profile', icon: QrCode },
-    { id: 'about', label: 'About', icon: Download },
+    { id: 'help', label: 'Help & Feedback', icon: LifeBuoy },
+    { id: 'about', label: 'About', icon: Info },
   ] as const;
 
   return (
@@ -982,52 +1123,23 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              {/* Browser Permissions Overview & Re-prompt */}
-              <div className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="font-display text-base font-bold">App Permissions</h2>
-                    <p className="text-xs text-[var(--text-muted)]">
-                      Manage Notifications, Audio/Microphone, Video/Camera, and Contacts access anytime.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setPermsModalOpen(true)}
-                    className="min-h-[38px] shrink-0 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
-                  >
-                    Allow / Manage All
-                  </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+                <div>
+                  <h2 className="font-display text-base font-bold">App Permissions</h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    All Notifications, Camera, Microphone, and Contacts controls live in Permissions.
+                  </p>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {PERMISSION_CATALOG.map((meta) => {
-                    const st = permStates[meta.name];
-                    return (
-                      <div key={meta.name} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-[var(--text)]">{meta.label}</span>
-                          <span
-                            className={`font-mono-tabular font-semibold ${
-                              st === 'granted'
-                                ? 'text-[var(--accent)]'
-                                : st === 'denied'
-                                  ? 'text-[var(--danger)]'
-                                  : 'text-[var(--text-muted)]'
-                            }`}
-                          >
-                            {formatPermissionStateLabel(st)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-[var(--text-muted)]">{meta.whenRequested}</p>
-                        {st === 'denied' && (
-                          <p className="mt-2 rounded-lg bg-[var(--danger-bg)] p-2 text-[11px] text-[var(--danger)]">
-                            {getBrowserPermissionRecoveryGuide(meta.name)}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSection('permissions');
+                    navigate('/app/settings/permissions', { replace: true });
+                  }}
+                  className="min-h-[38px] shrink-0 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  Open Permissions →
+                </button>
               </div>
 
               <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
@@ -1055,6 +1167,114 @@ export function SettingsPage() {
                     ))}
                   </ul>
                 )}
+              </div>
+            </div>
+          )}
+
+          {section === 'permissions' && (
+            <div className="space-y-6">
+              <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-lg font-bold">All App Permissions</h2>
+                    <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                      Manage Notifications, Audio/Microphone, Video/Camera, and Contacts access from one place.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPermsModalOpen(true)}
+                    className="min-h-[40px] shrink-0 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+                  >
+                    Allow / Manage All
+                  </button>
+                </div>
+
+                {/* Master Notification Alerts Toggle */}
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4">
+                  <div className="flex items-center gap-3">
+                    {masterNotifsOn ? (
+                      <Bell className="h-5 w-5 text-[var(--accent)]" />
+                    ) : (
+                      <BellOff className="h-5 w-5 text-[var(--danger)]" />
+                    )}
+                    <div>
+                      <p className="text-sm font-bold text-[var(--text)]">
+                        {masterNotifsOn ? 'All Notification Alerts ON' : 'All Notification Alerts OFF'}
+                      </p>
+                      <p className="text-xs text-[var(--text-muted)]">
+                        Pause or resume sound chimes, heads-up banners, and browser alerts anytime.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !masterNotifsOn;
+                      setMasterNotifsOn(next);
+                      setGlobalNotificationsEnabled(next);
+                      flash(next ? 'Notifications turned ON.' : 'Notifications turned OFF.');
+                    }}
+                    className={`min-h-[38px] shrink-0 rounded-xl px-4 text-xs font-bold transition ${
+                      masterNotifsOn
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'border border-[var(--danger)]/40 bg-[var(--danger-bg)] text-[var(--danger)]'
+                    }`}
+                  >
+                    {masterNotifsOn ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {PERMISSION_CATALOG.map((meta) => {
+                    const st = permStates[meta.name];
+                    return (
+                      <div key={meta.name} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-[var(--text)]">{meta.label}</span>
+                          <span
+                            className={`font-mono-tabular rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                              st === 'granted'
+                                ? 'bg-[var(--accent)]/12 text-[var(--accent)]'
+                                : st === 'denied'
+                                  ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                                  : 'bg-[var(--surface-2)] text-[var(--text-muted)]'
+                            }`}
+                          >
+                            {formatPermissionStateLabel(st)}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 leading-relaxed text-[var(--text-muted)]">{meta.whenRequested}</p>
+                        {st === 'denied' && (
+                          <p className="mt-2 rounded-lg bg-[var(--danger-bg)] p-2 text-[11px] text-[var(--danger)]">
+                            {getBrowserPermissionRecoveryGuide(meta.name)}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-4">
+                  <button
+                    type="button"
+                    disabled={browserNotifState === 'denied' || browserNotifState === 'unsupported'}
+                    onClick={() => void requestBrowserNotifications()}
+                    className="min-h-[40px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-xs font-semibold hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                  >
+                    {browserNotifState === 'granted' ? 'Browser Notifications Active' : 'Enable Browser Notifications'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSection('notifications');
+                      navigate('/app/settings/notifications', { replace: true });
+                    }}
+                    className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-xs font-semibold text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                  >
+                    Ringtone &amp; Alert Controls →
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -1235,15 +1455,19 @@ export function SettingsPage() {
                   <div>
                     <h2 className="font-display text-lg font-bold">Notifications &amp; Ringtone</h2>
                     <p className="text-xs text-[var(--text-muted)]">
-                      Browser permission: <strong className="text-[var(--text)]">{browserNotifState}</strong>. In-app notifications appear right inside your Chats tab.
+                      Unread counts appear directly on each sender&apos;s chat, and call activity stays inside Calls.
                     </p>
                   </div>
-                  <Link
-                    to="/app/chats?notifications=1"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSection('permissions');
+                      navigate('/app/settings/permissions', { replace: true });
+                    }}
                     className="text-xs font-semibold text-[var(--accent)] hover:underline"
                   >
-                    View inside Chats →
-                  </Link>
+                    Manage Permissions →
+                  </button>
                 </div>
 
                 {/* Master Notifications ON/OFF switch */}
@@ -1671,6 +1895,101 @@ export function SettingsPage() {
             </div>
           )}
 
+          {section === 'help' && (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+                <h2 className="font-display text-lg font-bold text-[var(--text)]">Help &amp; Feedback</h2>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  Get live help, report a bug, or share your review and suggestions directly with HackifyPro.
+                </p>
+
+                <div className="mt-5 grid gap-4 md:grid-cols-3">
+                  {/* Option 1: Live Help & Support */}
+                  <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-5">
+                    <div className="space-y-2">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)]/12 text-[var(--accent)]">
+                        <MessageSquare className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <h3 className="font-display text-base font-bold text-[var(--text)]">Help &amp; Support</h3>
+                      <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                        Chat live with our support team. Your conversation also appears pinned inside Chats.
+                      </p>
+                    </div>
+                    <Link
+                      to="/app/help"
+                      className="inline-flex min-h-[42px] w-full items-center justify-center rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
+                    >
+                      Open Live Support
+                    </Link>
+                  </div>
+
+                  {/* Option 2: Report a Bug */}
+                  <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-5">
+                    <div className="space-y-2">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--danger)]/12 text-[var(--danger)]">
+                        <Bug className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <h3 className="font-display text-base font-bold text-[var(--text)]">Report a Bug</h3>
+                      <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                        Found something broken or stuck? Tell us the exact issue so we can fix it fast.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowBugModal(true)}
+                      className="inline-flex min-h-[42px] w-full items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--danger)]/50 hover:text-[var(--danger)]"
+                    >
+                      Report a Bug
+                    </button>
+                  </div>
+
+                  {/* Option 3: Review & Feedback */}
+                  <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-5">
+                    <div className="space-y-2">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+                        <Star className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <h3 className="font-display text-base font-bold text-[var(--text)]">Review &amp; Feedback</h3>
+                      <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                        Rate HAXCHAT and share ideas for features or improvements you want next.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowFeedbackModal(true)}
+                      className="inline-flex min-h-[42px] w-full items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 text-xs font-semibold text-[var(--text)] transition hover:border-amber-400/50 hover:text-amber-300"
+                    >
+                      Write Review &amp; Feedback
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <a
+                  href={`tel:${SUPPORT_PHONE_TEL}`}
+                  className="flex items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm transition hover:border-[var(--accent)]"
+                >
+                  <Phone className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  <span className="min-w-0">
+                    <span className="block text-[11px] text-[var(--text-muted)]">Support Phone</span>
+                    <span className="font-mono-tabular font-semibold text-[var(--text)]">{SUPPORT_PHONE}</span>
+                  </span>
+                </a>
+                <a
+                  href={`mailto:${SUPPORT_EMAILS[0]}`}
+                  className="flex items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm transition hover:border-[var(--accent)]"
+                >
+                  <Mail className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  <span className="min-w-0 truncate">
+                    <span className="block text-[11px] text-[var(--text-muted)]">Support Email</span>
+                    <span className="font-semibold text-[var(--text)]">{SUPPORT_EMAILS[0]}</span>
+                  </span>
+                </a>
+              </div>
+            </div>
+          )}
+
           {section === 'about' && (
             <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 text-sm text-[var(--text-muted)]">
               <div className="pb-2">
@@ -1759,6 +2078,121 @@ export function SettingsPage() {
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowDelete(false)} className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-sm font-medium">Cancel</button>
               <button type="submit" disabled={!deleteAck || deleteConfirmText !== 'DELETE'} className="min-h-[40px] rounded-xl bg-[var(--danger)] px-4 text-sm font-semibold text-white disabled:opacity-50">Permanently Delete</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Report a Bug Modal */}
+      {showBugModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <form onSubmit={handleSubmitBug} role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+            <div className="flex items-center gap-2.5">
+              <Bug className="h-5 w-5 text-[var(--danger)]" aria-hidden="true" />
+              <h2 className="font-display text-lg font-bold text-[var(--text)]">Report a Bug</h2>
+            </div>
+            <div>
+              <label htmlFor="bug-area" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">App Area</label>
+              <select
+                id="bug-area"
+                value={bugArea}
+                onChange={(e) => setBugArea(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+              >
+                <option value="Chats & Messaging">Chats &amp; Messaging</option>
+                <option value="Voice & Video Calls">Voice &amp; Video Calls</option>
+                <option value="Updates & Stories">Updates &amp; Stories</option>
+                <option value="Groups, Communities & Channels">Groups, Communities &amp; Channels</option>
+                <option value="Linked Devices & Login">Linked Devices &amp; Login</option>
+                <option value="Settings & Permissions">Settings &amp; Permissions</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="bug-title" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Bug Title</label>
+              <input
+                id="bug-title"
+                type="text"
+                required
+                maxLength={120}
+                value={bugTitle}
+                onChange={(e) => setBugTitle(e.target.value)}
+                placeholder="Short summary of the bug"
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="bug-details" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">What happened?</label>
+              <textarea
+                id="bug-details"
+                required
+                rows={4}
+                maxLength={1600}
+                value={bugDetails}
+                onChange={(e) => setBugDetails(e.target.value)}
+                placeholder="Describe what went wrong and how to reproduce it…"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowBugModal(false)} className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-sm font-medium">Cancel</button>
+              <button type="submit" disabled={submittingBug} className="min-h-[40px] rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-50">
+                {submittingBug ? 'Sending…' : 'Submit Bug'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Review & Feedback Modal */}
+      {showFeedbackModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <form onSubmit={handleSubmitFeedback} role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+            <div className="flex items-center gap-2.5">
+              <Star className="h-5 w-5 text-amber-400" aria-hidden="true" />
+              <h2 className="font-display text-lg font-bold text-[var(--text)]">Review &amp; Feedback</h2>
+            </div>
+            <div>
+              <span className="mb-2 block text-xs font-medium text-[var(--text-muted)]">Rate HAXCHAT</span>
+              <div className="flex items-center gap-2">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    aria-label={`Rate ${star} out of 5 stars`}
+                    onClick={() => setFeedbackRating(star)}
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl border transition ${
+                      star <= feedbackRating
+                        ? 'border-amber-400/60 bg-amber-400/15 text-amber-400'
+                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    <Star className={`h-5 w-5 ${star <= feedbackRating ? 'fill-current' : ''}`} />
+                  </button>
+                ))}
+                <span className="ml-2 font-mono-tabular text-xs font-semibold text-[var(--text-muted)]">
+                  {feedbackRating}/5
+                </span>
+              </div>
+            </div>
+            <div>
+              <label htmlFor="feedback-text" className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Your review or suggestions</label>
+              <textarea
+                id="feedback-text"
+                required
+                rows={4}
+                maxLength={1600}
+                value={feedbackText}
+                onChange={(e) => setFeedbackText(e.target.value)}
+                placeholder="Share what you like or what we should improve…"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowFeedbackModal(false)} className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-sm font-medium">Cancel</button>
+              <button type="submit" disabled={submittingFeedback} className="min-h-[40px] rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-50">
+                {submittingFeedback ? 'Sending…' : 'Send Feedback'}
+              </button>
             </div>
           </form>
         </div>

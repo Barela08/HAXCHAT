@@ -105,7 +105,7 @@ export default function App() {
                   <Route path="/app/share/link" element={<ShareLinkPage />} />
                   <Route path="/app/share/qr" element={<ShareQrPage />} />
                   <Route path="/app/search" element={<SearchPage />} />
-                  <Route path="/app/notifications" element={<Navigate to="/app/chats?notifications=1" replace />} />
+                  <Route path="/app/notifications" element={<Navigate to="/app/chats" replace />} />
                   <Route path="/app/contacts" element={<ContactsPage />} />
                   <Route path="/app/contacts/find" element={<FindContactsPage />} />
                   <Route path="/app/blocked" element={<BlockedUsersPage />} />

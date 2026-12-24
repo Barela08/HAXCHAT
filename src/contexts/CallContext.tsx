@@ -25,7 +25,7 @@ import {
   PhoneOff,
   Play,
   Signal,
-  Sparkles,
+  SlidersHorizontal,
   SwitchCamera,
   UserPlus,
   Video,
@@ -2189,7 +2189,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 active={showFilters || hasAnyVideoEffect}
                 activeClass="bg-[#00C8D7] text-[#080D0B]"
                 label="Filters"
-                icon={<Sparkles className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
+                icon={<SlidersHorizontal className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
               />
 
               <button

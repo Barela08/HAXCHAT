@@ -341,18 +341,48 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStoryVideoUrl(data, key) {
+      return !(key in data)
+        || (data[key] is string
+          && data[key].size() <= 900000
+          && (data[key] == ''
+            || data[key].matches('^(https?://|data:video/(mp4|webm|quicktime);base64,).*')));
+    }
+
+    function isValidStoryAudioUrl(data, key) {
+      return !(key in data)
+        || (data[key] is string
+          && data[key].size() <= 450000
+          && (data[key] == ''
+            || data[key].matches('^(https?://|preset:[a-z0-9_-]{1,32}|data:audio/(mpeg|mp3|wav|x-wav|ogg|webm|mp4|x-m4a|aac);base64,).*')));
+    }
+
     function isValidStory(data, storyId) {
       return data.keys().hasAll(['storyId', 'authorUid', 'authorUsername', 'authorDisplayName', 'storyType', 'audience', 'expiresAt', 'createdAt'])
-        && data.keys().hasOnly(['storyId', 'authorUid', 'authorUsername', 'authorDisplayName', 'authorPhotoURL', 'storyType', 'text', 'backgroundColor', 'imageDataUrl', 'audience', 'expiresAt', 'createdAt'])
+        && data.keys().hasOnly(['storyId', 'authorUid', 'authorUsername', 'authorDisplayName', 'authorPhotoURL', 'storyType', 'text', 'backgroundColor', 'imageDataUrl', 'videoUrl', 'mediaMimeType', 'storagePath', 'gradient', 'fontStyle', 'mediaFilter', 'sticker', 'textPosition', 'audioUrl', 'audioTitle', 'audioArtist', 'audioStoragePath', 'audioStartSec', 'durationSec', 'audience', 'expiresAt', 'createdAt'])
         && data.storyId == storyId
         && isValidId(data.authorUid)
         && isValidUsername(data.authorUsername)
         && data.authorDisplayName is string && data.authorDisplayName.size() >= 1 && data.authorDisplayName.size() <= 60
         && isValidPhotoUrl(data, 'authorPhotoURL')
-        && data.storyType in ['text', 'image']
+        && data.storyType in ['text', 'image', 'video']
         && isOptionalString(data, 'text', 500)
         && isOptionalString(data, 'backgroundColor', 16)
         && isOptionalString(data, 'imageDataUrl', 450000)
+        && isValidStoryVideoUrl(data, 'videoUrl')
+        && isOptionalString(data, 'mediaMimeType', 64)
+        && isOptionalString(data, 'storagePath', 300)
+        && isOptionalString(data, 'gradient', 32)
+        && (!('fontStyle' in data) || data.fontStyle in ['display', 'sans', 'mono', 'serif'])
+        && (!('mediaFilter' in data) || data.mediaFilter in ['none', 'warm', 'cool', 'vivid', 'mono', 'vintage', 'glow', 'contrast'])
+        && isOptionalString(data, 'sticker', 16)
+        && (!('textPosition' in data) || data.textPosition in ['top', 'center', 'bottom'])
+        && isValidStoryAudioUrl(data, 'audioUrl')
+        && isOptionalString(data, 'audioTitle', 80)
+        && isOptionalString(data, 'audioArtist', 60)
+        && isOptionalString(data, 'audioStoragePath', 300)
+        && (!('audioStartSec' in data) || (data.audioStartSec is number && data.audioStartSec >= 0 && data.audioStartSec <= 3600))
+        && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 3 && data.durationSec <= 120))
         && data.audience in ['everyone', 'private']
         && data.expiresAt is timestamp
         && data.createdAt is timestamp;

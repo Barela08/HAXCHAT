@@ -31,13 +31,13 @@ service firebase.storage {
         && request.resource.contentType.matches('^image/(jpeg|png|webp)$');
     }
 
-    // User stories media (owner writes, signed-in reads)
+    // User stories media: photos, videos & songs (owner writes, signed-in reads)
     match /users/{uid}/stories/{fileName} {
       allow read: if isSignedIn();
       allow write: if isVerified()
         && request.auth.uid == uid
-        && request.resource.size <= 10 * 1024 * 1024
-        && request.resource.contentType.matches('^(image/(jpeg|png|webp|gif)|video/(mp4|webm))$');
+        && request.resource.size <= 15 * 1024 * 1024
+        && request.resource.contentType.matches('^(image/(jpeg|png|webp|gif)|video/(mp4|webm|quicktime)|audio/(mpeg|mp3|mp4|x-m4a|wav|x-wav|ogg|webm|aac))$');
     }
 
     // Conversation attachments (strictly conversation participants)

@@ -37,7 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -70,7 +70,7 @@ import {
   normalizeUsername,
 } from '../lib/validation';
 
-type SpaceTab = 'all' | 'group' | 'channel' | 'discover';
+type SpaceTab = 'all' | 'group' | 'community' | 'channel' | 'discover';
 
 const COLOR_SWATCHES = ['#39E879', '#00C8D7', '#60A5FA', '#A78BFA', '#F59E0B', '#F43F5E'];
 
@@ -98,11 +98,42 @@ export function CommunitiesPage() {
   }>();
   const uid = user?.uid || '';
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTabParam = searchParams.get('tab');
+  const validInitialTab: SpaceTab =
+    initialTabParam === 'group' ||
+    initialTabParam === 'community' ||
+    initialTabParam === 'channel' ||
+    initialTabParam === 'discover'
+      ? initialTabParam
+      : 'all';
+
   const [publicCommunities, setPublicCommunities] = useState<Community[]>([]);
   const [myRefs, setMyRefs] = useState<CommunityRef[]>([]);
   const [joinedDocs, setJoinedDocs] = useState<Record<string, Community>>({});
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<SpaceTab>('all');
+  const [tab, setTab] = useState<SpaceTab>(validInitialTab);
+
+  useEffect(() => {
+    const param = searchParams.get('tab');
+    if (
+      param === 'all' ||
+      param === 'group' ||
+      param === 'community' ||
+      param === 'channel' ||
+      param === 'discover'
+    ) {
+      setTab(param);
+    }
+  }, [searchParams]);
+
+  const handleTabChange = (nextTab: SpaceTab) => {
+    setTab(nextTab);
+    const next = new URLSearchParams(searchParams);
+    if (nextTab === 'all') next.delete('tab');
+    else next.set('tab', nextTab);
+    setSearchParams(next, { replace: true });
+  };
 
   const [activeCommunity, setActiveCommunity] = useState<Community | null>(null);
   const [membership, setMembership] = useState<CommunityMember | null>(null);
@@ -246,6 +277,9 @@ export function CommunitiesPage() {
   const filteredSpaces = useMemo(() => {
     if (tab === 'group') {
       return allSpaces.filter((c) => c.kind === 'group' && (joinedIdSet.has(c.communityId) || c.isPublic));
+    }
+    if (tab === 'community') {
+      return allSpaces.filter((c) => (c.kind === 'community' || !c.kind) && (joinedIdSet.has(c.communityId) || c.isPublic));
     }
     if (tab === 'channel') {
       return allSpaces.filter((c) => c.kind === 'channel' && (joinedIdSet.has(c.communityId) || c.isPublic));
@@ -823,34 +857,38 @@ export function CommunitiesPage() {
       <aside className={`${activeCommunity ? 'hidden md:flex' : 'flex'} h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface)] md:w-80`}>
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
           <div>
-            <h1 className="font-display text-lg font-bold tracking-tight">Groups &amp; Channels</h1>
-            <p className="text-[11px] text-[var(--text-muted)]">Groups, broadcast channels &amp; hubs</p>
+            <h1 className="font-display text-lg font-bold tracking-tight">Spaces</h1>
+            <p className="text-[11px] text-[var(--text-muted)]">Groups, communities &amp; channels</p>
           </div>
           <button
             type="button"
             onClick={() => {
               setCreateError(null);
+              if (tab === 'group' || tab === 'community' || tab === 'channel') {
+                setNewKind(tab);
+              }
               setShowCreate(true);
             }}
-            aria-label="Create group or channel"
+            aria-label="Create group, community, or channel"
             className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)]"
           >
             <Plus className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex gap-1 border-b border-[var(--border-subtle)] px-3 py-2">
+        <div className="flex gap-1 overflow-x-auto border-b border-[var(--border-subtle)] px-3 py-2">
           {([
             ['all', 'All'],
             ['group', 'Groups'],
+            ['community', 'Communities'],
             ['channel', 'Channels'],
             ['discover', 'Discover'],
           ] as Array<[SpaceTab, string]>).map(([id, label]) => (
             <button
               key={id}
               type="button"
-              onClick={() => setTab(id)}
-              className={`min-h-[32px] flex-1 rounded-lg px-2 text-[11px] font-semibold transition ${
+              onClick={() => handleTabChange(id)}
+              className={`min-h-[32px] shrink-0 whitespace-nowrap rounded-lg px-2.5 text-[11px] font-semibold transition ${
                 tab === id
                   ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
                   : 'text-[var(--text-muted)] hover:bg-[var(--surface-2)]'
@@ -861,6 +899,46 @@ export function CommunitiesPage() {
           ))}
         </div>
 
+        {/* Quick Create Buttons for Group, Community & Channel */}
+        <div className="grid grid-cols-3 gap-1.5 border-b border-[var(--border-subtle)] px-3 py-2">
+          <button
+            type="button"
+            onClick={() => {
+              setCreateError(null);
+              setNewKind('group');
+              setShowCreate(true);
+            }}
+            className="flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] py-1.5 text-[11px] font-semibold text-[var(--text)] hover:border-[#39E879]"
+          >
+            <MessageSquare className="h-3 w-3 text-[#39E879]" />
+            Group
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateError(null);
+              setNewKind('community');
+              setShowCreate(true);
+            }}
+            className="flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] py-1.5 text-[11px] font-semibold text-[var(--text)] hover:border-[#60A5FA]"
+          >
+            <Users className="h-3 w-3 text-[#60A5FA]" />
+            Community
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateError(null);
+              setNewKind('channel');
+              setShowCreate(true);
+            }}
+            className="flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] py-1.5 text-[11px] font-semibold text-[var(--text)] hover:border-[#00C8D7]"
+          >
+            <Megaphone className="h-3 w-3 text-[#00C8D7]" />
+            Channel
+          </button>
+        </div>
+
         <div className="flex-1 overflow-y-auto p-3">
           {loading ? (
             <p className="py-10 text-center text-sm text-[var(--text-muted)]">Loading…</p>
@@ -868,20 +946,26 @@ export function CommunitiesPage() {
             <div className="px-4 py-12 text-center">
               <Users className="mx-auto h-9 w-9 text-[var(--text-muted)]" aria-hidden="true" />
               <p className="mt-3 font-display text-base font-semibold">
-                {tab === 'group' ? 'No groups yet' : tab === 'channel' ? 'No channels yet' : 'Nothing here yet'}
+                {tab === 'group'
+                  ? 'No groups yet'
+                  : tab === 'community'
+                    ? 'No communities yet'
+                    : tab === 'channel'
+                      ? 'No channels yet'
+                      : 'Nothing here yet'}
               </p>
               <p className="mt-1 text-sm text-[var(--text-muted)]">
-                Tap + to create a group, broadcast channel, or community and add members.
+                Choose Group, Community, or Channel to create a new space and invite members.
               </p>
               <button
                 type="button"
                 onClick={() => {
-                  setNewKind(tab === 'channel' ? 'channel' : 'group');
+                  setNewKind(tab === 'channel' ? 'channel' : tab === 'community' ? 'community' : 'group');
                   setShowCreate(true);
                 }}
                 className="mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
               >
-                <Plus className="h-3.5 w-3.5" /> Create {tab === 'channel' ? 'Channel' : 'Group'}
+                <Plus className="h-3.5 w-3.5" /> Create {tab === 'channel' ? 'Channel' : tab === 'community' ? 'Community' : 'Group'}
               </button>
             </div>
           ) : (
@@ -939,7 +1023,7 @@ export function CommunitiesPage() {
             <p className="mt-1 max-w-sm text-sm text-[var(--text-muted)]">
               Create private or public groups where everyone chats, broadcast channels for updates, and add members by username anytime.
             </p>
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
               <button
                 type="button"
                 onClick={() => {
@@ -949,6 +1033,16 @@ export function CommunitiesPage() {
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
               >
                 <MessageSquare className="h-4 w-4" /> New Group
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewKind('community');
+                  setShowCreate(true);
+                }}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 text-xs font-semibold hover:bg-[var(--surface-2)]"
+              >
+                <Users className="h-4 w-4 text-[#60A5FA]" /> New Community
               </button>
               <button
                 type="button"

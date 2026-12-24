@@ -143,7 +143,7 @@ export function LinkDeviceWebPage() {
           ? String((err as { code: unknown }).code)
           : '';
       if (code === 'permission-denied') {
-        setError('Pairing service permissions are updating. Please try again in a moment.');
+        setError('Device pairing requires the latest Firestore rules to be published in Firebase Console. Once published, tap Retry.');
       } else if (code === 'unavailable') {
         setError('Unable to reach the pairing service. Check your internet connection and tap Retry.');
       } else {

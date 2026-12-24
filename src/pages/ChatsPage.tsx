@@ -20,8 +20,6 @@ import {
   Archive,
   ArrowLeft,
   Ban,
-  Bell,
-  BellOff,
   Check,
   CheckCheck,
   Copy,
@@ -71,7 +69,6 @@ import { EmojiGifPicker } from '../components/EmojiGifPicker';
 import { GifLogoIcon } from '../components/GifLogoIcon';
 import { LocationMessageCard } from '../components/LocationMessageCard';
 import { MessageStatusIcon, type MessageDeliveryStatus } from '../components/MessageStatusIcon';
-import { NotificationIcon } from '../components/NotificationIcon';
 import { UserProfileModal } from '../components/UserProfileModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useCall } from '../contexts/CallContext';
@@ -92,19 +89,16 @@ import {
   verifyFileMagicBytes,
   type MediaCategory,
 } from '../lib/mediaValidation';
-import { dispatchNotification, formatUnreadBadge } from '../lib/notifications';
 import {
   buildLocationText,
   CHAT_WALLPAPERS,
   getChatWallpaper,
   getWallpaperCss,
   hasCustomChatWallpaper,
-  isGlobalNotificationsEnabled,
   parseCallLogText,
   parseLocationText,
   resetChatWallpaper,
   setChatWallpaper,
-  setGlobalNotificationsEnabled,
   type CallLogMeta,
   type ChatWallpaperSetting,
 } from '../lib/preferences';
@@ -116,9 +110,9 @@ import type {
   Conversation,
   Message,
   MessageType,
-  NotificationRecord,
   ParticipantState,
   ReplyRef,
+  SupportThread,
   UserChatMeta,
   UsernameReservation,
   UserPublicProfile,
@@ -197,10 +191,8 @@ export function ChatsPage() {
   const [lightboxMedia, setLightboxMedia] = useState<{ url: string; name: string } | null>(null);
   const uploadHandlesRef = useRef<Map<string, ActiveUploadHandle>>(new Map());
 
-  // Integrated Notifications inside Chats (no separate page)
-  const [showNotifPanel, setShowNotifPanel] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
-  const [masterNotifsOn, setMasterNotifsOn] = useState<boolean>(() => isGlobalNotificationsEnabled());
+  // Live Help & Support thread shown directly in Chats list
+  const [supportThread, setSupportThread] = useState<SupportThread | null>(null);
 
   // Inline Call Logs, Profile View, Chat Wallpaper & Live Location
   const [peerCalls, setPeerCalls] = useState<CallRecord[]>([]);
@@ -287,20 +279,15 @@ export function ChatsPage() {
     return unsub;
   }, [uid]);
 
-  // Listen to in-app notifications directly inside Chats
+  // Subscribe to HAXCHAT Support thread so it behaves like a normal message thread in Chats
   useEffect(() => {
     if (!uid || !user?.emailVerified) {
-      setNotifications([]);
+      setSupportThread(null);
       return;
     }
-    const q = query(
-      collection(db, 'users', uid, 'notifications'),
-      orderBy('createdAt', 'desc'),
-      limit(35),
-    );
     const unsub = onSnapshot(
-      q,
-      (snap) => setNotifications(snap.docs.map((d) => d.data() as NotificationRecord)),
+      doc(db, 'supportChats', uid),
+      (snap) => setSupportThread(snap.exists() ? (snap.data() as SupportThread) : null),
       () => {},
     );
     return unsub;
@@ -316,7 +303,6 @@ export function ChatsPage() {
     const onPrefs = () => {
       setWallpaper(getChatWallpaper(activeConvId));
       setHasPerChatWp(activeConvId ? hasCustomChatWallpaper(activeConvId) : false);
-      setMasterNotifsOn(isGlobalNotificationsEnabled());
     };
     window.addEventListener('haxchat:prefs-updated', onPrefs);
     return () => window.removeEventListener('haxchat:prefs-updated', onPrefs);
@@ -428,11 +414,6 @@ export function ChatsPage() {
   useEffect(() => {
     if (searchParams.get('new') === '1') {
       setShowNewChat(true);
-      setSearchParams({}, { replace: true });
-      return;
-    }
-    if (searchParams.get('notifications') === '1') {
-      setShowNotifPanel(true);
       setSearchParams({}, { replace: true });
       return;
     }
@@ -678,19 +659,6 @@ export function ChatsPage() {
         requestStatus: 'accepted',
         updatedAt: serverTimestamp(),
       });
-      void dispatchNotification({
-        recipientUid: peerUid,
-        actorUid: uid,
-        actorUsername: profile?.username,
-        type: 'message',
-        eventType: 'accepted_contact',
-        eventId: `req_accept_${convId}`,
-        title: `${profile?.displayName || 'Someone'} accepted your request`,
-        body: 'You can now chat, share media, and call each other.',
-        targetType: 'conversation',
-        targetId: convId,
-        link: `/app/chats/${convId}`,
-      }).catch(() => {});
       notify(`Request accepted! You can now chat and call @${peerUsername}.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to accept request.';
@@ -907,25 +875,7 @@ export function ChatsPage() {
           throw batchErr;
         }
       }
-
-      // Dispatch idempotent real notification to recipient (no private message content leaked in body)
-      if (isFirstInBatch) {
-        void dispatchNotification({
-          recipientUid: activeChat.peerUid,
-          actorUid: uid,
-          actorUsername: profile.username,
-          type: 'message',
-          eventType: isRequestInitiator ? 'contact_request' : replyTo ? 'reply' : 'new_message',
-          eventId: `msg_${activeConvId}_${msgId}`,
-          title: isRequestInitiator
-            ? `Message request from @${profile.username}`
-            : profile.displayName || `@${profile.username}`,
-          body: msgType === 'text' ? 'Sent you a new message' : `Sent a ${msgType} attachment`,
-          targetType: 'conversation',
-          targetId: activeConvId,
-          link: `/app/chats/${activeConvId}`,
-        }).catch(() => {});
-      }
+      void isFirstInBatch;
     };
 
     try {
@@ -1341,121 +1291,19 @@ export function ChatsPage() {
     return 'sent';
   };
 
-  const groupedNotifications = useMemo(() => {
-    const groups = new Map<
-      string,
-      {
-        key: string;
-        latest: NotificationRecord;
-        items: NotificationRecord[];
-        unreadItems: NotificationRecord[];
-        count: number;
-        unreadCount: number;
-        avatarName: string;
-        avatarUrl?: string;
-      }
-    >();
-
-    for (const n of notifications) {
-      const canGroup = n.type === 'message' || n.type === 'call' || n.type === 'community' || n.type === 'story';
-      const groupKey = canGroup
-        ? `${n.type}:${n.actorUid || ''}:${n.link || n.targetId || n.title}`
-        : `single:${n.notificationId}`;
-
-      const existing = groups.get(groupKey);
-      if (existing) {
-        existing.items.push(n);
-        existing.count += 1;
-        if (!n.read) {
-          existing.unreadItems.push(n);
-          existing.unreadCount += 1;
-        }
-      } else {
-        const matchedChat = n.actorUid ? chats.find((c) => c.peerUid === n.actorUid) : undefined;
-        groups.set(groupKey, {
-          key: groupKey,
-          latest: n,
-          items: [n],
-          unreadItems: n.read ? [] : [n],
-          count: 1,
-          unreadCount: n.read ? 0 : 1,
-          avatarName: matchedChat?.peerDisplayName || n.title,
-          avatarUrl: matchedChat?.peerPhotoURL,
-        });
-      }
-    }
-
-    return Array.from(groups.values());
-  }, [notifications, chats]);
-
-  const unreadNotifCount = useMemo(
-    () => groupedNotifications.filter((g) => g.unreadCount > 0).length,
-    [groupedNotifications],
-  );
-
-  const handleMarkNotifGroupRead = async (items: NotificationRecord[]) => {
-    if (!uid) return;
-    const unread = items.filter((n) => !n.read);
-    if (unread.length === 0) return;
-    try {
-      const batch = writeBatch(db);
-      unread.forEach((n) => {
-        batch.update(doc(db, 'users', uid, 'notifications', n.notificationId), {
-          read: true,
-          readAt: serverTimestamp(),
-        });
-      });
-      await batch.commit();
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleDeleteNotifGroup = async (items: NotificationRecord[]) => {
-    if (!uid || items.length === 0) return;
-    try {
-      const batch = writeBatch(db);
-      items.forEach((n) => {
-        batch.delete(doc(db, 'users', uid, 'notifications', n.notificationId));
-      });
-      await batch.commit();
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleMarkAllNotifsRead = async () => {
-    if (!uid) return;
-    const unread = notifications.filter((n) => !n.read);
-    if (unread.length === 0) return;
-    try {
-      const batch = writeBatch(db);
-      unread.forEach((n) => {
-        batch.update(doc(db, 'users', uid, 'notifications', n.notificationId), {
-          read: true,
-          readAt: serverTimestamp(),
-        });
-      });
-      await batch.commit();
-      notify('All notifications marked read.');
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleClearAllNotifs = async () => {
-    if (!uid || notifications.length === 0) return;
-    try {
-      const batch = writeBatch(db);
-      notifications.forEach((n) => {
-        batch.delete(doc(db, 'users', uid, 'notifications', n.notificationId));
-      });
-      await batch.commit();
-      notify('Notifications cleared.');
-    } catch {
-      // ignore
-    }
-  };
+  const showSupportRow = useMemo(() => {
+    if (filterMode === 'archived') return false;
+    const unread = supportThread?.userUnreadCount || 0;
+    if (filterMode === 'unread' && unread <= 0) return false;
+    const q = searchText.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      'haxchat support'.includes(q) ||
+      'help'.includes(q) ||
+      'hackifypro'.includes(q) ||
+      (supportThread?.lastMessageText || '').toLowerCase().includes(q)
+    );
+  }, [filterMode, searchText, supportThread]);
 
   const stopLiveLocation = async (targetMsgId?: string) => {
     if (liveLocWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -1760,24 +1608,6 @@ export function ChatsPage() {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setShowNotifPanel((v) => !v)}
-              aria-label={`Notifications${unreadNotifCount > 0 ? ` (${unreadNotifCount} unread)` : ''}`}
-              title="Notifications"
-              className={`relative inline-flex h-10 w-10 items-center justify-center rounded-xl border transition ${
-                showNotifPanel
-                  ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
-                  : 'border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text)]'
-              }`}
-            >
-              {masterNotifsOn ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4 text-[var(--danger)]" />}
-              {formatUnreadBadge(unreadNotifCount) && (
-                <span className="font-mono-tabular absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-[var(--accent-fg)]">
-                  {formatUnreadBadge(unreadNotifCount)}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
               onClick={() => {
                 setShowNewChat(true);
                 setNewChatError(null);
@@ -1789,137 +1619,6 @@ export function ChatsPage() {
             </button>
           </div>
         </div>
-
-        {/* Integrated Notifications Drawer inside Chats */}
-        {showNotifPanel && (
-          <div className="flex max-h-[340px] shrink-0 flex-col border-b border-[var(--border)] bg-[var(--bg)]">
-            <div className="flex select-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
-              <div className="flex items-center gap-2">
-                <p className="text-xs font-bold tracking-wide text-[var(--text)]">Notifications</p>
-                {unreadNotifCount > 0 && (
-                  <span className="font-mono-tabular rounded-full bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent)]">
-                    {unreadNotifCount}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !masterNotifsOn;
-                    setMasterNotifsOn(next);
-                    setGlobalNotificationsEnabled(next);
-                    notify(next ? 'Notifications ON' : 'Notifications OFF');
-                  }}
-                  className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${
-                    masterNotifsOn
-                      ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                      : 'bg-[var(--danger-bg)] text-[var(--danger)]'
-                  }`}
-                >
-                  {masterNotifsOn ? 'Alerts ON' : 'Alerts OFF'}
-                </button>
-                {unreadNotifCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleMarkAllNotifsRead()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-[10px] font-semibold text-[var(--text-muted)] transition hover:text-[var(--text)]"
-                  >
-                    <CheckCheck className="h-3 w-3" /> Read all
-                  </button>
-                )}
-                {notifications.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleClearAllNotifs()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-[10px] font-semibold text-[var(--text-muted)] transition hover:border-[var(--danger)]/40 hover:text-[var(--danger)]"
-                    title="Clear all notifications"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-2.5">
-              {groupedNotifications.length === 0 ? (
-                <p className="py-6 text-center text-xs text-[var(--text-muted)]">No notifications yet.</p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {groupedNotifications.map((group) => {
-                    const n = group.latest;
-                    const isUnread = group.unreadCount > 0;
-                    const summaryText =
-                      group.count > 1 && n.type === 'message'
-                        ? `${group.count} messages · ${n.body}`
-                        : group.count > 1 && n.type === 'call'
-                          ? `${group.count} calls · ${n.body}`
-                          : n.body;
-                    return (
-                      <li key={group.key} className="group relative flex items-center">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void handleMarkNotifGroupRead(group.items);
-                            setShowNotifPanel(false);
-                            if (n.link) navigate(n.link);
-                          }}
-                          className={`flex w-full items-center gap-2.5 rounded-xl border p-2.5 pr-9 text-left transition ${
-                            isUnread
-                              ? 'border-[var(--accent)]/35 bg-[var(--accent)]/8 hover:bg-[var(--accent)]/12'
-                              : 'border-[var(--border-subtle)] bg-[var(--surface)] hover:border-[var(--border)]'
-                          }`}
-                        >
-                          {group.avatarUrl || (n.type === 'message' && n.actorUid) ? (
-                            <Avatar
-                              name={group.avatarName}
-                              photoURL={group.avatarUrl}
-                              size="sm"
-                            />
-                          ) : (
-                            <NotificationIcon type={n.type} eventType={n.eventType} />
-                          )}
-                          <span className="min-w-0 flex-1">
-                            <span className="flex items-center justify-between gap-2">
-                              <span className="truncate text-xs font-semibold text-[var(--text)]">
-                                {n.title}
-                              </span>
-                              <span className="font-mono-tabular shrink-0 text-[10px] text-[var(--text-muted)]">
-                                {formatRelativeTime(n.createdAt?.toMillis())}
-                              </span>
-                            </span>
-                            <span className="mt-0.5 flex items-center justify-between gap-2">
-                              <span className="truncate text-[11px] text-[var(--text-muted)]">
-                                {summaryText}
-                              </span>
-                              {group.unreadCount > 1 && (
-                                <span className="font-mono-tabular inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-[var(--accent-fg)]">
-                                  {group.unreadCount > 99 ? '99+' : group.unreadCount}
-                                </span>
-                              )}
-                            </span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDeleteNotifGroup(group.items);
-                          }}
-                          aria-label={`Dismiss notification from ${n.title}`}
-                          title="Dismiss"
-                          className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-70 transition hover:bg-[var(--surface-2)] hover:text-[var(--danger)] hover:opacity-100"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          </div>
-        )}
 
         <div className="space-y-2.5 border-b border-[var(--border-subtle)] p-3">
           <div className="relative">
@@ -1964,7 +1663,7 @@ export function ChatsPage() {
                 </div>
               ))}
             </div>
-          ) : visibleChats.length === 0 ? (
+          ) : visibleChats.length === 0 && !showSupportRow ? (
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
               <UserPlus className="h-9 w-9 text-[var(--text-muted)]" aria-hidden="true" />
               <p className="mt-3 font-display text-base font-semibold">
@@ -1994,6 +1693,49 @@ export function ChatsPage() {
             </div>
           ) : (
             <ul>
+              {showSupportRow && (
+                <li className="border-b border-[var(--border-subtle)]">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/app/help')}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-[var(--surface-2)]/60"
+                  >
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent)]/12 text-[var(--accent)]">
+                      <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-[var(--text)]">
+                            HAXCHAT Support
+                          </span>
+                          <span className="shrink-0 rounded-md bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                            Help
+                          </span>
+                        </span>
+                        {supportThread?.updatedAt && (
+                          <span className="font-mono-tabular shrink-0 text-[11px] text-[var(--text-muted)]">
+                            {formatRelativeTime(supportThread.updatedAt.toMillis())}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2">
+                        <p className="truncate text-xs text-[var(--text-muted)]">
+                          {supportThread?.lastMessageText || 'Message HackifyPro Help & Support'}
+                        </p>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          <Pin className="h-3 w-3 text-[var(--text-muted)]" aria-label="Pinned" />
+                          {(supportThread?.userUnreadCount || 0) > 0 && (
+                            <span className="font-mono-tabular inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-fg)]">
+                              {supportThread?.userUnreadCount}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                </li>
+              )}
               {visibleChats.map((c) => {
                 const isSelected = c.conversationId === activeConvId;
                 const rowConv = convMap[c.conversationId];

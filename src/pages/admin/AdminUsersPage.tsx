@@ -9,7 +9,7 @@ import type { AccountStatus, UserPublicProfile } from '../../lib/types';
 const PAGE_SIZE = 12;
 
 export function AdminUsersPage() {
-  const { logAdminAudit } = useAuth();
+  const { user, logAdminAudit } = useAuth();
   const [users, setUsers] = useState<UserPublicProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [queryText, setQueryText] = useState('');
@@ -28,18 +28,37 @@ export function AdminUsersPage() {
   const loadUsers = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
+    const fetchList = async () => {
       const snap = await getDocs(collection(db, 'users'));
-      const list = snap.docs
+      return snap.docs
         .map((d) => d.data() as UserPublicProfile)
         .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
-      setUsers(list);
+    };
+
+    try {
+      setUsers(await fetchList());
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (code === 'permission-denied' && user) {
+        try {
+          await user.getIdToken(true);
+          setUsers(await fetchList());
+          return;
+        } catch {
+          setError(
+            'Admin list access denied by live Firestore rules. Publish the latest firestore.rules in Firebase Console (database ai-studio-c4230425-3c8e-43a3-bf07-1a9a984fdd4b) so hackifypro@gmail.com has admin list access, then tap Refresh.',
+          );
+          return;
+        }
+      }
       setError(err instanceof Error ? err.message : 'Unable to fetch users.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user]);
 
   useEffect(() => {
     void loadUsers();
