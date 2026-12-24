@@ -808,6 +808,7 @@ export function UpdatesPage() {
     if (vid) {
       vid.defaultMuted = isMuted;
       vid.muted = isMuted;
+      vid.volume = 1;
       if (isPaused) {
         vid.pause();
       } else {
@@ -816,12 +817,14 @@ export function UpdatesPage() {
           .then(() => {
             setViewerAutoplayBlocked(false);
             setViewerVideoLoading(false);
+            if (!vid.muted) setViewerAutoMuted(false);
           })
           .catch(() => {
             if (!vid.muted) {
               vid.defaultMuted = true;
               vid.muted = true;
               setIsMuted(true);
+              setViewerAutoMuted(true);
               void vid
                 .play()
                 .then(() => {
@@ -1521,7 +1524,12 @@ export function UpdatesPage() {
       <button
         key={s.storyId}
         type="button"
-        onClick={() => setActiveStory(s)}
+        onClick={() => {
+          setIsMuted(false);
+          setViewerAutoMuted(false);
+          setIsPaused(false);
+          setActiveStory(s);
+        }}
         style={{ background: bgStyle }}
         className="group relative flex aspect-[3/4] flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border)] p-3.5 text-left text-white transition hover:scale-[1.01] hover:border-[var(--accent)]"
       >
@@ -1707,7 +1715,12 @@ export function UpdatesPage() {
               <button
                 key={`ring_${s.storyId}`}
                 type="button"
-                onClick={() => setActiveStory(s)}
+                onClick={() => {
+                  setIsMuted(false);
+                  setViewerAutoMuted(false);
+                  setIsPaused(false);
+                  setActiveStory(s);
+                }}
                 className="flex shrink-0 flex-col items-center gap-1.5 text-center"
               >
                 <div className={`relative rounded-full bg-gradient-to-tr ${ringGradient} p-[2.5px] transition hover:scale-105`}>
@@ -2516,11 +2529,27 @@ export function UpdatesPage() {
               type="button"
               aria-label={isPaused || viewerAutoplayBlocked ? 'Play update' : 'Pause update'}
               onClick={() => {
-                if (activeStory.storyType === 'video' && viewerVideoRef.current && viewerAutoplayBlocked) {
-                  setViewerAutoplayBlocked(false);
-                  setIsPaused(false);
-                  void viewerVideoRef.current.play().catch(() => setViewerAutoplayBlocked(true));
-                  return;
+                if (activeStory.storyType === 'video' && viewerVideoRef.current) {
+                  if (viewerAutoMuted && isMuted) {
+                    setIsMuted(false);
+                    setViewerAutoMuted(false);
+                    viewerVideoRef.current.defaultMuted = false;
+                    viewerVideoRef.current.muted = false;
+                    viewerVideoRef.current.volume = 1;
+                    void viewerVideoRef.current.play().catch(() => {});
+                    return;
+                  }
+                  if (viewerAutoplayBlocked) {
+                    setViewerAutoplayBlocked(false);
+                    setIsPaused(false);
+                    setIsMuted(false);
+                    setViewerAutoMuted(false);
+                    viewerVideoRef.current.defaultMuted = false;
+                    viewerVideoRef.current.muted = false;
+                    viewerVideoRef.current.volume = 1;
+                    void viewerVideoRef.current.play().catch(() => setViewerAutoplayBlocked(true));
+                    return;
+                  }
                 }
                 setIsPaused((p) => !p);
               }}
