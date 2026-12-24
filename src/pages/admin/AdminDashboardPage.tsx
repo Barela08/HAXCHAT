@@ -5,7 +5,11 @@ import {
   Database,
   Download,
   Flag,
+  LifeBuoy,
   Loader2,
+  Mail,
+  MessageSquareHeart,
+  MessageSquareWarning,
   RefreshCw,
   UserCheck,
   Users,
@@ -58,6 +62,16 @@ export function AdminDashboardPage() {
   const [communities, setCommunities] = useState<Community[]>([]);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [pwaConfig, setPwaConfig] = useState<PwaConfig>(DEFAULT_PWA_CONFIG);
+  const [extraStats, setExtraStats] = useState({
+    feedbackTotal: 0,
+    feedbackNew: 0,
+    complaintsTotal: 0,
+    complaintsOpen: 0,
+    supportTotal: 0,
+    supportOpen: 0,
+    emailsTotal: 0,
+    emailsSent: 0,
+  });
   const [dateRange, setDateRange] = useState<DateRange>('30d');
   const [loading, setLoading] = useState(true);
   const [seeding, setSeeding] = useState(false);
@@ -67,18 +81,47 @@ export function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [uSnap, cSnap, rSnap, pSnap] = await Promise.all([
+      const [uRes, cRes, rRes, pRes, fRes, gRes, sRes, eRes] = await Promise.allSettled([
         getDocs(collection(db, 'users')),
         getDocs(collection(db, 'communities')),
         getDocs(collection(db, 'reports')),
         getDoc(doc(db, 'appConfig', 'pwa')),
+        getDocs(collection(db, 'feedback')),
+        getDocs(collection(db, 'grievances')),
+        getDocs(collection(db, 'supportChats')),
+        getDocs(collection(db, 'emailLogs')),
       ]);
-      setUsers(uSnap.docs.map((d) => d.data() as UserPublicProfile));
-      setCommunities(cSnap.docs.map((d) => d.data() as Community));
-      setReports(rSnap.docs.map((d) => d.data() as ReportRecord));
-      if (pSnap.exists()) {
-        setPwaConfig({ ...DEFAULT_PWA_CONFIG, ...(pSnap.data() as Partial<PwaConfig>) });
+
+      if (uRes.status === 'fulfilled') {
+        setUsers(uRes.value.docs.map((d) => d.data() as UserPublicProfile));
+      } else {
+        setError('Unable to load user metrics.');
       }
+      if (cRes.status === 'fulfilled') {
+        setCommunities(cRes.value.docs.map((d) => d.data() as Community));
+      }
+      if (rRes.status === 'fulfilled') {
+        setReports(rRes.value.docs.map((d) => d.data() as ReportRecord));
+      }
+      if (pRes.status === 'fulfilled' && pRes.value.exists()) {
+        setPwaConfig({ ...DEFAULT_PWA_CONFIG, ...(pRes.value.data() as Partial<PwaConfig>) });
+      }
+
+      const fDocs = fRes.status === 'fulfilled' ? fRes.value.docs.map((d) => d.data() as { status?: string }) : [];
+      const gDocs = gRes.status === 'fulfilled' ? gRes.value.docs.map((d) => d.data() as { status?: string }) : [];
+      const sDocs = sRes.status === 'fulfilled' ? sRes.value.docs.map((d) => d.data() as { status?: string }) : [];
+      const eDocs = eRes.status === 'fulfilled' ? eRes.value.docs.map((d) => d.data() as { status?: string }) : [];
+
+      setExtraStats({
+        feedbackTotal: fDocs.length,
+        feedbackNew: fDocs.filter((x) => x.status === 'new').length,
+        complaintsTotal: gDocs.length,
+        complaintsOpen: gDocs.filter((x) => x.status !== 'resolved' && x.status !== 'closed').length,
+        supportTotal: sDocs.length,
+        supportOpen: sDocs.filter((x) => x.status !== 'resolved').length,
+        emailsTotal: eDocs.length,
+        emailsSent: eDocs.filter((x) => x.status === 'sent').length,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load dashboard metrics.');
     } finally {
@@ -226,8 +269,12 @@ export function AdminDashboardPage() {
       { label: 'Suspended/Ban', value: metrics.suspendedUsers, color: 'var(--danger)' },
       { label: 'Communities', value: communities.length, color: '#60A5FA' },
       { label: 'Open Reports', value: metrics.openReports, color: '#F59E0B' },
+      { label: 'Feedback', value: extraStats.feedbackTotal, color: '#34D399' },
+      { label: 'Complaints', value: extraStats.complaintsTotal, color: '#FB7185' },
+      { label: 'Support Chats', value: extraStats.supportTotal, color: '#A78BFA' },
+      { label: 'Emails Logged', value: extraStats.emailsTotal, color: '#38BDF8' },
     ],
-    [metrics, communities.length],
+    [metrics, communities.length, extraStats],
   );
 
   const maxChartVal = Math.max(1, ...chartData.map((d) => d.value));
@@ -277,6 +324,62 @@ export function AdminDashboardPage() {
         <StatCard icon={UserCheck} label="Active / Admin-Verified" value={metrics.activeUsers} sub={`${metrics.verifiedUsers} marked verified`} />
         <StatCard icon={Ban} label="Suspended / Banned" value={metrics.suspendedUsers} sub="Restricted accounts" />
         <StatCard icon={Flag} label="Open Reports" value={metrics.openReports} sub={`${reports.length} total reports`} />
+      </section>
+
+      {/* Quick Operations Row */}
+      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Link
+          to="/admin/support"
+          className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 transition hover:border-[var(--accent)]"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[var(--text-muted)]">Support Chats</span>
+            <LifeBuoy className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+          </div>
+          <p className="mt-2 font-display text-2xl font-extrabold font-mono-tabular text-[var(--text)]">
+            {extraStats.supportOpen}
+          </p>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">{extraStats.supportTotal} total threads →</p>
+        </Link>
+        <Link
+          to="/admin/feedback"
+          className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 transition hover:border-[var(--accent)]"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[var(--text-muted)]">Feedback</span>
+            <MessageSquareHeart className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+          </div>
+          <p className="mt-2 font-display text-2xl font-extrabold font-mono-tabular text-[var(--text)]">
+            {extraStats.feedbackNew}
+          </p>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">{extraStats.feedbackTotal} total · review →</p>
+        </Link>
+        <Link
+          to="/admin/feedback"
+          className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 transition hover:border-[var(--accent)]"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[var(--text-muted)]">Complaints</span>
+            <MessageSquareWarning className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+          </div>
+          <p className="mt-2 font-display text-2xl font-extrabold font-mono-tabular text-[var(--text)]">
+            {extraStats.complaintsOpen}
+          </p>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">{extraStats.complaintsTotal} total · manage →</p>
+        </Link>
+        <Link
+          to="/admin/emails"
+          className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 transition hover:border-[var(--accent)]"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[var(--text-muted)]">Email Logs</span>
+            <Mail className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+          </div>
+          <p className="mt-2 font-display text-2xl font-extrabold font-mono-tabular text-[var(--text)]">
+            {extraStats.emailsTotal}
+          </p>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">{extraStats.emailsSent} delivered →</p>
+        </Link>
       </section>
 
       {/* Secondary Row: Bar Chart + Communities/PWA */}

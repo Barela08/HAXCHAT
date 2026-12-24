@@ -12,6 +12,8 @@ import { ToastProvider } from './contexts/ToastContext';
 import { AdminAuditLogsPage } from './pages/admin/AdminAuditLogsPage';
 import { AdminCommunitiesPage } from './pages/admin/AdminCommunitiesPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+import { AdminEmailsPage } from './pages/admin/AdminEmailsPage';
+import { AdminFeedbackPage } from './pages/admin/AdminFeedbackPage';
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
 import { AdminPrivacyPage } from './pages/admin/AdminPrivacyPage';
 import { AdminPwaPage } from './pages/admin/AdminPwaPage';
@@ -28,6 +30,7 @@ import { ChatsPage } from './pages/ChatsPage';
 import { CommunitiesPage } from './pages/CommunitiesPage';
 import { ContactsPage } from './pages/ContactsPage';
 import { DataRightsPage } from './pages/DataRightsPage';
+import { FeedbackPage } from './pages/FeedbackPage';
 import { FindContactsPage } from './pages/FindContactsPage';
 import { GrievancePage } from './pages/GrievancePage';
 import { HelpSupportPage } from './pages/HelpSupportPage';
@@ -120,6 +123,7 @@ export default function App() {
                   <Route path="/app/blocked" element={<BlockedUsersPage />} />
                   <Route path="/app/linked-devices" element={<LinkedDevicesPage />} />
                   <Route path="/app/help" element={<HelpSupportPage />} />
+                  <Route path="/app/feedback" element={<FeedbackPage />} />
                   <Route path="/app/settings/data-rights" element={<DataRightsPage />} />
                   <Route path="/app/settings/privacy/grievance" element={<GrievancePage />} />
                   <Route path="/app/settings" element={<SettingsPage />} />
@@ -133,6 +137,8 @@ export default function App() {
                   <Route path="dashboard" element={<AdminDashboardPage />} />
                   <Route path="users" element={<AdminUsersPage />} />
                   <Route path="support" element={<AdminSupportPage />} />
+                  <Route path="feedback" element={<AdminFeedbackPage />} />
+                  <Route path="emails" element={<AdminEmailsPage />} />
                   <Route path="reports" element={<AdminReportsPage />} />
                   <Route path="privacy" element={<AdminPrivacyPage />} />
                   <Route path="communities" element={<AdminCommunitiesPage />} />

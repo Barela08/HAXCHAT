@@ -142,6 +142,62 @@ export interface GrievanceRecord {
   updatedAt: Timestamp | null;
 }
 
+export type FeedbackCategory =
+  | 'general'
+  | 'bug'
+  | 'feature'
+  | 'design'
+  | 'performance'
+  | 'other';
+
+export type FeedbackStatus = 'new' | 'reviewed' | 'resolved';
+
+export interface FeedbackRecord {
+  feedbackId: string;
+  referenceId: string;
+  uid: string;
+  username: string;
+  displayName?: string;
+  contactEmail?: string;
+  category: FeedbackCategory;
+  rating: number;
+  subject?: string;
+  message: string;
+  status: FeedbackStatus;
+  adminReply?: string;
+  reviewedBy?: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export type EmailLogCategory =
+  | 'otp'
+  | 'feedback_ack'
+  | 'feedback_reply'
+  | 'complaint_ack'
+  | 'complaint_update'
+  | 'support_reply'
+  | 'admin_test'
+  | 'admin_custom';
+
+export type EmailLogStatus = 'sent' | 'not_configured' | 'failed';
+
+export interface EmailLogRecord {
+  logId: string;
+  triggeredByUid: string;
+  toEmail: string;
+  recipientName?: string;
+  category: EmailLogCategory;
+  subject: string;
+  bodyPreview?: string;
+  referenceId?: string;
+  status: EmailLogStatus;
+  smtpHost?: string;
+  messageId?: string;
+  errorMessage?: string;
+  createdAt: Timestamp | null;
+}
+
 export interface PhoneIndexEntry {
   phoneHash: string;
   uid: string;
@@ -393,7 +449,7 @@ export interface ReportRecord {
   createdAt: Timestamp | null;
 }
 
-export type AuditTargetType = 'user' | 'report' | 'community' | 'pwa' | 'platform' | 'admin' | 'privacy' | 'grievance';
+export type AuditTargetType = 'user' | 'report' | 'community' | 'pwa' | 'platform' | 'admin' | 'privacy' | 'grievance' | 'feedback' | 'email';
 
 export type NotificationType = 'message' | 'call' | 'community' | 'story' | 'security' | 'system';
 

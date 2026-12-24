@@ -469,6 +469,50 @@
         "approvedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["code", "pairToken", "deviceName", "browser", "platform", "status", "createdAt"]
+    },
+    "FeedbackRecord": {
+      "title": "FeedbackRecord",
+      "description": "User feedback submission with rating, category, status, and optional admin reply.",
+      "type": "object",
+      "properties": {
+        "feedbackId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "referenceId": { "type": "string", "minLength": 5, "maxLength": 40 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "contactEmail": { "type": "string", "maxLength": 254 },
+        "category": { "type": "string", "enum": ["general", "bug", "feature", "design", "performance", "other"] },
+        "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["new", "reviewed", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 1500 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["feedbackId", "referenceId", "uid", "username", "category", "rating", "message", "status", "createdAt", "updatedAt"]
+    },
+    "EmailLogRecord": {
+      "title": "EmailLogRecord",
+      "description": "Append-only audit log of transactional emails sent or attempted by HAXCHAT (never stores OTP codes or secrets).",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "triggeredByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "recipientName": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["otp", "feedback_ack", "feedback_reply", "complaint_ack", "complaint_update", "support_reply", "admin_test", "admin_custom"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "bodyPreview": { "type": "string", "maxLength": 1500 },
+        "referenceId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["sent", "not_configured", "failed"] },
+        "smtpHost": { "type": "string", "maxLength": 120 },
+        "messageId": { "type": "string", "maxLength": 200 },
+        "errorMessage": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "triggeredByUid", "toEmail", "category", "subject", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -497,6 +541,8 @@
     "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRole" }, "description": "Admin role registry" },
     "/adminAuditLogs/{logId}": { "schema": { "$ref": "#/entities/AdminAuditLog" }, "description": "Append-only admin audit log" },
     "/appConfig/pwa": { "schema": { "$ref": "#/entities/PwaConfig" }, "description": "PWA install center config" },
-    "/appConfig/platform": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Platform toggles config" }
+    "/appConfig/platform": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Platform toggles config" },
+    "/feedback/{feedbackId}": { "schema": { "$ref": "#/entities/FeedbackRecord" }, "description": "User feedback submissions" },
+    "/emailLogs/{logId}": { "schema": { "$ref": "#/entities/EmailLogRecord" }, "description": "Append-only transactional email delivery logs" }
   }
 }

@@ -1,0 +1,679 @@
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Eye,
+  Loader2,
+  Mail,
+  RefreshCw,
+  Search,
+  Send,
+  Server,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
+import { sendAndLogEmail } from '../../lib/emailService';
+import { db } from '../../lib/firebase';
+import type { EmailLogCategory, EmailLogRecord, EmailLogStatus } from '../../lib/types';
+
+interface SmtpStatus {
+  configured: boolean;
+  smtpHost?: string;
+  smtpPort?: number;
+  fromAddress?: string;
+}
+
+const CATEGORY_LABELS: Record<EmailLogCategory, string> = {
+  otp: 'OTP Verification',
+  feedback_ack: 'Feedback Thank-You',
+  feedback_reply: 'Feedback Reply',
+  complaint_ack: 'Complaint Confirmation',
+  complaint_update: 'Complaint Update',
+  support_reply: 'Support Reply',
+  admin_test: 'Admin Test',
+  admin_custom: 'Admin Custom',
+};
+
+const CATEGORY_OPTIONS: Array<{ value: 'all' | EmailLogCategory; label: string }> = [
+  { value: 'all', label: 'All Categories' },
+  { value: 'otp', label: 'OTP Verification' },
+  { value: 'feedback_ack', label: 'Feedback Thank-You' },
+  { value: 'feedback_reply', label: 'Feedback Reply' },
+  { value: 'complaint_ack', label: 'Complaint Confirmation' },
+  { value: 'complaint_update', label: 'Complaint Update' },
+  { value: 'support_reply', label: 'Support Reply' },
+  { value: 'admin_test', label: 'Admin Test' },
+  { value: 'admin_custom', label: 'Admin Custom' },
+];
+
+const STATUS_BADGE: Record<EmailLogStatus, { label: string; className: string }> = {
+  sent: {
+    label: 'Sent',
+    className: 'border-[var(--accent)]/40 bg-[var(--accent)]/12 text-[var(--accent)]',
+  },
+  not_configured: {
+    label: 'Pending / No SMTP',
+    className: 'border-amber-500/40 bg-amber-500/12 text-amber-400',
+  },
+  failed: {
+    label: 'Failed',
+    className: 'border-[var(--danger)]/40 bg-[var(--danger-bg)] text-[var(--danger)]',
+  },
+};
+
+function formatDate(record: EmailLogRecord): string {
+  const dt = record.createdAt?.toDate?.();
+  return dt ? dt.toLocaleString() : 'Just now';
+}
+
+export function AdminEmailsPage() {
+  const { user, logAdminAudit } = useAuth();
+  const { showToast } = useToast();
+
+  const [logs, setLogs] = useState<EmailLogRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [logsError, setLogsError] = useState<string | null>(null);
+
+  const [smtpStatus, setSmtpStatus] = useState<SmtpStatus | null>(null);
+  const [smtpLoading, setSmtpLoading] = useState(true);
+  const [smtpError, setSmtpError] = useState<string | null>(null);
+
+  const [searchText, setSearchText] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | EmailLogCategory>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | EmailLogStatus>('all');
+  const [selectedLog, setSelectedLog] = useState<EmailLogRecord | null>(null);
+
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [composeCategory, setComposeCategory] = useState<'admin_test' | 'admin_custom'>('admin_test');
+  const [composeTo, setComposeTo] = useState('');
+  const [composeName, setComposeName] = useState('');
+  const [composeSubject, setComposeSubject] = useState('HAXCHAT Admin Test Email');
+  const [composeMessage, setComposeMessage] = useState(
+    'This is a test email from the HAXCHAT Admin Console confirming email delivery setup.',
+  );
+  const [sending, setSending] = useState(false);
+
+  const fetchSmtpStatus = useCallback(async () => {
+    if (!user) return;
+    setSmtpLoading(true);
+    setSmtpError(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/email/status', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setSmtpStatus({ configured: false });
+        setSmtpError(
+          res.status === 404
+            ? 'Email API route is unavailable on this host.'
+            : 'Unable to check SMTP status right now.',
+        );
+        return;
+      }
+      const data = (await res.json()) as SmtpStatus;
+      setSmtpStatus(data);
+    } catch {
+      setSmtpStatus({ configured: false });
+      setSmtpError('Could not reach /api/email/status.');
+    } finally {
+      setSmtpLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void fetchSmtpStatus();
+  }, [fetchSmtpStatus]);
+
+  useEffect(() => {
+    if (user?.email && !composeTo) {
+      setComposeTo(user.email);
+    }
+  }, [user?.email, composeTo]);
+
+  useEffect(() => {
+    setLoading(true);
+    setLogsError(null);
+    const unsub = onSnapshot(
+      query(collection(db, 'emailLogs'), limit(150)),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as EmailLogRecord)
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? Date.now()) - (a.createdAt?.toMillis?.() ?? Date.now()));
+        setLogs(items);
+        setLoading(false);
+      },
+      (err) => {
+        const msg = err.message || 'Unable to load email logs.';
+        setLogsError(msg);
+        setLoading(false);
+        showToast(msg, 'error');
+      },
+    );
+    return () => unsub();
+  }, [showToast]);
+
+  const counts = useMemo(() => {
+    const sent = logs.filter((l) => l.status === 'sent').length;
+    const pending = logs.filter((l) => l.status === 'not_configured').length;
+    const failed = logs.filter((l) => l.status === 'failed').length;
+    return { total: logs.length, sent, pending, failed };
+  }, [logs]);
+
+  const filteredLogs = useMemo(() => {
+    const needle = searchText.trim().toLowerCase();
+    return logs.filter((log) => {
+      if (categoryFilter !== 'all' && log.category !== categoryFilter) return false;
+      if (statusFilter !== 'all' && log.status !== statusFilter) return false;
+      if (!needle) return true;
+      return (
+        (log.toEmail || '').toLowerCase().includes(needle) ||
+        (log.subject || '').toLowerCase().includes(needle) ||
+        (log.referenceId || '').toLowerCase().includes(needle) ||
+        (log.recipientName || '').toLowerCase().includes(needle)
+      );
+    });
+  }, [logs, searchText, categoryFilter, statusFilter]);
+
+  const handleOpenCompose = (mode: 'admin_test' | 'admin_custom') => {
+    setComposeCategory(mode);
+    setComposeTo(user?.email || '');
+    setComposeName('');
+    setComposeSubject(
+      mode === 'admin_test' ? 'HAXCHAT Admin Test Email' : 'Message from HAXCHAT Team',
+    );
+    setComposeMessage(
+      mode === 'admin_test'
+        ? 'This is a test email from the HAXCHAT Admin Console confirming email delivery setup.'
+        : '',
+    );
+    setComposeOpen(true);
+  };
+
+  const handleSendEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    const toEmail = composeTo.trim();
+    const subject = composeSubject.trim();
+    const message = composeMessage.trim();
+    if (!toEmail || !subject || !message) {
+      showToast('Recipient email, subject, and message are required.', 'error');
+      return;
+    }
+
+    setSending(true);
+    try {
+      const result = await sendAndLogEmail(user, {
+        category: composeCategory,
+        toEmail,
+        recipientName: composeName.trim() || undefined,
+        subject,
+        message,
+      });
+      await logAdminAudit(
+        'email_sent',
+        'email',
+        result.logId || toEmail,
+        `Attempted ${composeCategory} email to ${toEmail} (status: ${result.status})`,
+      );
+      if (result.sent) {
+        showToast(`Email sent to ${result.toEmail}.`, 'success');
+        setComposeOpen(false);
+      } else if (result.status === 'not_configured') {
+        showToast(
+          'SMTP is not configured yet. Email was recorded in the log.',
+          'info',
+        );
+        setComposeOpen(false);
+      } else {
+        showToast(result.errorMessage || 'Email delivery failed.', 'error');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to send email.', 'error');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="font-display text-2xl font-bold tracking-tight">Emails &amp; Delivery Logs</h1>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">
+            Track OTP verifications, feedback thank-you emails, complaint updates, and admin notifications.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void fetchSmtpStatus()}
+            disabled={smtpLoading}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold hover:bg-[var(--surface-2)] disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${smtpLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            Check SMTP
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenCompose('admin_test')}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold hover:border-[var(--accent)]"
+          >
+            <Mail className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            Send Test
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenCompose('admin_custom')}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            Compose Email
+          </button>
+        </div>
+      </div>
+
+      {/* SMTP Status Banner */}
+      <div
+        className={`flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between ${
+          smtpStatus?.configured
+            ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10'
+            : 'border-amber-500/35 bg-amber-500/10'
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          <Server
+            className={`mt-0.5 h-5 w-5 shrink-0 ${
+              smtpStatus?.configured ? 'text-[var(--accent)]' : 'text-amber-400'
+            }`}
+            aria-hidden="true"
+          />
+          <div>
+            <p className="text-sm font-semibold text-[var(--text)]">
+              {smtpLoading
+                ? 'Checking SMTP configuration…'
+                : smtpStatus?.configured
+                  ? `SMTP Connected: ${smtpStatus.smtpHost || 'Active Mail Server'}`
+                  : 'SMTP Not Configured'}
+            </p>
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+              {smtpStatus?.configured
+                ? `Sending from ${smtpStatus.fromAddress || 'configured sender'}${smtpStatus.smtpPort ? ` (port ${smtpStatus.smtpPort})` : ''}.`
+                : smtpError ||
+                  'All outgoing emails are still safely logged here. Add SMTP_HOST, SMTP_USER, SMTP_APP_PASSWORD, and EMAIL_FROM on the server to enable inbox delivery.'}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiCard icon={Mail} label="Total Logged" value={counts.total} sub="Recent 150 records" />
+        <KpiCard icon={CheckCircle2} label="Sent" value={counts.sent} sub="Delivered via SMTP" tone="accent" />
+        <KpiCard icon={Clock} label="Pending / No SMTP" value={counts.pending} sub="Saved without SMTP" tone="amber" />
+        <KpiCard icon={XCircle} label="Failed" value={counts.failed} sub="Errors to inspect" tone="danger" />
+      </section>
+
+      {logsError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] p-3.5 text-sm text-[var(--danger)]"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{logsError}</span>
+        </div>
+      )}
+
+      {/* Search & Filters */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 md:flex-row md:items-center">
+        <div className="relative flex-1">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Search recipient, subject, or reference ID…"
+            className="min-h-[40px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] pl-9 pr-3 text-sm"
+          />
+        </div>
+        <select
+          aria-label="Filter by email category"
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value as 'all' | EmailLogCategory)}
+          className="min-h-[40px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-medium"
+        >
+          {CATEGORY_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filter by email status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'all' | EmailLogStatus)}
+          className="min-h-[40px] rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-medium"
+        >
+          <option value="all">All Statuses</option>
+          <option value="sent">Sent</option>
+          <option value="not_configured">Pending / No SMTP</option>
+          <option value="failed">Failed</option>
+        </select>
+      </div>
+
+      {/* Email Logs Table */}
+      <div className="overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+        {loading ? (
+          <div className="flex items-center justify-center gap-2 p-12 text-sm text-[var(--text-muted)]">
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading email logs…
+          </div>
+        ) : filteredLogs.length === 0 ? (
+          <div className="p-10 text-center text-sm text-[var(--text-muted)]">
+            {logs.length === 0
+              ? 'No email records logged yet. Send a test email or submit feedback to verify logging.'
+              : 'No email records match your current search or filters.'}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] text-left text-sm">
+              <thead className="border-b border-[var(--border)] bg-[var(--surface-2)]/60 text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Timestamp</th>
+                  <th className="px-4 py-3 font-semibold">Recipient</th>
+                  <th className="px-4 py-3 font-semibold">Category</th>
+                  <th className="px-4 py-3 font-semibold">Subject / Reference</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3 text-right font-semibold">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]">
+                {filteredLogs.map((log) => {
+                  const badge = STATUS_BADGE[log.status] || STATUS_BADGE.not_configured;
+                  return (
+                    <tr key={log.logId} className="hover:bg-[var(--surface-2)]/40">
+                      <td className="whitespace-nowrap px-4 py-3 font-mono-tabular text-xs text-[var(--text-muted)]">
+                        {formatDate(log)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="font-medium text-[var(--text)]">{log.toEmail}</p>
+                        {log.recipientName && (
+                          <p className="text-xs text-[var(--text-muted)]">{log.recipientName}</p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="inline-flex rounded-full border border-[var(--border)] bg-[var(--bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text)]">
+                          {CATEGORY_LABELS[log.category] || log.category}
+                        </span>
+                      </td>
+                      <td className="max-w-[260px] px-4 py-3">
+                        <p className="truncate font-medium text-[var(--text)]">{log.subject}</p>
+                        {log.referenceId && (
+                          <p className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                            Ref: {log.referenceId}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedLog(log)}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 text-xs font-semibold hover:border-[var(--accent)]"
+                        >
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                          Inspect
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Inspect Email Modal */}
+      {selectedLog && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Email delivery details"
+          onClick={() => setSelectedLog(null)}
+        >
+          <div
+            className="w-full max-w-xl space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold">{selectedLog.subject}</h2>
+                <p className="mt-0.5 font-mono-tabular text-xs text-[var(--text-muted)]">
+                  {selectedLog.logId} · {formatDate(selectedLog)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedLog(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                aria-label="Close modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 text-xs sm:grid-cols-2">
+              <DetailRow label="Recipient" value={selectedLog.toEmail} />
+              <DetailRow label="Recipient Name" value={selectedLog.recipientName || '—'} />
+              <DetailRow label="Category" value={CATEGORY_LABELS[selectedLog.category] || selectedLog.category} />
+              <DetailRow label="Status" value={STATUS_BADGE[selectedLog.status]?.label || selectedLog.status} />
+              <DetailRow label="Reference ID" value={selectedLog.referenceId || '—'} mono />
+              <DetailRow label="SMTP Host" value={selectedLog.smtpHost || '—'} mono />
+              <DetailRow label="Message ID" value={selectedLog.messageId || '—'} mono />
+              <DetailRow label="Triggered By UID" value={selectedLog.triggeredByUid} mono />
+            </div>
+
+            {selectedLog.errorMessage && (
+              <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] p-3 text-xs text-[var(--danger)]">
+                <strong>Delivery Note:</strong> {selectedLog.errorMessage}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-[var(--text-muted)]">Message Preview</p>
+              <div className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 text-sm leading-relaxed text-[var(--text)]">
+                {selectedLog.bodyPreview || 'No body preview recorded (e.g., OTP codes are redacted for security).'}
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedLog(null)}
+                className="min-h-[40px] rounded-xl bg-[var(--accent)] px-5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Compose / Test Email Modal */}
+      {composeOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Send email"
+          onClick={() => setComposeOpen(false)}
+        >
+          <form
+            onSubmit={handleSendEmail}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold">
+                  {composeCategory === 'admin_test' ? 'Send Test Email' : 'Send Custom Email'}
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                  Attempts live SMTP delivery and saves an audit entry in Email Logs.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setComposeOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                aria-label="Close compose modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text-muted)]">Type</span>
+                <select
+                  value={composeCategory}
+                  onChange={(e) => setComposeCategory(e.target.value as 'admin_test' | 'admin_custom')}
+                  className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+                >
+                  <option value="admin_test">Admin Test Email</option>
+                  <option value="admin_custom">Admin Custom Email</option>
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-[var(--text-muted)]">Recipient Name (Optional)</span>
+                <input
+                  type="text"
+                  value={composeName}
+                  onChange={(e) => setComposeName(e.target.value)}
+                  placeholder="Nilesh"
+                  className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">Recipient Email</span>
+              <input
+                type="email"
+                required
+                value={composeTo}
+                onChange={(e) => setComposeTo(e.target.value)}
+                placeholder="user@example.com"
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">Subject</span>
+              <input
+                type="text"
+                required
+                maxLength={140}
+                value={composeSubject}
+                onChange={(e) => setComposeSubject(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">Message</span>
+              <textarea
+                rows={4}
+                required
+                maxLength={2000}
+                value={composeMessage}
+                onChange={(e) => setComposeMessage(e.target.value)}
+                placeholder="Write your email message…"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setComposeOpen(false)}
+                className="min-h-[42px] rounded-xl border border-[var(--border)] px-4 text-xs font-semibold hover:bg-[var(--surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sending}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-60"
+              >
+                {sending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {sending ? 'Sending…' : 'Send & Log Email'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function KpiCard({
+  icon: Icon,
+  label,
+  value,
+  sub,
+  tone = 'default',
+}: {
+  icon: typeof Mail;
+  label: string;
+  value: number;
+  sub: string;
+  tone?: 'default' | 'accent' | 'amber' | 'danger';
+}) {
+  const iconClass =
+    tone === 'accent'
+      ? 'text-[var(--accent)]'
+      : tone === 'amber'
+        ? 'text-amber-400'
+        : tone === 'danger'
+          ? 'text-[var(--danger)]'
+          : 'text-[var(--text-muted)]';
+
+  return (
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-[var(--text-muted)]">{label}</span>
+        <Icon className={`h-4 w-4 ${iconClass}`} aria-hidden="true" />
+      </div>
+      <p className="mt-2 font-display text-3xl font-extrabold font-mono-tabular text-[var(--text)]">
+        {value}
+      </p>
+      <p className="mt-1 text-xs text-[var(--text-muted)]">{sub}</p>
+    </div>
+  );
+}
+
+function DetailRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[11px] font-medium text-[var(--text-muted)]">{label}</p>
+      <p className={`mt-0.5 break-all font-medium text-[var(--text)] ${mono ? 'font-mono-tabular' : ''}`}>
+        {value}
+      </p>
+    </div>
+  );
+}

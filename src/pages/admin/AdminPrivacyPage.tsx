@@ -3,7 +3,6 @@ import {
   doc,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   updateDoc,
@@ -12,6 +11,7 @@ import { FileCheck2, MessageSquareWarning, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
+import { sendAndLogEmail } from '../../lib/emailService';
 import { db } from '../../lib/firebase';
 import { PRIVACY_NOTICE_VERSION } from '../../lib/privacy';
 import type {
@@ -32,20 +32,34 @@ export function AdminPrivacyPage() {
 
   useEffect(() => {
     const unsubReq = onSnapshot(
-      query(collection(db, 'dataRightsRequests'), orderBy('createdAt', 'desc'), limit(50)),
-      (snap) => setRequests(snap.docs.map((d) => d.data() as DataRightsRequest)),
-      () => {},
+      query(collection(db, 'dataRightsRequests'), limit(50)),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as DataRightsRequest)
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? Date.now()) - (a.createdAt?.toMillis?.() ?? Date.now()));
+        setRequests(items);
+      },
+      (err) => {
+        showToast(err.message || 'Unable to load data rights requests.', 'error');
+      },
     );
     const unsubGrv = onSnapshot(
-      query(collection(db, 'grievances'), orderBy('createdAt', 'desc'), limit(50)),
-      (snap) => setGrievances(snap.docs.map((d) => d.data() as GrievanceRecord)),
-      () => {},
+      query(collection(db, 'grievances'), limit(50)),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as GrievanceRecord)
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? Date.now()) - (a.createdAt?.toMillis?.() ?? Date.now()));
+        setGrievances(items);
+      },
+      (err) => {
+        showToast(err.message || 'Unable to load grievances.', 'error');
+      },
     );
     return () => {
       unsubReq();
       unsubGrv();
     };
-  }, []);
+  }, [showToast]);
 
   const updateDataRightsStatus = async (req: DataRightsRequest, status: DataRightsStatus) => {
     if (!user) return;
@@ -91,13 +105,32 @@ export function AdminPrivacyPage() {
         updatedAt: serverTimestamp(),
       });
       setReplyDrafts((prev) => ({ ...prev, [g.grievanceId]: '' }));
+      let emailNote = '';
+      if (g.contactEmail) {
+        const res = await sendAndLogEmail(user, {
+          category: 'complaint_update',
+          toEmail: g.contactEmail,
+          recipientName: g.username,
+          referenceId: g.referenceId,
+          subject: g.subject,
+          statusLabel: status.replace(/_/g, ' ').toUpperCase(),
+          message:
+            replyText ||
+            `Your complaint (${g.referenceId}) status has been updated to ${status.replace(/_/g, ' ')}.`,
+        });
+        emailNote = res.sent
+          ? ' Email sent.'
+          : res.status === 'not_configured'
+            ? ' Email logged (SMTP not configured).'
+            : ' Email failed.';
+      }
       await logAdminAudit(
         'grievance_updated',
         'grievance',
         g.grievanceId,
         `Updated grievance ${g.referenceId} (@${g.username}) to ${status}`,
       );
-      showToast(`Grievance ${g.referenceId} updated.`, 'success');
+      showToast(`Grievance ${g.referenceId} updated.${emailNote}`, 'success');
     } catch {
       showToast('Failed to update grievance.', 'error');
     }

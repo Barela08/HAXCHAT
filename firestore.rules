@@ -166,6 +166,44 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidFeedback(data, feedbackId) {
+      return data.keys().hasAll(['feedbackId', 'referenceId', 'uid', 'username', 'category', 'rating', 'message', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['feedbackId', 'referenceId', 'uid', 'username', 'displayName', 'contactEmail', 'category', 'rating', 'subject', 'message', 'status', 'adminReply', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && data.feedbackId == feedbackId
+        && data.referenceId is string && data.referenceId.size() >= 5 && data.referenceId.size() <= 40
+        && data.uid == request.auth.uid
+        && isValidUsername(data.username)
+        && isOptionalString(data, 'displayName', 60)
+        && isOptionalString(data, 'contactEmail', 254)
+        && data.category in ['general', 'bug', 'feature', 'design', 'performance', 'other']
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && isOptionalString(data, 'subject', 120)
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 2000
+        && data.status == 'new'
+        && !('adminReply' in data)
+        && !('reviewedBy' in data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmailLog(data, logId) {
+      return data.keys().hasAll(['logId', 'triggeredByUid', 'toEmail', 'category', 'subject', 'status', 'createdAt'])
+        && data.keys().hasOnly(['logId', 'triggeredByUid', 'toEmail', 'recipientName', 'category', 'subject', 'bodyPreview', 'referenceId', 'status', 'smtpHost', 'messageId', 'errorMessage', 'createdAt'])
+        && data.logId == logId
+        && data.triggeredByUid == request.auth.uid
+        && data.toEmail is string && data.toEmail.size() >= 3 && data.toEmail.size() <= 254
+        && isOptionalString(data, 'recipientName', 80)
+        && data.category in ['otp', 'feedback_ack', 'feedback_reply', 'complaint_ack', 'complaint_update', 'support_reply', 'admin_test', 'admin_custom']
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 180
+        && isOptionalString(data, 'bodyPreview', 1500)
+        && isOptionalString(data, 'referenceId', 64)
+        && data.status in ['sent', 'not_configured', 'failed']
+        && isOptionalString(data, 'smtpHost', 120)
+        && isOptionalString(data, 'messageId', 200)
+        && isOptionalString(data, 'errorMessage', 400)
+        && data.createdAt is timestamp;
+    }
+
     function isValidPhoneIndex(data, phoneHash) {
       return data.keys().hasAll(['phoneHash', 'uid', 'username', 'displayName', 'updatedAt'])
         && data.keys().hasOnly(['phoneHash', 'uid', 'username', 'displayName', 'photoURL', 'updatedAt'])
@@ -550,7 +588,7 @@ service cloud.firestore {
         && isValidId(data.actorUid)
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 254
         && data.action is string && data.action.size() >= 2 && data.action.size() <= 64
-        && data.targetType in ['user', 'report', 'community', 'pwa', 'platform', 'admin', 'privacy', 'grievance']
+        && data.targetType in ['user', 'report', 'community', 'pwa', 'platform', 'admin', 'privacy', 'grievance', 'feedback', 'email']
         && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
         && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300
         && data.createdAt is timestamp;
@@ -1180,6 +1218,43 @@ service cloud.firestore {
         && incoming().reviewedBy == request.auth.uid
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responses', 'reviewedBy', 'updatedAt']);
+    }
+
+    // ---------- User Feedback ----------
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isVerified() && isValidId(feedbackId)
+        && isValidFeedback(incoming(), feedbackId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(feedbackId)
+        && incoming().feedbackId == existing().feedbackId
+        && incoming().referenceId == existing().referenceId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['new', 'reviewed', 'resolved']
+        && isOptionalString(incoming(), 'adminReply', 1500)
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'reviewedBy', 'updatedAt']);
+    }
+
+    // ---------- Append-Only Transactional Email Logs (Admin Read Only) ----------
+    match /emailLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isVerified() && isValidId(logId)
+        && isValidEmailLog(incoming(), logId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().category in ['otp', 'feedback_ack', 'complaint_ack']
+            && request.auth.token.email is string
+            && incoming().toEmail == request.auth.token.email
+          )
+        );
+      allow update, delete: if false;
     }
 
     // ---------- Opt-In SHA-256 Phone Discovery Index (No List / No Scraping) ----------

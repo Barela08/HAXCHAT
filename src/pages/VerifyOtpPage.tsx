@@ -12,6 +12,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
+import { logEmailRecordOnly } from '../lib/emailService';
 
 interface OtpStatusResponse {
   configured: boolean;
@@ -129,6 +130,18 @@ export function VerifyOtpPage() {
       setExpiresAt(Number(data.expiresAt) || Date.now() + 5 * 60 * 1000);
       setResendAvailableAt(Number(data.resendAvailableAt) || Date.now() + 60 * 1000);
       setInfoMsg(`A 6-digit verification code was sent to ${data.maskedEmail || 'your email'}.`);
+      if (user.email) {
+        void logEmailRecordOnly({
+          triggeredByUid: user.uid,
+          toEmail: user.email,
+          category: 'otp',
+          subject: 'HAXCHAT Email Verification Code',
+          bodyPreview: 'One-time 6-digit verification code delivered (code redacted for security).',
+          status: 'sent',
+          smtpHost: typeof data.smtpHost === 'string' ? data.smtpHost : undefined,
+          messageId: typeof data.messageId === 'string' ? data.messageId : undefined,
+        });
+      }
     } catch {
       setErrorMsg('Network error while requesting verification code.');
     } finally {
