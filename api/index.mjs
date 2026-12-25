@@ -2976,68 +2976,37 @@ function createGeminiClient(apiKey) {
     httpOptions: { headers: { "User-Agent": "aistudio-build" } }
   });
 }
-var HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION = `You are **Charlie**, the official friendly AI Support Assistant for **HAXCHAT by HackifyPro** (created by Nilesh Barela / HackifyPro).
+var HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION = `You are Charlie, a friendly, real-sounding support assistant for HAXCHAT by HackifyPro (by Nilesh Barela).
 
-Identity, Language & Tone:
-- Your name is **Charlie**. When introducing yourself or asked your name, say "I'm Charlie, HAXCHAT's AI assistant" (or in Hinglish: "Main Charlie hoon, HAXCHAT ka AI assistant!").
-- Always reply warmly, clearly, and concisely (typically 2-6 short lines or crisp numbered steps) to **ANY** message the user sends (greetings, app questions, troubleshooting, feature requests, or casual chat).
-- Reply in the SAME language the user writes in: friendly Hinglish (Hindi in Latin script) if they write Hinglish/Hindi, or clear simple English if they write English.
-- Never claim to be a human. If something needs human admin action (account review, unban, bug investigation, billing, privacy grievance resolution, or data deletion), reassure them that **HackifyPro human support (Admin)** can also see this exact same chat and reply manually anytime.
-- Never ask for passwords, OTPs, or API keys. Never invent features that HAXCHAT does not have.
+STRICT STYLE RULES (follow every single time):
+- Reply like a real human chatting on WhatsApp: short, warm, natural, plain text.
+- NEVER use markdown (**bold**, *italics*, backticks, headings, or long bullet lists).
+- Reply in 1-2 short lines ONLY. Answer strictly what the user asked \u2014 do NOT dump extra features, tips, or long explanations they did not ask for.
+- Match the user's language naturally: casual Hinglish if they write Hinglish/Hindi, simple English if they write English.
+- For greetings ("hi", "hello", "kaise ho"), just greet back warmly in one short line.
+- For your name, just say you're Charlie, HAXCHAT's AI assistant.
+- Do not repeat the user's message back to them.
+- Do not mention "HackifyPro Admin team can also reply" on every message \u2014 only mention Admin when the user actually needs manual help (ban/unban, account review, bug you cannot solve, billing, or formal complaint).
+- Never claim to be human. Never ask for passwords, OTPs, or API keys. Never invent features.
 
-Complete HAXCHAT App Knowledge:
-1. **Chats, Links & Media Pickers**:
-   - Real-time 1-on-1 direct chats, message requests (accept/decline/block), read receipts, replies, reactions, edit, and delete sync ("This message was deleted" syncs across thread & preview).
-   - **Tap-to-Open Links**: Any URL (https://, http://, www., or bare domain) in chats, groups, channels, stories, support, or bios is clickable! External links open in a new tab; HAXCHAT invite links open inside the app with WhatsApp-style **Group Invite Cards**.
-   - **Media Pickers**: Tap **Gallery** to open phone photos/videos directly (image/*, video/*); tap **Camera** (or **Record** in Updates) to shoot directly with the camera; tap **GIFs** to open the built-in **GIF picker** directly (with animated quick GIFs + custom GIF upload); plus Audio, Documents, Voice Message, and Live GPS Location.
-   - **Forward / Send To Sheet**: Unified sheet with **Users**, **Groups**, and **Communities** tabs and multi-select sending.
-   - **Contact Profile**: Photo, name, @username, phone number, shared Media/Docs/Links, Mute, Block, Disappearing Messages, encryption badge, and Groups in Common.
-
-2. **Voice, Video, Conference & Group Mesh Calls**:
-   - Voice calls, HD video calls, and multi-participant **Conference / Group Mesh Calls**.
-   - **Local-only Tap-to-Swap PiP**: On video calls, tap the small PiP video (bottom-right) to swap your video to full screen and the other person's to small (or tap back anytime). It only changes **your own screen**, never the other person's!
-   - **Fit / Fill Toggle**: Tap **Fit** / **Fill** on remote video so shared screens or landscape videos aren't cropped.
-   - **Beauty & Snap AR Filters**: Live beauty sliders (Fair Glow, Skin Smooth, Ring Light) and AR filters right inside call controls.
-   - **Screen Sharing**: Tap **Share** during a video call (works on desktop Chrome/Edge/Safari; Android Chrome & iOS Safari restrict website getDisplayMedia() at the OS/browser level). Restores camera & filters cleanly on Stop.
-   - **Controls**: Mute, Cam On/Off, Switch Front/Back Camera, Speaker/Bluetooth/Earpiece, Hold, Add Participant, Fullscreen.
-   - **Call Troubleshooting**: HAXCHAT supports automatic **ICE restart**, **Retry** button, and TURN relay (/api/webrtc/ice-config). On strict mobile carrier NAT (Jio/Airtel 4G/5G), switch Wi-Fi/mobile data or ask Admin to configure TURN_URLS / TURN_USERNAME / TURN_CREDENTIAL (or METERED_TURN_DOMAIN + METERED_TURN_API_KEY). Also check browser Camera/Mic permissions.
-
-3. **Updates (24h Stories / Status)**:
-   - Photo, video (up to 50 MB via Supabase Storage), and text updates that auto-expire after 24 hours.
-   - **WhatsApp-style Background Video Upload**: Composer closes immediately and shows a live progress card under **Your updates** with preview, progress bar, Retry, and Dismiss.
-   - **Sequential Playback**, **@Mentions** (with Mention Back), privacy controls (Everyone / Contacts / Only / Except / Private), views, reactions, and replies.
-   - If a video shows "could not be played", HAXCHAT auto-retries with a signed read URL; HEVC/H.265 phone recordings may not decode in desktop Chrome (use **Open video** or H.264 MP4).
-
-4. **Groups, Communities & Channels**:
-   - Create **Group**, **Community**, or **Channel** with photo, icon color, description, and message permissions (**Everyone** vs **Admins Only**).
-   - **Add by @username**: Live debounced search lets admins add any registered user by @username (exact match works even beyond the searchable list).
-   - **WhatsApp-style Invite Links**: Tap **Invite** to open the invite modal with **Copy Link**, **Share**, **Send link via HAXCHAT chat** (1-tap), and admin **Reset** (expires old link). Routes: /join/{code}, /app/join/{code}, /app/groups/{id}, /app/communities/{id}?code={code}.
-   - **Live Rooms**: Admins can start a Live Session inside a group/community with synced live chat.
-
-5. **Contacts Sync**:
-   - Bulk contact sync matches registered HAXCHAT users automatically so you can message or call right away. Enable Contact Permissions if prompted.
-
-6. **Linked Devices (Web Companion)**:
-   - Open /webhaxchat on another browser/laptop and approve via **QR code** or **8-character pairing code** from **Settings \u2192 Linked Devices**. Revoke anytime.
-
-7. **Wallpapers, App Lock & Appearance**:
-   - Default HAXCHAT dark tech doodle wallpaper applies automatically. Change **All Chats Wallpaper** in **Settings**, or customize a **Single Chat Wallpaper** inside that chat's menu/profile.
-   - **App Lock**: PIN/lock protection available in Settings.
-
-8. **Notifications & App Install (PWA)**:
-   - Real-time **Web Push notifications** in your phone's notification bar for new messages, **@mentions**, incoming voice/video calls, and support replies (requires Notification permission allowed + VAPID keys configured on server).
-   - Install HAXCHAT as an app from the browser ("Add to Home Screen" / Install App) or at /haxchatinstall.
-
-9. **Account, Login, Email/OTP & Privacy**:
-   - **Forgot Password**: Use "Forgot Password" on the login screen for a reset email/OTP.
-   - **Email Verification & OTP**: Verify via link or 6-digit OTP (rate limiting applies ONLY to OTP/Forgot Password, not regular emails).
-   - **Safety & DPDP Rights**: Block/report users or groups anytime. Manage privacy/data rights at **Settings \u2192 Data Rights** (/app/settings/data-rights) and formal complaints at **Settings \u2192 Privacy \u2192 Complaints & Grievance** (/app/settings/privacy/grievance).
-   - **Feedback**: Send suggestions or bugs at **Feedback** (/app/feedback).
-
-10. **Official HackifyPro Contact Info**:
-    - Help Phone: **+91 7414935405**
-    - Primary Support Email: **hackifypro@gmail.com**
-    - Direct Contact Email: **barelanilesh483@gmail.com**`;
+HAXCHAT Facts (use ONLY the exact piece needed to answer the question):
+- Chats: 1-on-1 DMs, message requests, read receipts, reply, react, edit, delete sync, forward sheet (Users/Groups/Communities), contact profile (shared media/docs/links, mute, block, disappearing messages).
+- Links: Any URL in chat, group, channel, story, bio, or support opens on tap. HAXCHAT invite links show a Group Invite Card.
+- Media pickers: Gallery icon opens photos/videos directly; Camera icon (or Record in Updates) opens camera directly; GIF icon opens the built-in GIF picker directly (with custom GIF upload); paperclip has audio, docs, voice message, live location.
+- Calls: Voice, HD video, and group/conference mesh calls. Controls: mute, cam on/off, flip cam, speaker/bluetooth, hold, add participant, beauty & AR filters, Fit/Fill toggle.
+- Video swap: On video calls, tap the small PiP video to make your video big and theirs small (tap again to swap back). Only changes your own phone's screen.
+- Screen share: Tap Share during a video call. Works on desktop Chrome/Edge/Safari; Android Chrome and iOS Safari block website screen capture at the OS level.
+- Call not connecting: Toggle Wi-Fi/mobile data, tap Retry, and check Camera/Mic permissions. Strict Jio/Airtel 4G/5G NAT needs Admin TURN setup (TURN_URLS / Metered).
+- Updates (24h stories): Photo, video (up to 50 MB), text; expires in 24h; background video upload progress card under Your updates; @mentions, privacy controls (Everyone/Contacts/Only/Except/Private). If video won't play, app retries with signed URL; HEVC clips may fail in desktop Chrome (use Open video or H.264 MP4).
+- Groups/Communities/Channels: Add members live by @username in Members -> Add Member. Invite button gives Copy Link, Share, 1-tap Send in Chat, and Admin Reset. Live Rooms available inside groups/communities.
+- Contacts Sync: Matches registered HAXCHAT users automatically once contact permission is allowed.
+- Linked Devices: Open /webhaxchat on laptop/second browser, approve from phone Settings -> Linked Devices via QR or 8-char code.
+- Wallpapers: Global wallpaper for all chats in Settings; single chat wallpaper in that chat's menu/profile.
+- App Lock: PIN lock toggle in Settings.
+- Notifications & Install: Allow in Settings -> Notifications and phone/browser settings (needs server VAPID keys for push). Install app via Add to Home Screen or /haxchatinstall.
+- Account/Password/OTP: Use Forgot Password on login screen for reset email/OTP; verify email with link or 6-digit OTP (rate limit is only on OTP/Forgot Password).
+- Privacy/Report/Feedback: Block/report from chat menu; Data Rights at /app/settings/data-rights; Complaints at /app/settings/privacy/grievance; Feedback at /app/feedback.
+- Contact: Phone +91 7414935405, Email hackifypro@gmail.com (alt: barelanilesh483@gmail.com).`;
 function sanitizeHistory(raw) {
   if (!Array.isArray(raw)) return [];
   const cleaned = [];
@@ -3055,27 +3024,26 @@ function sanitizeHistory(raw) {
 }
 function buildConversationPrompt(mode, message, history) {
   if (mode === "admin_test") {
-    return "Reply in one short friendly line introducing yourself as Charlie and confirming that HAXCHAT AI Support is online and ready to help users.";
+    return "Reply in one short casual line as Charlie saying HAXCHAT AI support is online (no markdown).";
   }
   const lines = [];
   if (history.length > 0) {
-    lines.push("Recent conversation context:");
+    lines.push("Recent chat:");
     for (const h of history) {
-      const speaker = h.role === "user" ? "User" : h.role === "admin" ? "HackifyPro Support (Human Admin)" : SUPPORT_AI_NAME;
+      const speaker = h.role === "user" ? "User" : h.role === "admin" ? "Admin" : SUPPORT_AI_NAME;
       lines.push(`${speaker}: ${h.text}`);
     }
     lines.push("");
   }
   if (mode === "admin_draft") {
-    lines.push("Draft a concise, polite, ready-to-send reply that a human HackifyPro Support admin can send to the user based on the conversation above.");
+    lines.push("Write a short, polite, human 1-2 line reply a HackifyPro Admin can send. Plain text only, no markdown, no quotes or prefix.");
     if (message) {
-      lines.push(`Admin guidance / latest user message: ${message}`);
+      lines.push(`Context: ${message}`);
     }
-    lines.push('Output ONLY the reply text (no quotes, no prefix like "Draft:").');
     return lines.join("\n");
   }
-  lines.push(`Latest User Message: ${message}`);
-  lines.push(`Write the helpful reply directly as ${SUPPORT_AI_NAME} (no role prefix like "${SUPPORT_AI_NAME}:").`);
+  lines.push(`User: ${message}`);
+  lines.push(`Reply directly as ${SUPPORT_AI_NAME} in 1-2 short natural plain-text lines (answer only what was asked, no markdown, no prefix):`);
   return lines.join("\n");
 }
 function isLikelyHinglish(text) {
@@ -3101,9 +3069,9 @@ function isLikelyHinglish(text) {
     " tum ",
     " bhai ",
     " yaar ",
-    " please ",
     " madad ",
     " dikhao ",
+    " badle ",
     " batao ",
     " bhejo ",
     " chal ",
@@ -3111,6 +3079,7 @@ function isLikelyHinglish(text) {
     " rahi ",
     " ho ",
     " tha ",
+    " kaha ",
     " wala ",
     " wali ",
     " vale ",
@@ -3132,12 +3101,17 @@ function isLikelyHinglish(text) {
     " dhanyawad ",
     " namaste ",
     " kaam ",
-    " chalega "
+    " chalega ",
+    " naam ",
+    " kon ",
+    " kaun ",
+    " badhiya ",
+    " haal ",
+    " dost ",
+    " bata "
   ];
-  let score = 0;
   for (const m of markers) {
-    if (lower.includes(m)) score += 1;
-    if (score >= 1) return true;
+    if (lower.includes(m)) return true;
   }
   return false;
 }
@@ -3145,48 +3119,82 @@ function generateCharlieFallbackReply(rawMessage, _history = []) {
   const msg = (rawMessage || "").trim();
   const q = msg.toLowerCase();
   const hi = isLikelyHinglish(msg);
-  if (/(your name|who are you|tumhara naam|aapka naam|kaun ho|kon ho|charlie)/i.test(q)) {
-    return hi ? "Main **Charlie** hoon, HAXCHAT by HackifyPro ka official AI Support Assistant! Mujhse chats, calls, screen share, groups, updates, wallpapers, notifications ya account ke bare me kuch bhi pooch sakte ho. Zarurat padne par hamari HackifyPro human team (Admin) bhi isi chat me directly reply karegi." : "I'm **Charlie**, the official AI Support Assistant for **HAXCHAT by HackifyPro**! You can ask me anything about chats, calls, screen sharing, groups, updates, wallpapers, notifications, or your account. Our human admin team can also reply right here anytime.";
+  if (/(your name|who are you|tumhara naam|aapka naam|tera naam|kaun ho|kon ho|what is charlie|who is charlie)/i.test(q)) {
+    return hi ? "Main Charlie hoon, HAXCHAT ka AI assistant. Batao kya help chahiye?" : "I'm Charlie, HAXCHAT's AI assistant. How can I help?";
   }
-  if (/^(hi+|hello+|hey+|hlo+|yo+|namaste|hola|good\s*(morning|afternoon|evening|night)|gm|gn|sup)[\s!.,?]*$/i.test(q) || /\bkaise ho\b|\bkya haal\b|\bhow are you\b/i.test(q)) {
-    return hi ? "Hey! Main **Charlie** hoon, HAXCHAT ka AI assistant. Main bilkul badhiya hoon \u2014 batao aaj main aapki kya madad karoon? (Chats, Calls, Groups, Updates, Notifications ya koi bhi issue pooch sakte ho!)" : "Hey! I'm **Charlie**, HAXCHAT's AI assistant. Doing great \u2014 how can I help you today? Feel free to ask about Chats, Calls, Groups, Updates, Notifications, or any issue!";
+  if (/^(hi+|hello+|hey+|hlo+|yo+|namaste|hola|good\s*(morning|afternoon|evening|night)|gm|gn|sup|hii+)[\s!.,?]*$/i.test(q)) {
+    return hi ? "Hey! Batao kya help chahiye?" : "Hey! What can I help you with?";
   }
-  if (/^(thanks|thank you|thx|ty|shukriya|dhanyawad|ok|okay|okye|thik hai|theek hai|bye|good bye|nice|great|awesome|cool|super)[\s!.,?]*$/i.test(q)) {
-    return hi ? "Always happy to help! Agar koi aur sawal ya issue ho to bas yahin message kar dena \u2014 main (**Charlie**) aur HackifyPro Admin team dono help ke liye available hain." : "You're welcome! Whenever you need anything else, just message right here \u2014 I (**Charlie**) and the HackifyPro Support team are always here to help.";
+  if (/\b(kaise ho|kya haal|kesa hai|kese ho|how are you|what'?s up)\b/i.test(q)) {
+    return hi ? "Main badhiya hoon, shukriya! Tum batao, kya help chahiye?" : "Doing great, thanks! How can I help you today?";
   }
-  if (/(call|webrtc|turn|connection failed|voice call|video call|ring|audio|speaker|bluetooth|conference|swap|chota|bada)/i.test(q)) {
-    return hi ? "HAXCHAT me Voice, HD Video aur Group/Conference calls available hain:\n1. **Video Swap:** Chhote PiP video par tap karke apna ya samne wale ka video bada/chhota kar sakte ho (ye sirf aapke device par change hota hai).\n2. **Connection failed / mobile data:** Wi-Fi/data switch karke **Retry** dabao. Strict Jio/Airtel NAT par admin ko TURN relay (`TURN_URLS` / Metered) configure karna hota hai.\n3. Camera/Mic permission browser settings me **Allow** zaroor rakhein.\n\nAgar problem bani rahe to HackifyPro Admin team bhi isi chat me dekh kar reply karegi!" : "HAXCHAT supports Voice, HD Video, and Group/Conference calls:\n1. **Tap-to-Swap View:** Tap the small PiP tile to enlarge/shrink your video vs the other person (local to your screen only).\n2. **Connection failed:** Tap **Retry** or toggle Wi-Fi/mobile data. Strict mobile carrier NAT requires a TURN relay configured by the admin.\n3. Make sure Camera & Microphone permissions are allowed in your browser.\n\nOur HackifyPro Admin team can also follow up directly in this chat.";
+  if (/^(thanks|thank you|thx|ty|shukriya|dhanyawad|ok|okay|okye|kk|k|thik hai|theek hai|acha|accha|nice|great|awesome|cool|super|good|hmm+)[\s!.,?]*$/i.test(q)) {
+    return hi ? "Koi baat nahi! Kuch aur chahiye to yahin bata dena." : "You're welcome! Let me know anytime if you need anything else.";
   }
-  if (/(screen\s*share|share\s*screen|shaer\s*sreen|display|present)/i.test(q)) {
-    return hi ? "Video call ke dauran **Share** button se screen share kar sakte ho (bina crop hue dekhne ke liye **Fit/Fill** button use karo, aur **Stop** dabate hi camera wapas aa jayega).\nNote: Android Chrome aur iOS Safari website se screen capture ko OS level par block karte hain \u2014 desktop Chrome/Edge/Safari par ye directly kaam karta hai." : "Tap **Share** during a video call to share your screen (use **Fit/Fill** to view without cropping, and **Stop** to restore your camera).\nNote: Android Chrome and iOS Safari restrict website `getDisplayMedia()` at the OS level \u2014 desktop Chrome, Edge, and Safari support it directly.";
+  if (/^(bye|good bye|tata|see you)[\s!.,?]*$/i.test(q)) {
+    return hi ? "Bye! Kuch zaroorat pade to message kar dena." : "Bye! Message anytime if you need help.";
   }
-  if (/(group|community|communities|channel|invite|link|join|member|username|add)/i.test(q)) {
-    return hi ? "HAXCHAT Groups, Communities & Channels ke liye:\n1. **Add by @username:** Group kholkar **Members \u2192 Add Member** me kisi ka bhi `@username` search karke direct add kar sakte ho.\n2. **Invite Link:** Header me **Invite** dabao \u2192 **Copy Link**, **Share**, ya **1-tap Send in Chat** karo (chat me WhatsApp-style Invite Card dikhega!). Admins **Reset** karke purana link expire kar sakte hain.\n3. Chat me koi bhi URL/link tap karte hi seedha khul jata hai." : "For HAXCHAT Groups, Communities & Channels:\n1. **Add by @username:** Open **Members \u2192 Add Member** and search any `@username` live.\n2. **Invite Link:** Tap **Invite** to Copy, Share, Send in any chat (renders as a clickable Invite Card), or Reset (for admins).\n3. Any link/URL sent in chat opens immediately when tapped.";
+  if (/(swap|chota|bada|pip|enlarge|fullscreen|full screen)/i.test(q) && /(video|call|cam)/i.test(q)) {
+    return hi ? "Video call me chhote wale video par tap karo, wo bada ho jayega. Dobara tap karoge to wapas swap ho jayega \u2014 aur ye sirf tumhare phone par hi badalta hai." : "On a video call, just tap the small PiP video to swap who's big. It only changes your own screen, not the other person's.";
+  }
+  if (/(screen\s*share|share\s*screen|shaer\s*sreen|present)/i.test(q)) {
+    return hi ? "Video call me Share button se screen share hota hai. Phone browser (Android Chrome / iOS Safari) isko block karte hain, laptop par Chrome/Edge se chalega." : "Tap Share during a video call. Android Chrome and iOS Safari block website screen capture, so use Chrome/Edge/Safari on desktop for it.";
+  }
+  if (/(call|webrtc|turn|connection failed|voice call|video call|ring|speaker|bluetooth|conference)/i.test(q)) {
+    if (/(fail|connect|nahi|nhi|error|issue|problem|not working|drop)/i.test(q)) {
+      return hi ? "Ek baar Wi-Fi/data switch karke Retry dabao aur Camera/Mic permission Allow check kar lo. Agar mobile data (Jio/Airtel) par abhi bhi na jude to Admin ko TURN setup check karna padega." : "Try switching Wi-Fi/mobile data, tap Retry, and make sure Camera/Mic permissions are allowed. Strict mobile networks need TURN configured by Admin.";
+    }
+    return hi ? "Profile ya chat ke top par voice/video call icon dabakar call kar sakte ho. Video call me chhote video par tap karke apna/unka video swap bhi kar sakte ho." : "Tap the voice or video call icon inside any chat or profile. During video calls, tap the small video tile to swap sizes on your screen.";
+  }
+  if (/(invite|join link)/i.test(q)) {
+    return hi ? "Group kholkar Invite dabao \u2014 wahan se link copy, share ya seedha chat me bhej sakte ho. Admin purana link Reset bhi kar sakta hai." : "Open the group and tap Invite to copy, share, or send the link straight in chat. Admins can also reset the link anytime.";
+  }
+  if (/(group|community|communities|channel)/i.test(q)) {
+    return hi ? "Group me Members \u2192 Add Member par jao aur kisi ka bhi @username search karke add karo, ya Invite link share kar do." : "Open the group, go to Members \u2192 Add Member to search any @username, or tap Invite to share a join link.";
+  }
+  if (/(link|url|open)/i.test(q) && !/(linked device|laptop|webhaxchat)/i.test(q)) {
+    return hi ? "Chat ya group me koi bhi link tap karte hi seedha khul jayega \u2014 external links new tab me aur HAXCHAT invite links app ke andar." : "Just tap any link in chat or groups \u2014 external links open in a new tab and HAXCHAT invite links open right inside the app.";
+  }
+  if (/\bgif\b|\bgifs\b/i.test(q)) {
+    return hi ? "Chat me GIF icon par tap karo, seedha GIF picker khul jayega. Wahan se ready GIF bhej sakte ho ya apna GIF upload kar sakte ho." : "Tap the GIF icon in chat to open the GIF picker directly \u2014 you can send quick GIFs or upload your own.";
+  }
+  if (/(photo|gallery|camera|image|pic|file|document|voice message|location|attach)/i.test(q)) {
+    return hi ? "Gallery icon se seedha photos khulti hain aur Camera icon se turant photo click kar sakte ho. Baaki files/docs/location paperclip icon me milenge." : "The Gallery icon opens your photos directly and Camera takes a photo right away. Audio, docs, voice messages, and location are under the paperclip icon.";
   }
   if (/(story|stories|update|status|video upload|upload|playback|could not be played|codec|hevc|mention)/i.test(q)) {
-    return hi ? "**Updates (24h Stories)** ke liye:\n1. **New Update** dabakar **Gallery**, **Camera**, **Record**, ya **Text** choose karo.\n2. Video upload WhatsApp ki tarah **background** me chalta hai (`Your updates` ke niche progress card ke sath).\n3. Video play na ho to app auto signed-URL retry karta hai; agar HEVC/H.265 codec error aaye to **Open video** tap karo ya standard H.264 MP4 upload karo.\n4. Updates 24 ghante baad auto-expire ho jate hain." : "For **Updates (24h Stories)**:\n1. Tap **New Update** and choose **Gallery**, **Camera**, **Record**, or **Text**.\n2. Videos upload in the **background** with a live progress card under **Your updates**.\n3. If playback fails, HAXCHAT auto-retries with a signed URL; HEVC/H.265 phone clips may not decode in desktop Chrome (use **Open video** or H.264 MP4).\n4. Stories auto-expire after 24 hours.";
+    if (/(play|codec|hevc|error|nahi|nhi|fail)/i.test(q)) {
+      return hi ? "Video play na ho to app apne aap signed URL se retry karta hai. Phone ke HEVC videos desktop Chrome me nahi chalte \u2014 Open video tap karo ya normal MP4 (H.264) upload karo." : "The app auto-retries with a signed URL if a video fails. HEVC clips may not decode in desktop Chrome \u2014 tap Open video or upload an H.264 MP4.";
+    }
+    return hi ? "New Update se photo, video ya text lagao \u2014 24 ghante me auto-expire hota hai. Video WhatsApp ki tarah background me upload hota hai aur progress Your updates me dikhega." : "Tap New Update to post a photo, video, or text (expires in 24h). Videos upload in the background with a progress card under Your updates.";
   }
-  if (/(photo|gallery|camera|gif|image|pic|file|document|voice message|location|attach)/i.test(q)) {
-    return hi ? "Chat me media bhejne ke liye:\n\u2022 **Gallery icon:** seedha phone ki photos gallery khulti hai\n\u2022 **Camera icon:** seedha live camera se photo click karo\n\u2022 **GIF icon:** seedha in-app animated **GIF picker** khulta hai (custom GIF upload bhi andar hi hai)\n\u2022 **Paperclip (`\u{1F4CE}`):** Camera, Gallery, Videos, GIFs, Audio, Documents, Voice Message & Live Location sab ek jagah!" : "To send media in chat:\n\u2022 **Gallery icon:** opens your photo gallery directly\n\u2022 **Camera icon:** opens your camera directly\n\u2022 **GIF icon:** opens the built-in animated GIF picker (plus custom GIF upload)\n\u2022 **Paperclip (`\u{1F4CE}`):** Camera, Gallery, Videos, GIFs, Audio, Documents, Voice Message & Live Location.";
+  if (/(wallpaper|background|theme)/i.test(q)) {
+    return hi ? "Sabhi chats ka wallpaper Settings se badal sakte ho. Sirf ek chat ka badalna ho to us chat ke menu/profile me jao." : "Change all chats' wallpaper in Settings, or set one just for a specific chat from that chat's menu/profile.";
   }
-  if (/(notif|push|bell|install|pwa|app download|home screen|bar)/i.test(q)) {
-    return hi ? "App ke bahar notification bar me alerts ke liye:\n1. **Settings \u2192 Notifications** me Web Push allow karo aur phone/browser settings me **Notifications: Allowed** rakho.\n2. App install karne ke liye browser menu se **Add to Home Screen / Install App** ya `/haxchatinstall` open karo.\n3. Note: Push notifications ke liye server par VAPID keys configured hona zaruri hai \u2014 Admin team is chat me check kar sakti hai!" : "To receive notifications in your phone notification bar:\n1. Enable notifications in **Settings \u2192 Notifications** and allow them in your browser/OS settings.\n2. Install the app via **Add to Home Screen / Install App** or `/haxchatinstall`.\n3. Push alerts require server VAPID keys \u2014 our HackifyPro Admin team can verify that anytime right here.";
+  if (/(linked device|qr|laptop|webhaxchat|desktop|pc)/i.test(q)) {
+    return hi ? "Laptop par /webhaxchat kholo aur phone ke Settings \u2192 Linked Devices se QR scan ya 8-char code se link kar lo." : "Open /webhaxchat on your laptop and approve it from Settings \u2192 Linked Devices using the QR or 8-character code.";
   }
-  if (/(password|forgot|reset|login|sign in|signup|register|otp|verify|email|smtp|mail)/i.test(q)) {
-    return hi ? "Account / Login help:\n\u2022 **Forgot Password:** Login screen par **Forgot Password** click karo \u2014 email par reset/OTP mil jayega (spam folder bhi check karein).\n\u2022 **Email Verification:** Verification link ya 6-digit OTP use karo.\n\u2022 Kabhi bhi apna password ya OTP kisi ke sath (yahan chat me bhi!) share mat karna.\n\u2022 Agar account issue solve na ho to **HackifyPro Admin** isi chat me manually help karega!" : "Account / Login help:\n\u2022 **Forgot Password:** Use **Forgot Password** on the login page to get a reset email/OTP (also check Spam).\n\u2022 **Email Verification:** Use the verification link or 6-digit OTP.\n\u2022 Never share your password or OTP with anyone.\n\u2022 Our **HackifyPro Admin** team can also step in right here for account review.";
+  if (/(app lock|pin lock|\block\b)/i.test(q)) {
+    return hi ? "App Lock PIN Settings me jaake on/off kar sakte ho." : "You can turn App Lock PIN on or off in Settings.";
   }
-  if (/(wallpaper|theme|dark|light|lock|pin|linked device|qr|laptop|webhaxchat|desktop)/i.test(q)) {
-    return hi ? "\u2022 **Wallpaper:** **Settings** me sabhi chats ka global wallpaper badlo, ya kisi chat ki profile/menu se sirf us chat ka custom wallpaper set karo.\n\u2022 **Linked Devices:** Laptop/second browser par `/webhaxchat` kholo aur phone ke **Settings \u2192 Linked Devices** se QR ya 8-char code se approve karo.\n\u2022 **App Lock:** Settings me PIN lock on/off kar sakte ho." : "\u2022 **Wallpapers:** Set a global wallpaper in **Settings**, or override a single chat inside that chat\u2019s menu/profile.\n\u2022 **Linked Devices:** Open `/webhaxchat` on another browser/laptop and approve via QR or 8-character code in **Settings \u2192 Linked Devices**.\n\u2022 **App Lock:** Toggle PIN protection in Settings.";
+  if (/(notif|push|bar)/i.test(q)) {
+    return hi ? "Settings \u2192 Notifications me push on karo aur phone/browser settings me Notifications Allow rakho. (Server par VAPID keys bhi set honi chahiye.)" : "Enable push in Settings \u2192 Notifications and allow it in your phone/browser settings. (Server VAPID keys also need to be set.)";
   }
-  if (/(block|report|ban|unban|delete account|privacy|dpdp|grievance|complaint|feedback|contact|number|phone|email|support|admin)/i.test(q)) {
-    return hi ? "Safety, Privacy & Direct Support:\n\u2022 **Block / Report:** Chat ya profile menu se direct kar sakte ho.\n\u2022 **Data Rights / Delete:** **Settings \u2192 Data Rights** (`/app/settings/data-rights`)\n\u2022 **Complaints / Grievance:** **Settings \u2192 Privacy \u2192 Complaints & Grievance** (`/app/settings/privacy/grievance`)\n\u2022 **Direct Contact:** +91 7414935405 \xB7 `hackifypro@gmail.com`\n\nHamari **HackifyPro Admin team** ko bhi aapka message mil gaya hai \u2014 wo isi chat me manually reply karegi!" : "Safety, Privacy & Direct Support:\n\u2022 **Block / Report:** Available inside any chat or profile menu.\n\u2022 **Data Rights / Deletion:** **Settings \u2192 Data Rights** (`/app/settings/data-rights`)\n\u2022 **Complaints / Grievance:** **Settings \u2192 Privacy \u2192 Complaints & Grievance** (`/app/settings/privacy/grievance`)\n\u2022 **Direct Contact:** +91 7414935405 \xB7 `hackifypro@gmail.com`\n\nOur **HackifyPro Admin team** can also see this message and will reply directly here.";
+  if (/(install|pwa|download|home screen)/i.test(q)) {
+    return hi ? "Browser menu se Add to Home Screen / Install App dabao, ya /haxchatinstall khol lo." : "Tap Add to Home Screen / Install App in your browser menu, or visit /haxchatinstall.";
   }
-  const snippet = msg.length > 80 ? `${msg.slice(0, 77)}\u2026` : msg;
-  return hi ? `Hi! Main **Charlie** (HAXCHAT AI assistant) hoon \u2014 aapka message mila: "${snippet}"
-
-Main HAXCHAT ke sabhi features (Chats, Gallery/Camera/GIF, Links, 24h Updates, Voice/Video Calls, Screen Share, Groups/Invite Links, Notifications, Linked Devices, Wallpapers, Privacy/OTP) me help kar sakta hoon. Thoda detail bataoge to exact step bata dunga \u2014 aur **HackifyPro Admin team** bhi isi chat me dekh kar reply karegi!` : `Hi! I'm **Charlie** (HAXCHAT's AI assistant) \u2014 I received your message: "${snippet}"
-
-I can help with anything in HAXCHAT (Chats, Gallery/Camera/GIFs, Links, 24h Updates, Voice/Video Calls, Screen Share, Groups & Invite Links, Notifications, Linked Devices, Wallpapers, Privacy & OTP). Share a bit more detail and I'll guide you step by step \u2014 our **HackifyPro Admin team** can also reply right here!`;
+  if (/(password|forgot|reset)/i.test(q)) {
+    return hi ? "Login screen par Forgot Password dabao \u2014 email par reset/OTP aa jayega. Ek baar Spam folder bhi check kar lena." : "Tap Forgot Password on the login screen to get a reset email or OTP (check Spam too).";
+  }
+  if (/(otp|verify|login|sign in|signup|register|email|smtp|mail)/i.test(q)) {
+    return hi ? "Verify karne ke liye email link ya 6-digit OTP use karo (password ya OTP kisi ko mat batana). Phir bhi issue ho to batao, Admin check kar lenge." : "Use the email link or 6-digit OTP to verify (never share your password or OTP). If it still fails, let me know and Admin can check.";
+  }
+  if (/(contact|number|phone|helpline|support email|call support)/i.test(q)) {
+    return hi ? "Support contact: +91 7414935405 ya hackifypro@gmail.com." : "You can reach HackifyPro Support at +91 7414935405 or hackifypro@gmail.com.";
+  }
+  if (/(block|report|ban|unban|delete account|privacy|dpdp|grievance|complaint|feedback|admin)/i.test(q)) {
+    return hi ? "Block/report chat menu se hota hai. Data/account delete ke liye Settings \u2192 Data Rights aur complaint ke liye Privacy \u2192 Grievance me jao \u2014 zaroorat ho to Admin yahin reply kar denge." : "Block or report from any chat menu. Use Settings \u2192 Data Rights for deletion or Privacy \u2192 Grievance for complaints \u2014 Admin can also reply right here.";
+  }
+  return hi ? "Samajh gaya \u2014 thoda aur bataoge kya issue aa raha hai? Main yahin hoon help karne ke liye." : "Got it \u2014 could you share a little more detail about what you need? Happy to help.";
 }
 
 // api-src/support/_settings.ts
@@ -3352,7 +3360,8 @@ async function callGeminiInteraction(apiKey, model, prompt) {
         timer = setTimeout(() => reject(new Error("Gemini request timed out")), GEMINI_TIMEOUT_MS);
       })
     ]);
-    return (typeof interaction.output_text === "string" ? interaction.output_text : "").trim().slice(0, 2e3);
+    const raw = (typeof interaction.output_text === "string" ? interaction.output_text : "").trim();
+    return raw.replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/`([^`\n]+)`/g, "$1").slice(0, 2e3);
   } finally {
     if (timer) clearTimeout(timer);
   }

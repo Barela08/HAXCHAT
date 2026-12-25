@@ -88,7 +88,11 @@ async function callGeminiInteraction(apiKey: string, model: string, prompt: stri
         timer = setTimeout(() => reject(new Error('Gemini request timed out')), GEMINI_TIMEOUT_MS);
       }),
     ]);
-    return (typeof interaction.output_text === 'string' ? interaction.output_text : '').trim().slice(0, 2000);
+    const raw = (typeof interaction.output_text === 'string' ? interaction.output_text : '').trim();
+    return raw
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/`([^`\n]+)`/g, '$1')
+      .slice(0, 2000);
   } finally {
     if (timer) clearTimeout(timer);
   }
