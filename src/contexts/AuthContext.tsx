@@ -123,42 +123,65 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [adminChecking, setAdminChecking] = useState(true);
   const activeUidRef = useRef<string | null>(null);
   const claimingSessionRef = useRef(false);
+  const claimGraceUntilRef = useRef(0);
+  const confirmedSessionIdRef = useRef<string | null>(null);
 
-  const claimPrimarySession = useCallback(async (uid: string, asLinkedDevice = false) => {
-    if (asLinkedDevice) {
-      // Paired /webhaxchat linked devices run concurrently alongside the primary phone
-      // and never overwrite the primary activeSessionId.
-      return;
-    }
-
-    // Direct login on /login always claims the single primary session and clears any stale linked flag,
-    // ensuring the other directly-logged-in device is logged out immediately.
+  const clearLocalSessionKeys = useCallback((clearSessionId = false) => {
     try {
       localStorage.removeItem(WEB_LINKED_KEY);
       localStorage.removeItem(LINKED_DEVICE_ID_KEY);
+      if (clearSessionId) {
+        localStorage.removeItem(SESSION_ID_KEY);
+      }
     } catch {
       // ignore storage errors
     }
-
-    const newSessionId = generateSessionId();
-    claimingSessionRef.current = true;
-    try {
-      try {
-        localStorage.setItem(SESSION_ID_KEY, newSessionId);
-      } catch {
-        // ignore storage errors
-      }
-      await updateDoc(doc(db, 'users', uid, 'private', 'info'), {
-        activeSessionId: newSessionId,
-        activeSessionUpdatedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // Ignore if private/info doesn't exist yet (e.g. incomplete setup)
-    } finally {
-      claimingSessionRef.current = false;
-    }
   }, []);
+
+  const claimPrimarySession = useCallback(
+    async (uid: string, asLinkedDevice = false) => {
+      if (asLinkedDevice) {
+        // Paired /webhaxchat linked devices run concurrently alongside the primary phone
+        // and never overwrite the primary activeSessionId.
+        return;
+      }
+
+      // Direct login on /login always claims the single primary session and clears any stale linked flag.
+      // Clear stale SESSION_ID_KEY before writing so an earlier snapshot can never trigger a false logout.
+      clearLocalSessionKeys(true);
+      confirmedSessionIdRef.current = null;
+      claimingSessionRef.current = true;
+      claimGraceUntilRef.current = Date.now() + 8000;
+
+      const newSessionId = generateSessionId();
+      try {
+        await updateDoc(doc(db, 'users', uid, 'private', 'info'), {
+          activeSessionId: newSessionId,
+          activeSessionUpdatedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        // Persist locally ONLY after the server accepted our session ID so stale/failed writes never mismatch
+        try {
+          localStorage.setItem(SESSION_ID_KEY, newSessionId);
+        } catch {
+          // ignore storage errors
+        }
+        confirmedSessionIdRef.current = newSessionId;
+        try {
+          sessionStorage.removeItem('haxchat_logout_reason');
+        } catch {
+          // ignore storage errors
+        }
+      } catch {
+        // Keep local SESSION_ID_KEY cleared so onSnapshot adopts the server session instead of logging the user out
+        confirmedSessionIdRef.current = null;
+      } finally {
+        claimGraceUntilRef.current = Date.now() + 4000;
+        claimingSessionRef.current = false;
+      }
+    },
+    [clearLocalSessionKeys],
+  );
 
   const checkAdminRole = useCallback(async (firebaseUser: User | null) => {
     if (!firebaseUser) {
@@ -280,6 +303,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       activeUidRef.current = firebaseUser?.uid ?? null;
       setUser(firebaseUser);
       if (!firebaseUser) {
+        confirmedSessionIdRef.current = null;
         setProfile(null);
         setPrivateInfo(null);
         setNeedsProfileSetup(false);
@@ -347,22 +371,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const unsub = onSnapshot(
         devRef,
         (snap) => {
-          if (snap.metadata.fromCache) return;
+          if (snap.metadata.fromCache || claimingSessionRef.current || Date.now() < claimGraceUntilRef.current) {
+            return;
+          }
           const data = snap.data() as { status?: string; ownerUid?: string } | undefined;
           if (data?.ownerUid && data.ownerUid !== uid) {
             // Different account signed in on this browser; do not revoke wrong user
-            try {
-              localStorage.removeItem(WEB_LINKED_KEY);
-              localStorage.removeItem(LINKED_DEVICE_ID_KEY);
-            } catch {
-              // ignore storage errors
-            }
+            clearLocalSessionKeys(false);
             return;
           }
           if (!snap.exists() || data?.status === 'revoked') {
+            clearLocalSessionKeys(false);
             try {
-              localStorage.removeItem(WEB_LINKED_KEY);
-              localStorage.removeItem(LINKED_DEVICE_ID_KEY);
               sessionStorage.setItem('haxchat_logout_reason', 'revoked');
             } catch {
               // ignore storage errors
@@ -384,7 +404,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const unsub = onSnapshot(
       privRef,
       (snap) => {
-        if (!snap.exists() || snap.metadata.hasPendingWrites || claimingSessionRef.current) return;
+        if (
+          !snap.exists() ||
+          snap.metadata.fromCache ||
+          snap.metadata.hasPendingWrites ||
+          claimingSessionRef.current ||
+          Date.now() < claimGraceUntilRef.current
+        ) {
+          return;
+        }
         const data = snap.data() as UserPrivateInfo;
         const remoteSid = data.activeSessionId;
         if (!remoteSid) return;
@@ -402,20 +430,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           } catch {
             // ignore
           }
+          confirmedSessionIdRef.current = remoteSid;
           return;
         }
 
-        if (remoteSid !== localSid) {
+        if (remoteSid === localSid) {
+          confirmedSessionIdRef.current = remoteSid;
+          return;
+        }
+
+        // Only log out when this device previously held a server-confirmed session ID that was superseded
+        if (confirmedSessionIdRef.current === localSid) {
           try {
             localStorage.removeItem(SESSION_ID_KEY);
             sessionStorage.setItem('haxchat_logout_reason', 'other_device');
           } catch {
             // ignore
           }
+          confirmedSessionIdRef.current = null;
           window.dispatchEvent(
             new CustomEvent('haxchat:force_logout', { detail: { reason: 'other_device' } }),
           );
           void signOut(auth);
+        } else {
+          // Adopt server session instead of falsely kicking out a freshly signed-in device
+          try {
+            localStorage.setItem(SESSION_ID_KEY, remoteSid);
+          } catch {
+            // ignore
+          }
+          confirmedSessionIdRef.current = remoteSid;
         }
       },
       () => {
@@ -423,7 +467,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
     );
     return unsub;
-  }, [authReady, user, profile?.uid]);
+  }, [authReady, user, profile?.uid, clearLocalSessionKeys]);
 
   const checkUsernameAvailable = useCallback(async (username: string): Promise<boolean> => {
     const lower = normalizeUsername(username);
@@ -599,35 +643,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       };
 
+      const isDirectLogin = !options?.asLinkedDevice;
+      if (isDirectLogin) {
+        clearLocalSessionKeys(true);
+        confirmedSessionIdRef.current = null;
+        claimingSessionRef.current = true;
+        claimGraceUntilRef.current = Date.now() + 8000;
+      }
+
       try {
         let cred;
         try {
           cred = await attemptSignIn();
         } catch (firstErr) {
           if (!isDbTimeoutError(firstErr)) throw firstErr;
+          // Retry with persistent localStorage first so reloads never log the user out
           try {
             await setPersistence(auth, browserLocalPersistence);
           } catch {
             await setPersistence(auth, inMemoryPersistence).catch(() => {});
           }
-          try {
-            cred = await attemptSignIn();
-          } catch (secondErr) {
-            if (!isDbTimeoutError(secondErr)) throw secondErr;
-            await setPersistence(auth, inMemoryPersistence).catch(() => {});
-            cred = await attemptSignIn();
-          }
+          cred = await attemptSignIn();
         }
         await claimPrimarySession(cred.user.uid, Boolean(options?.asLinkedDevice));
       } catch (err) {
+        if (isDirectLogin) {
+          claimingSessionRef.current = false;
+        }
         throw new Error(mapAuthError(err));
       }
     },
-    [claimPrimarySession],
+    [claimPrimarySession, clearLocalSessionKeys],
   );
 
   const loginWithGoogle = useCallback(
     async (options?: { asLinkedDevice?: boolean }): Promise<{ needsSetup: boolean }> => {
+      const isDirectLogin = !options?.asLinkedDevice;
+      if (isDirectLogin) {
+        clearLocalSessionKeys(true);
+        confirmedSessionIdRef.current = null;
+        claimingSessionRef.current = true;
+        claimGraceUntilRef.current = Date.now() + 8000;
+      }
+
       let cred;
       try {
         cred = await signInWithPopup(auth, googleProvider);
@@ -640,14 +698,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             );
             cred = await signInWithPopup(auth, googleProvider);
           } catch (retryErr) {
+            if (isDirectLogin) claimingSessionRef.current = false;
             throw new Error(mapAuthError(retryErr));
           }
         } else {
+          if (isDirectLogin) claimingSessionRef.current = false;
           throw new Error(mapAuthError(err));
         }
       }
       const pubSnap = await getDoc(doc(db, 'users', cred.user.uid));
       if (!pubSnap.exists()) {
+        if (isDirectLogin) claimingSessionRef.current = false;
         setNeedsProfileSetup(true);
         return { needsSetup: true };
       }
@@ -655,7 +716,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await loadProfileForUser(cred.user);
       return { needsSetup: false };
     },
-    [loadProfileForUser, claimPrimarySession],
+    [loadProfileForUser, claimPrimarySession, clearLocalSessionKeys],
   );
 
   const completeGoogleProfile = useCallback(
@@ -735,19 +796,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // ignore
       }
     }
+    clearLocalSessionKeys(true);
     try {
-      localStorage.removeItem(SESSION_ID_KEY);
-      localStorage.removeItem(WEB_LINKED_KEY);
-      localStorage.removeItem(LINKED_DEVICE_ID_KEY);
+      sessionStorage.removeItem('haxchat_logout_reason');
     } catch {
       // ignore storage errors
     }
+    confirmedSessionIdRef.current = null;
+    claimingSessionRef.current = false;
     await signOut(auth);
     setProfile(null);
     setPrivateInfo(null);
     setNeedsProfileSetup(false);
     setIsAdmin(false);
-  }, []);
+  }, [clearLocalSessionKeys]);
 
   const updateProfileData = useCallback(
     async (data: {
