@@ -96,8 +96,10 @@ export default function App() {
                 <Route path="/install" element={<Navigate to="/haxchatinstall" replace />} />
                 <Route path="/download" element={<Navigate to="/haxchatinstall" replace />} />
 
-                {/* Short WhatsApp-style invite link route */}
+                {/* Short WhatsApp-style invite link routes */}
                 <Route path="/join/:inviteCode" element={<JoinInviteRedirect />} />
+                <Route path="/join/g/:inviteCode" element={<JoinInviteRedirect />} />
+                <Route path="/app/join/g/:inviteCode" element={<JoinInviteRedirect />} />
 
                 {/* Default /app entry redirects into protected chats */}
                 <Route path="/app" element={<Navigate to="/app/chats" replace />} />

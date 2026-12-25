@@ -2,6 +2,9 @@
  * Client-side preferences for ringtones, chat wallpapers, and global notifications.
  * Persisted cleanly in localStorage so they apply instantly across every screen and reload.
  */
+import defaultHaxchatWallpaper from '../assets/images/haxchat_default_wallpaper_1798199493054.jpg';
+
+export const DEFAULT_CHAT_WALLPAPER_URL = defaultHaxchatWallpaper;
 
 export type RingtoneId =
   | 'classic_chime'
@@ -52,9 +55,21 @@ export interface WallpaperPreset {
 export const CHAT_WALLPAPERS: WallpaperPreset[] = [
   {
     id: 'default',
-    name: 'Default',
-    previewStyle: { backgroundColor: 'var(--bg)' },
-    surfaceStyle: {},
+    name: 'HAXCHAT Default',
+    previewStyle: {
+      backgroundColor: '#080C0B',
+      backgroundImage: `url("${defaultHaxchatWallpaper}")`,
+      backgroundSize: 'cover',
+      backgroundPosition: 'center',
+    },
+    surfaceStyle: {
+      backgroundColor: '#080C0B',
+      backgroundImage: `url("${defaultHaxchatWallpaper}")`,
+      backgroundSize: 'cover',
+      backgroundPosition: 'center',
+      backgroundRepeat: 'no-repeat',
+      opacity: '0.85',
+    },
   },
   {
     id: 'emerald_aurora',
@@ -148,6 +163,7 @@ const KEY_RINGTONE = 'haxchat_ringtone';
 const KEY_CUSTOM_RINGTONE_META = 'haxchat_custom_ringtone_meta';
 const KEY_WALLPAPER = 'haxchat_chat_wallpaper';
 const KEY_WALLPAPER_CUSTOM = 'haxchat_chat_wallpaper_custom';
+const KEY_USER_CUSTOM_WALLPAPER_LEGACY = 'user_chat_wallpaper_custom';
 const KEY_WALLPAPER_PER_CHAT = 'haxchat_chat_wallpaper_map_v1';
 const KEY_NOTIF_MASTER = 'haxchat_notifications_master';
 const KEY_RECENT_EMOJIS = 'haxchat_recent_emojis';
@@ -353,19 +369,26 @@ export function getChatWallpaper(conversationId?: string): ChatWallpaperSetting 
         if (CHAT_WALLPAPERS.some((w) => w.id === perChat.presetId)) return perChat;
       }
     }
-    const presetId = (localStorage.getItem(KEY_WALLPAPER) as WallpaperPresetId | null) || 'default';
-    const customDataUrl = localStorage.getItem(KEY_WALLPAPER_CUSTOM) || undefined;
+    const presetId = localStorage.getItem(KEY_WALLPAPER) as WallpaperPresetId | null;
+    const customDataUrl =
+      localStorage.getItem(KEY_WALLPAPER_CUSTOM) ||
+      localStorage.getItem(KEY_USER_CUSTOM_WALLPAPER_LEGACY) ||
+      undefined;
     const adjust = readGlobalWallpaperAdjust();
-    if (presetId === 'custom' && customDataUrl) {
+    // Preserve any user-customized wallpaper setting without overwriting it
+    if ((presetId === 'custom' || (!presetId && customDataUrl)) && customDataUrl) {
       return { presetId: 'custom', customDataUrl, ...adjust };
     }
-    if (CHAT_WALLPAPERS.some((w) => w.id === presetId)) {
+    if (presetId && CHAT_WALLPAPERS.some((w) => w.id === presetId)) {
       return { presetId, customDataUrl, ...adjust };
+    }
+    if (customDataUrl && !presetId) {
+      return { presetId: 'custom', customDataUrl, ...adjust };
     }
   } catch {
     // ignore
   }
-  return { presetId: 'default' };
+  return { presetId: 'default', dim: 12 };
 }
 
 export function setChatWallpaper(setting: ChatWallpaperSetting, conversationId?: string): boolean {
@@ -416,11 +439,31 @@ export function getWallpaperLayerStyles(setting: ChatWallpaperSetting): {
   layerStyle: Record<string, string>;
   dimOpacity: number;
 } {
-  if (setting.presetId === 'default') {
-    return { hasWallpaper: false, layerStyle: {}, dimOpacity: 0 };
-  }
   const adj = clampWallpaperSetting(setting);
   const scale = adj.zoom / 100;
+
+  if (setting.presetId === 'default') {
+    const defaultDim = typeof setting.dim === 'number' ? adj.dim : 16;
+    return {
+      hasWallpaper: true,
+      layerStyle: {
+        backgroundColor: '#080C0B',
+        backgroundImage: `url("${defaultHaxchatWallpaper}")`,
+        backgroundSize: adj.fit,
+        backgroundRepeat: 'no-repeat',
+        backgroundPosition: `${adj.posX}% ${adj.posY}%`,
+        opacity: '0.85',
+        ...(scale !== 1 || adj.blur > 0
+          ? {
+              transform: `scale(${scale + (adj.blur > 0 ? 0.04 : 0)})`,
+              transformOrigin: `${adj.posX}% ${adj.posY}%`,
+            }
+          : {}),
+        ...(adj.blur > 0 ? { filter: `blur(${adj.blur}px)` } : {}),
+      },
+      dimOpacity: defaultDim / 100,
+    };
+  }
 
   if (setting.presetId === 'custom' && setting.customDataUrl) {
     return {

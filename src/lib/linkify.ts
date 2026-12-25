@@ -21,6 +21,8 @@ export interface HaxchatInviteTarget {
 const KNOWN_INTERNAL_HOSTS = new Set([
   'haxchat.nileshbarela.site',
   'haxchat.vercel.app',
+  'haxchat.app',
+  'www.haxchat.app',
 ]);
 
 // Matches:
@@ -96,7 +98,7 @@ export function extractHaxchatInviteFromPath(internalPath: string, rawUrl: strin
       };
     }
 
-    const joinMatch = path.match(/^\/(?:app\/)?join\/([a-zA-Z0-9_-]+)$/);
+    const joinMatch = path.match(/^\/(?:app\/)?join\/(?:g\/)?([a-zA-Z0-9_-]+)$/);
     if (joinMatch) {
       const token = joinMatch[1];
       // Distinguish community IDs (grp_/chn_/com_ prefixes) vs short invite codes

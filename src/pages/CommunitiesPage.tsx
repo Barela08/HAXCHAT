@@ -244,8 +244,10 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   const settingsPhotoInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Create Space modal
+  // Create Space modal (2-step WhatsApp-style flow for groups)
   const [showCreate, setShowCreate] = useState(location.pathname.endsWith('/create'));
+  const [createStep, setCreateStep] = useState<1 | 2>(1);
+  const autoJoinedInviteKeyRef = useRef<string | null>(null);
   const [newKind, setNewKind] = useState<SpaceKind>(defaultKind || 'group');
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -273,6 +275,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         setNewKind(defaultKind);
         setNewSendPermission(defaultKind === 'channel' ? 'admins' : 'everyone');
       }
+      setCreateStep(defaultKind === 'group' ? 1 : 2);
       setShowCreate(true);
     }
   }, [location.pathname, defaultKind]);
@@ -462,6 +465,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
       // 1. Try groupInvites/{code} first (works for private AND public groups!)
       let resolvedId = targetInviteId;
       let invitePreview: Community | null = null;
+      let resolvedCommunity: Community | null = null;
       if (targetInviteCode) {
         try {
           const invSnap = await getDoc(doc(db, 'groupInvites', targetInviteCode));
@@ -499,41 +503,72 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         if (cancelled) return;
         if (snap.exists()) {
           const docData = snap.data() as Community;
+          resolvedCommunity = docData;
           setJoinedDocs((prev) => ({ ...prev, [docData.communityId]: docData }));
           setActiveCommunity(docData);
           setInviteLookupError(null);
-          return;
-        }
-        if (invitePreview) {
+        } else if (invitePreview) {
+          resolvedCommunity = invitePreview;
           setActiveCommunity(invitePreview);
           setInviteLookupError(null);
+        } else {
+          setInviteLookupError('This invite link is invalid or the space was deleted.');
           return;
         }
-        setInviteLookupError('This invite link is invalid or the space was deleted.');
       } catch (err) {
         if (cancelled) return;
         // Private group preview succeeded via groupInvites/{code} — allow joining directly!
         if (invitePreview) {
+          resolvedCommunity = invitePreview;
           setActiveCommunity(invitePreview);
           setInviteLookupError(null);
-          return;
-        }
-        if (isPermissionDeniedError(err)) {
+        } else if (isPermissionDeniedError(err)) {
           setInviteLookupError(
             'This space is private. Ask an admin to publish the latest database rules, make it Public, or add you directly by @username.',
           );
+          return;
         } else {
           setInviteLookupError('Unable to open this invite link right now.');
+          return;
+        }
+      }
+
+      // Direct one-shot auto-join when arriving via a valid open invite code link (prevents infinite loading/loops)
+      const inviteKey = `${resolvedCommunity.communityId}:${targetInviteCode || resolvedId}`;
+      const alreadyMember = Boolean(joinedIdSet.has(resolvedCommunity.communityId));
+      if (
+        resolvedCommunity &&
+        targetInviteCode &&
+        !alreadyMember &&
+        resolvedCommunity.joinMode !== 'approval' &&
+        autoJoinedInviteKeyRef.current !== inviteKey &&
+        profile
+      ) {
+        autoJoinedInviteKeyRef.current = inviteKey;
+        try {
+          const memSnap = await getDoc(doc(db, 'communities', resolvedCommunity.communityId, 'members', uid));
+          if (!memSnap.exists() && !cancelled) {
+            await handleJoin(resolvedCommunity, true);
+          }
+        } catch {
+          // Safe fallback: leave user on the manual Join card without trapping them
         }
       }
     };
 
+    const safetyTimer = window.setTimeout(() => {
+      if (!cancelled) setResolvingInvite(false);
+    }, 8000);
+
     void resolveInvite().finally(() => {
+      window.clearTimeout(safetyTimer);
       if (!cancelled) setResolvingInvite(false);
     });
     return () => {
       cancelled = true;
+      window.clearTimeout(safetyTimer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetInviteId, targetInviteCode, uid]);
 
   // Keep activeCommunity in sync with live updates (including live status, photo, name)
@@ -1064,8 +1099,31 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         });
         setJoinedDocs((prev) => ({ ...prev, [communityId]: created }));
         setActiveCommunity(created);
+        // Post an automatic initial welcome message into the first room
+        try {
+          const chSnap = await getDocs(query(collection(db, 'communities', communityId, 'channels'), limit(5)));
+          const firstRoom =
+            chSnap.docs.map((d) => d.data() as CommunityChannel).find((c) => c.name === 'chat' || c.name === 'general') ||
+            (chSnap.docs[0]?.data() as CommunityChannel | undefined);
+          if (firstRoom) {
+            const initMsgId = generateSafeId('cmsg');
+            await setDoc(doc(db, 'communities', communityId, 'channels', firstRoom.channelId, 'messages', initMsgId), {
+              messageId: initMsgId,
+              senderUid: uid,
+              senderUsername: profile.username,
+              senderDisplayName: profile.displayName || profile.username,
+              text: `${cleanName} created by @${profile.username}${
+                selectedInitMembers.length > 0 ? ` with ${selectedInitMembers.length + 1} members.` : '.'
+              }`,
+              createdAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // non-blocking initial broadcast
+        }
       }
       setShowCreate(false);
+      setCreateStep(1);
       setNewName('');
       setNewDesc('');
       setNewPhotoUrl('');
@@ -1271,7 +1329,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     }
   };
 
-  const handleJoin = async (community: Community) => {
+  const handleJoin = async (community: Community, viaInviteLink = false) => {
     if (!uid || !profile || !user) return;
     const cId = community.communityId;
     setJoinBusy(true);
@@ -1354,6 +1412,28 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     try {
       await batch.commit();
       setJoinFeedback({ kind: 'ok', text: 'Joined successfully!' });
+      // Insert system-style join event message inside the room
+      try {
+        const chSnap = await getDocs(query(collection(db, 'communities', cId, 'channels'), limit(5)));
+        const targetRoom =
+          chSnap.docs.map((d) => d.data() as CommunityChannel).find((c) => c.type === 'subgroup') ||
+          null;
+        if (targetRoom) {
+          const evId = generateSafeId('cmsg');
+          await setDoc(doc(db, 'communities', cId, 'channels', targetRoom.channelId, 'messages', evId), {
+            messageId: evId,
+            senderUid: uid,
+            senderUsername: profile.username,
+            senderDisplayName: profile.displayName || profile.username,
+            text: viaInviteLink
+              ? `@${profile.username} joined via invite link`
+              : `@${profile.username} joined the group`,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // non-blocking event note (e.g. announcement-only channels)
+      }
     } catch (err) {
       setJoinFeedback({
         kind: 'err',
@@ -1520,7 +1600,9 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   };
 
   const buildInviteUrl = (c: Community) =>
-    `${window.location.origin}/app/communities/${c.communityId}${c.inviteCode ? `?code=${c.inviteCode}` : ''}`;
+    c.inviteCode
+      ? `${window.location.origin}/join/g/${c.inviteCode}`
+      : `${window.location.origin}/app/communities/${c.communityId}`;
 
   const handleCopyInvite = async () => {
     if (!activeCommunity) return;
@@ -2106,6 +2188,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                 type="button"
                 onClick={() => {
                   setNewKind('group');
+                  setCreateStep(1);
                   setShowCreate(true);
                 }}
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
@@ -2693,16 +2776,26 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
             aria-modal="true"
             className="max-h-[90dvh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6"
           >
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold">
-                Create {newKind === 'group' ? 'Group' : newKind === 'channel' ? 'Channel' : 'Community'}
-              </h2>
-              <button type="button" onClick={() => setShowCreate(false)} aria-label="Close" className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="font-display text-lg font-bold">
+                  {newKind === 'group' && createStep === 1
+                    ? 'New Group · Select Members'
+                    : `Create ${newKind === 'group' ? 'Group' : newKind === 'channel' ? 'Channel' : 'Community'}`}
+                </h2>
+                {newKind === 'group' && (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Step {createStep} of 2 {selectedInitMembers.length > 0 ? `· ${selectedInitMembers.length} selected` : ''}
+                  </p>
+                )}
+              </div>
+              <button type="button" onClick={() => { setShowCreate(false); setCreateStep(1); }} aria-label="Close" className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]">
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {/* Type Selector */}
+            {!(newKind === 'group' && createStep === 1) && (
             <div className="grid grid-cols-3 gap-2">
               {([
                 ['group', 'Group', 'All members chat', MessageSquare],
@@ -2715,6 +2808,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                   onClick={() => {
                     setNewKind(kind);
                     setNewSendPermission(kind === 'channel' ? 'admins' : 'everyone');
+                    if (kind !== 'group') setCreateStep(2);
                   }}
                   className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
                     newKind === kind
@@ -2728,6 +2822,113 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                 </button>
               ))}
             </div>
+            )}
+
+            {/* Step 1 member selector when creating a Group */}
+            {newKind === 'group' && createStep === 1 ? (
+              <div className="space-y-3">
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={initMemberQuery}
+                    onChange={(e) => setInitMemberQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSearchInitMembers();
+                      }
+                    }}
+                    placeholder="Search @username or name…"
+                    className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={initSearching}
+                    onClick={() => void handleSearchInitMembers()}
+                    className="min-h-[42px] shrink-0 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 text-xs font-semibold hover:border-[var(--accent)]"
+                  >
+                    {initSearching ? '…' : 'Search'}
+                  </button>
+                </div>
+
+                {selectedInitMembers.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedInitMembers.map((u) => (
+                      <span key={u.uid} className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)]/15 px-2.5 py-1 text-xs font-semibold text-[var(--accent)]">
+                        @{u.username}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${u.username}`}
+                          onClick={() => setSelectedInitMembers((prev) => prev.filter((x) => x.uid !== u.uid))}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {initMemberResults.length > 0 ? (
+                  <ul className="max-h-56 space-y-1.5 overflow-y-auto">
+                    {initMemberResults.map((u) => {
+                      const picked = selectedInitMembers.some((x) => x.uid === u.uid);
+                      return (
+                        <li key={u.uid}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedInitMembers((prev) =>
+                                picked ? prev.filter((x) => x.uid !== u.uid) : [...prev, u],
+                              );
+                            }}
+                            className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] px-3 py-2 text-left text-xs transition hover:border-[var(--accent)]"
+                          >
+                            <span className="truncate">
+                              <strong className="text-[var(--text)]">{u.displayName}</strong>{' '}
+                              <span className="text-[var(--text-muted)]">@{u.username}</span>
+                            </span>
+                            <span
+                              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${
+                                picked
+                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                                  : 'border-[var(--border)]'
+                              }`}
+                            >
+                              {picked && <Check className="h-3.5 w-3.5" />}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] px-4 py-6 text-center text-xs text-[var(--text-muted)]">
+                    Search friends by @username to add them now, or tap Next to create your group and share the invite link.
+                  </p>
+                )}
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCreate(false);
+                      setCreateStep(1);
+                    }}
+                    className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] text-xs font-semibold text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreateStep(2)}
+                    className="min-h-[44px] flex-1 rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+                  >
+                    {selectedInitMembers.length > 0 ? `Next (${selectedInitMembers.length})` : 'Next'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
 
             {/* Profile Photo Upload */}
             <div className="flex items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
@@ -2959,17 +3160,30 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
             </div>
 
             {createError && <p className="text-xs text-[var(--danger)]">{createError}</p>}
-            <button
-              type="submit"
-              disabled={creating}
-              className="min-h-[44px] w-full rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-50"
-            >
-              {creating
-                ? 'Creating…'
-                : `Create ${newKind === 'group' ? 'Group' : newKind === 'channel' ? 'Channel' : 'Community'}${
-                    selectedInitMembers.length > 0 ? ` (${selectedInitMembers.length + 1} members)` : ''
-                  }`}
-            </button>
+            <div className="flex gap-2">
+              {newKind === 'group' && (
+                <button
+                  type="button"
+                  onClick={() => setCreateStep(1)}
+                  className="min-h-[44px] rounded-xl border border-[var(--border)] px-4 text-xs font-semibold text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                >
+                  Back
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={creating}
+                className="min-h-[44px] flex-1 rounded-xl bg-[var(--accent)] text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+              >
+                {creating
+                  ? 'Creating…'
+                  : `Create ${newKind === 'group' ? 'Group' : newKind === 'channel' ? 'Channel' : 'Community'}${
+                      selectedInitMembers.length > 0 ? ` (${selectedInitMembers.length + 1} members)` : ''
+                    }`}
+              </button>
+            </div>
+              </>
+            )}
           </form>
         </div>
       )}

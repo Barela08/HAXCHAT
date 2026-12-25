@@ -32,6 +32,7 @@ import {
   Image as ImageIcon,
   Lock,
   MapPin,
+  Megaphone,
   MessageSquarePlus,
   Mic,
   MoreVertical,
@@ -41,6 +42,7 @@ import {
   Paperclip,
   Phone,
   Pin,
+  Plus,
   Reply,
   RotateCcw,
   Search,
@@ -51,6 +53,7 @@ import {
   Unlock,
   User,
   UserPlus,
+  Users,
   Video,
   Volume2,
   VolumeX,
@@ -71,7 +74,8 @@ import { EmojiGifPicker } from '../components/EmojiGifPicker';
 import { GifLogoIcon } from '../components/GifLogoIcon';
 import { LocationMessageCard } from '../components/LocationMessageCard';
 import { MessageStatusIcon, type MessageDeliveryStatus } from '../components/MessageStatusIcon';
-import { UserProfileModal } from '../components/UserProfileModal';
+import { UnifiedForwardSheet } from '../components/UnifiedForwardSheet';
+import { UserProfileModal, type DisappearingDuration } from '../components/UserProfileModal';
 import { WallpaperAdjustControls } from '../components/WallpaperAdjustControls';
 import { useAppLock } from '../contexts/AppLockContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -188,12 +192,21 @@ export function ChatsPage() {
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const longPressFiredRef = useRef(false);
 
-  // New chat modal
+  // New chat / group / community menu & modal
+  const [showNewMenu, setShowNewMenu] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [handleQuery, setHandleQuery] = useState('');
   const [searchResults, setSearchResults] = useState<UsernameReservation[]>([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
   const [newChatError, setNewChatError] = useState<string | null>(null);
+  const [disappearingMap, setDisappearingMap] = useState<Record<string, DisappearingDuration>>(() => {
+    try {
+      const raw = localStorage.getItem('haxchat_disappearing_map_v1');
+      return raw ? (JSON.parse(raw) as Record<string, DisappearingDuration>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   // Active conversation state
   const [activeConv, setActiveConv] = useState<Conversation | null>(null);
@@ -1283,15 +1296,79 @@ export function ChatsPage() {
     }
   };
 
+  const DELETED_PREVIEW_TEXT = '🚫 This message was deleted';
+  const isDeletedPreview = (text?: string): boolean => {
+    if (!text) return false;
+    const t = text.trim().toLowerCase();
+    return (
+      t === 'this message was deleted.' ||
+      t === 'this message was deleted' ||
+      t === '🚫 this message was deleted' ||
+      t === '🚫 this message was deleted.' ||
+      t === 'message deleted'
+    );
+  };
+
+  const getMessagePreviewSnippet = (m: Message): string => {
+    if (m.deleted) return DELETED_PREVIEW_TEXT;
+    if (m.messageType === 'image') return m.text ? `📷 ${m.text.slice(0, 140)}` : '📷 Photo';
+    if (m.messageType === 'video') return m.text ? `🎥 ${m.text.slice(0, 140)}` : '🎥 Video';
+    if (m.messageType === 'gif') return 'GIF';
+    if (m.messageType === 'voice') return '🎤 Voice message';
+    if (m.messageType === 'audio') return '🎵 Audio';
+    if (m.messageType === 'document') return m.attachment?.name ? `📎 ${m.attachment.name.slice(0, 140)}` : '📎 Document';
+    return (m.text || '').slice(0, 180);
+  };
+
   const handleDeleteMessage = async (msg: Message) => {
     if (!activeConvId || msg.senderId !== uid) return;
     setActiveMsgMenu(null);
+    const lastMsg = messages[messages.length - 1];
+    const isLastMessage =
+      !lastMsg ||
+      lastMsg.messageId === msg.messageId ||
+      (lastMsg.createdAt?.toMillis() ?? 0) <= (msg.createdAt?.toMillis() ?? 0);
     try {
-      await updateDoc(doc(db, 'conversations', activeConvId, 'messages', msg.messageId), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'conversations', activeConvId, 'messages', msg.messageId), {
         text: 'This message was deleted.',
         deleted: true,
+        attachment: null,
         updatedAt: serverTimestamp(),
       });
+      if (isLastMessage) {
+        const previewUpdate = {
+          lastMessageText: DELETED_PREVIEW_TEXT,
+          lastMessageSenderId: uid,
+          lastMessageType: 'text' as const,
+          updatedAt: serverTimestamp(),
+        };
+        batch.update(doc(db, 'conversations', activeConvId), previewUpdate);
+        batch.update(doc(db, 'users', uid, 'chats', activeConvId), previewUpdate);
+        if (activeChat?.peerUid) {
+          batch.update(doc(db, 'users', activeChat.peerUid, 'chats', activeConvId), previewUpdate);
+        }
+      }
+      await batch.commit();
+      // Immediately update local thread & chat list cache so preview never shows deleted text
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.messageId === msg.messageId
+            ? { ...m, text: 'This message was deleted.', deleted: true, attachment: null }
+            : m,
+        ),
+      );
+      if (isLastMessage) {
+        setChats((prev) => {
+          const next = prev.map((c) =>
+            c.conversationId === activeConvId
+              ? { ...c, lastMessageText: DELETED_PREVIEW_TEXT, lastMessageSenderId: uid, lastMessageType: 'text' as const }
+              : c,
+          );
+          if (uid) setCached(`chats_list_${uid}`, next);
+          return next;
+        });
+      }
       notify('Message deleted for everyone');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `conversations/${activeConvId}/messages/${msg.messageId}`);
@@ -1301,11 +1378,42 @@ export function ChatsPage() {
   const handleHideMessageForMe = async (msg: Message) => {
     if (!activeConvId || !uid) return;
     setActiveMsgMenu(null);
+    const hiddenSet = new Set(activeChat?.hiddenMessageIds || []);
+    const remaining = messages.filter((m) => m.messageId !== msg.messageId && !hiddenSet.has(m.messageId));
+    const lastBeforeHide = messages.filter((m) => !hiddenSet.has(m.messageId)).slice(-1)[0];
+    const wasLastVisible = !lastBeforeHide || lastBeforeHide.messageId === msg.messageId;
+    const prevMsg = remaining[remaining.length - 1] || null;
+    const nextPreviewText = prevMsg ? getMessagePreviewSnippet(prevMsg) : '';
+    const nextPreviewSender = prevMsg ? prevMsg.senderId : '';
+    const nextPreviewType = prevMsg ? prevMsg.messageType : 'text';
+
     try {
-      await updateDoc(doc(db, 'users', uid, 'chats', activeConvId), {
+      const updatePayload: Record<string, unknown> = {
         hiddenMessageIds: arrayUnion(msg.messageId),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (wasLastVisible) {
+        updatePayload.lastMessageText = nextPreviewText;
+        if (nextPreviewSender) updatePayload.lastMessageSenderId = nextPreviewSender;
+        updatePayload.lastMessageType = nextPreviewType;
+      }
+      await updateDoc(doc(db, 'users', uid, 'chats', activeConvId), updatePayload);
+      if (wasLastVisible) {
+        setChats((prev) => {
+          const next = prev.map((c) =>
+            c.conversationId === activeConvId
+              ? {
+                  ...c,
+                  lastMessageText: nextPreviewText,
+                  ...(nextPreviewSender ? { lastMessageSenderId: nextPreviewSender } : {}),
+                  lastMessageType: nextPreviewType,
+                }
+              : c,
+          );
+          setCached(`chats_list_${uid}`, next);
+          return next;
+        });
+      }
       notify('Deleted for you');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/chats/${activeConvId}`);
@@ -1333,52 +1441,21 @@ export function ChatsPage() {
     }
   };
 
-  const handleForwardTo = async (targetChat: UserChatMeta) => {
-    if (!forwardingMsg || !uid) return;
-    const msgId = generateSafeId('msg');
-    const batch = writeBatch(db);
-    const preview = forwardingMsg.text.slice(0, 180);
-    batch.set(doc(db, 'conversations', targetChat.conversationId, 'messages', msgId), {
-      messageId: msgId,
-      conversationId: targetChat.conversationId,
-      senderId: uid,
-      messageType: 'text',
-      text: forwardingMsg.text.slice(0, MESSAGE_TEXT_MAX),
-      replyTo: null,
-      attachment: null,
-      reactions: {},
-      forwarded: true,
-      edited: false,
-      deleted: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+  const handleSetDisappearing = (convId: string, duration: DisappearingDuration) => {
+    setDisappearingMap((prev) => {
+      const next = { ...prev, [convId]: duration };
+      try {
+        localStorage.setItem('haxchat_disappearing_map_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
     });
-    batch.update(doc(db, 'conversations', targetChat.conversationId), {
-      lastMessageText: preview,
-      lastMessageSenderId: uid,
-      lastMessageType: 'text',
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'users', uid, 'chats', targetChat.conversationId), {
-      lastMessageText: preview,
-      lastMessageSenderId: uid,
-      lastMessageType: 'text',
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'users', targetChat.peerUid, 'chats', targetChat.conversationId), {
-      lastMessageText: preview,
-      lastMessageSenderId: uid,
-      lastMessageType: 'text',
-      unreadCount: increment(1),
-      updatedAt: serverTimestamp(),
-    });
-    try {
-      await batch.commit();
-      setForwardingMsg(null);
-      notify(`Forwarded to ${targetChat.peerDisplayName}`);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `conversations/${targetChat.conversationId}/messages/${msgId}`);
-    }
+    notify(
+      duration === 'off'
+        ? 'Disappearing messages turned off for this chat.'
+        : `Disappearing messages set to ${duration}.`,
+    );
   };
 
   const toggleChatFlag = async (flag: 'pinned' | 'archived' | 'muted') => {
@@ -1843,18 +1920,60 @@ export function ChatsPage() {
       >
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3.5">
           <h1 className="font-display text-xl font-bold tracking-tight">Chats</h1>
-          <div className="flex items-center gap-1.5">
+          <div className="relative flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => {
-                setShowNewChat(true);
-                setNewChatError(null);
-              }}
-              aria-label="Start new chat"
+              onClick={() => setShowNewMenu((v) => !v)}
+              aria-label="New chat, group, or community"
+              aria-expanded={showNewMenu}
               className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
             >
-              <MessageSquarePlus className="h-5 w-5" aria-hidden="true" />
+              <Plus className={`h-5 w-5 transition-transform ${showNewMenu ? 'rotate-45' : ''}`} aria-hidden="true" />
             </button>
+            {showNewMenu && (
+              <div
+                role="menu"
+                className="absolute right-0 top-12 z-40 w-48 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowNewMenu(false);
+                    setShowNewChat(true);
+                    setNewChatError(null);
+                  }}
+                  className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-2)]"
+                >
+                  <MessageSquarePlus className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  New Chat
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowNewMenu(false);
+                    navigate('/app/groups/create');
+                  }}
+                  className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-2)]"
+                >
+                  <Users className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  New Group
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowNewMenu(false);
+                    navigate('/app/communities/create');
+                  }}
+                  className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-2)]"
+                >
+                  <Megaphone className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  New Community
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -2134,9 +2253,18 @@ export function ChatsPage() {
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
-                          <p className="truncate text-xs text-[var(--text-muted)]">
-                            {hideLockedPreview ? 'Locked chat' : c.lastMessageText || `@${c.peerUsername}`}
-                          </p>
+                          {hideLockedPreview ? (
+                            <p className="truncate text-xs text-[var(--text-muted)]">Locked chat</p>
+                          ) : isDeletedPreview(c.lastMessageText) ? (
+                            <p className="flex min-w-0 items-center gap-1 truncate text-xs italic text-[#8899A6]">
+                              <Ban className="h-3.5 w-3.5 shrink-0 text-[#8899A6]" aria-hidden="true" />
+                              <span className="truncate">This message was deleted</span>
+                            </p>
+                          ) : (
+                            <p className="truncate text-xs text-[var(--text-muted)]">
+                              {c.lastMessageText || `@${c.peerUsername}`}
+                            </p>
+                          )}
                           <span className="flex shrink-0 items-center gap-1.5">
                             {isRowLocked && (
                               <Lock className="h-3 w-3 text-[var(--accent)]" aria-label="Locked" />
@@ -3045,33 +3173,18 @@ export function ChatsPage() {
         </div>
       )}
 
-      {/* Forward Message Modal */}
-      {forwardingMsg && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold">Forward message</h2>
-              <button type="button" onClick={() => setForwardingMsg(null)} aria-label="Close" className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <ul className="mt-4 max-h-60 space-y-1.5 overflow-y-auto">
-              {chats.map((c) => (
-                <li key={c.conversationId}>
-                  <button
-                    type="button"
-                    onClick={() => void handleForwardTo(c)}
-                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-2)]"
-                  >
-                    <Avatar name={resolveName(c.peerUid, c.peerDisplayName)} photoURL={c.peerPhotoURL} size="sm" />
-                    <span className="truncate text-sm font-medium">{resolveName(c.peerUid, c.peerDisplayName)}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
+      {/* Unified Share / Forward Bottom Sheet (Users, Groups, Communities) */}
+      <UnifiedForwardSheet
+        open={Boolean(forwardingMsg)}
+        uid={uid}
+        senderUsername={profile?.username || 'user'}
+        senderDisplayName={profile?.displayName || profile?.username || 'HAXCHAT User'}
+        message={forwardingMsg}
+        chats={chats}
+        resolveName={resolveName}
+        onClose={() => setForwardingMsg(null)}
+        onSent={(summary) => notify(summary)}
+      />
 
       {/* Report Modal */}
       {showReportModal && activeChat && (
@@ -3185,21 +3298,31 @@ export function ChatsPage() {
         </div>
       )}
 
-      {/* Peer Profile Modal (active conversation) */}
+      {/* Peer Profile Modal (active conversation — WhatsApp-style contact profile) */}
       {showPeerProfile && activeChat && (
         <UserProfileModal
           uid={activeChat.peerUid}
+          currentUid={uid}
           fallbackName={peerProfile?.displayName || activeChat.peerDisplayName}
           fallbackUsername={activeChat.peerUsername}
           fallbackPhotoURL={peerProfile?.photoURL || activeChat.peerPhotoURL}
           requestState={getRowRequestState(activeChat.conversationId)}
           isLocked={activeChatIsLocked}
+          isMuted={Boolean(activeChat.muted)}
+          isBlocked={isBlocked}
+          disappearingTimer={disappearingMap[activeChat.conversationId] || 'off'}
+          messages={visibleMessages}
           onClose={() => setShowPeerProfile(false)}
           onVoiceCall={() => handleCallNavigation('voice')}
           onVideoCall={() => handleCallNavigation('video')}
           onAcceptRequest={() => void handleAcceptRequest(activeChat)}
           onResendRequest={() => void handleResendRequest(activeChat)}
           onToggleLock={() => handleToggleRowLock(activeChat)}
+          onToggleMute={() => void toggleChatFlag('muted')}
+          onToggleBlock={() => void toggleBlock()}
+          onChangeDisappearing={(dur) => handleSetDisappearing(activeChat.conversationId, dur)}
+          onReportUser={() => setShowReportModal(true)}
+          onOpenGroup={(communityId) => navigate(`/app/communities/${communityId}`)}
           onDeleteChat={() => setDeleteChatTarget(activeChat)}
         />
       )}

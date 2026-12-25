@@ -61,9 +61,11 @@ import {
 import { db } from '../lib/firebase';
 import {
   PERMISSION_CATALOG,
+  clearContactsAck,
   formatPermissionStateLabel,
   getBrowserPermissionRecoveryGuide,
   queryAllPermissions,
+  requestSinglePermission,
   type AppPermissionName,
   type AppPermissionState,
 } from '../lib/permissions';
@@ -411,10 +413,24 @@ export function SettingsPage() {
   }, [uid]);
 
   useEffect(() => {
-    if (!uid || (section !== 'privacy' && section !== 'permissions' && section !== 'notifications')) return;
-    if (section === 'permissions' || section === 'notifications') {
+    if (!uid || (section !== 'permissions' && section !== 'notifications')) return;
+    const syncPerms = () => {
       void queryAllPermissions(uid).then(setPermStates);
-    }
+    };
+    syncPerms();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncPerms();
+    };
+    window.addEventListener('focus', syncPerms);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', syncPerms);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [uid, section]);
+
+  useEffect(() => {
+    if (!uid || (section !== 'privacy' && section !== 'notifications')) return;
     if (section === 'privacy') {
       setLoadingConsents(true);
       void fetchConsentHistory(uid)
@@ -1299,23 +1315,60 @@ export function SettingsPage() {
                 <div className="grid gap-3 sm:grid-cols-2">
                   {PERMISSION_CATALOG.map((meta) => {
                     const st = permStates[meta.name];
+                    const isOn = st === 'granted';
+                    const handleTogglePerm = async () => {
+                      if (meta.name === 'contacts' && isOn) {
+                        clearContactsAck(uid);
+                        const next = await queryAllPermissions(uid);
+                        setPermStates(next);
+                        flash('Contacts access turned OFF in HAXCHAT. To revoke OS-level access, update your device Settings.');
+                        return;
+                      }
+                      const res = await requestSinglePermission(meta.name, uid);
+                      if (meta.name === 'notifications' && res === 'granted') {
+                        setMasterNotifsOn(true);
+                        setGlobalNotificationsEnabled(true);
+                      }
+                      const next = await queryAllPermissions(uid);
+                      next[meta.name] = res;
+                      setPermStates(next);
+                      if (res === 'denied') {
+                        flash(getBrowserPermissionRecoveryGuide(meta.name));
+                      } else if (res === 'granted') {
+                        flash(`${meta.label} allowed.`);
+                      }
+                    };
                     return (
                       <div key={meta.name} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4 text-xs">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-sm font-semibold text-[var(--text)]">{meta.label}</span>
-                          <span
-                            className={`font-mono-tabular rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                              st === 'granted'
-                                ? 'bg-[var(--accent)]/12 text-[var(--accent)]'
-                                : st === 'denied'
-                                  ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
-                                  : 'bg-[var(--surface-2)] text-[var(--text-muted)]'
-                            }`}
-                          >
-                            {formatPermissionStateLabel(st)}
-                          </span>
+                          {st === 'unsupported' ? (
+                            <span className="font-mono-tabular rounded-md bg-[var(--surface-2)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
+                              N/A
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isOn}
+                              aria-label={`Toggle ${meta.label}`}
+                              onClick={() => void handleTogglePerm()}
+                              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                                isOn ? 'bg-[var(--accent)]' : 'bg-[var(--surface-2)] ring-1 ring-[var(--border)]'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                                  isOn ? 'translate-x-6' : 'translate-x-1'
+                                }`}
+                              />
+                            </button>
+                          )}
                         </div>
-                        <p className="mt-1.5 leading-relaxed text-[var(--text-muted)]">{meta.whenRequested}</p>
+                        <p className="mt-1 font-mono-tabular text-[11px] font-semibold text-[var(--text-muted)]">
+                          {formatPermissionStateLabel(st)}
+                        </p>
+                        <p className="mt-1 leading-relaxed text-[var(--text-muted)]">{meta.whenRequested}</p>
                         {st === 'denied' && (
                           <p className="mt-2 rounded-lg bg-[var(--danger-bg)] p-2 text-[11px] text-[var(--danger)]">
                             {getBrowserPermissionRecoveryGuide(meta.name)}

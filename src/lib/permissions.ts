@@ -82,12 +82,35 @@ function setContactsAck(uid: string): void {
   }
 }
 
+export function clearContactsAck(uid: string): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(`${CONTACTS_ACK_KEY_PREFIX}${uid}`);
+  } catch {
+    // ignore
+  }
+}
+
 export async function queryPermissionState(name: AppPermissionName): Promise<AppPermissionState> {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return 'unsupported';
   }
 
   if (name === 'contacts') {
+    const win = window as Window & {
+      Capacitor?: { Plugins?: { Contacts?: { checkPermissions?: () => Promise<{ contacts?: string }> } } };
+    };
+    const nativeContacts = win.Capacitor?.Plugins?.Contacts;
+    if (nativeContacts && typeof nativeContacts.checkPermissions === 'function') {
+      try {
+        const res = await nativeContacts.checkPermissions();
+        if (res?.contacts === 'granted') return 'granted';
+        if (res?.contacts === 'denied') return 'denied';
+        return 'not_requested';
+      } catch {
+        // fall through to web API
+      }
+    }
     const supported = 'contacts' in navigator && 'ContactsManager' in window;
     return supported ? 'not_requested' : 'unsupported';
   }
