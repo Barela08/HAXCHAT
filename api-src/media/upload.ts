@@ -87,6 +87,32 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     return;
   }
 
+  // Generate a short-lived signed read URL (fallback when a bucket is private or CDN cached a 404)
+  if (body.action === 'sign-read') {
+    const storagePath = sanitizeStoragePath(body.storagePath ?? body.media_path);
+    const isUpdatePath = Boolean(storagePath && storagePath.startsWith('updates/'));
+    if (!storagePath || (!isOwnerPath(storagePath, decoded.uid) && !isUpdatePath)) {
+      sendJson(res, 403, { error: 'Not authorized to read this media path.' });
+      return;
+    }
+    const resolved = await resolveWorkingSupabaseClient(cfg.bucket);
+    if (!resolved.ok || !resolved.client) {
+      sendJson(res, 502, { error: resolved.error || 'Supabase Storage unavailable.' });
+      return;
+    }
+    const { data, error } = await resolved.client.storage
+      .from(cfg.bucket)
+      .createSignedUrl(storagePath, 3600);
+    if (error || !data?.signedUrl) {
+      sendJson(res, 404, {
+        error: formatSupabaseStorageError(error?.message, 'Unable to create signed media URL.'),
+      });
+      return;
+    }
+    sendJson(res, 200, { signedUrl: data.signedUrl, bucket: cfg.bucket, storagePath });
+    return;
+  }
+
   // Issue a short-lived signed upload URL for direct browser -> Supabase Storage upload.
   // Avoids hitting Vercel's 4.5 MB serverless body limit for videos and audio files.
   const folderRaw = typeof body.folder === 'string' ? body.folder.trim().toLowerCase() : 'messages';

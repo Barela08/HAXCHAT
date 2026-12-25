@@ -258,7 +258,22 @@ export async function ensureStorageBucketExists(
         error: formatSupabaseStorageError(listErr.message, 'Unable to list Supabase Storage buckets.'),
       };
     }
-    if (Array.isArray(buckets) && buckets.some((b) => b.name === bucketName || b.id === bucketName)) {
+    const existingBucket = Array.isArray(buckets)
+      ? buckets.find((b) => b.name === bucketName || b.id === bucketName)
+      : undefined;
+    if (existingBucket) {
+      const mimes = Array.isArray(existingBucket.allowed_mime_types) ? existingBucket.allowed_mime_types : null;
+      const missingVideoMime = Boolean(mimes && !mimes.includes('video/quicktime'));
+      if (existingBucket.public !== true || missingVideoMime) {
+        const { error: updateErr } = await supabase.storage.updateBucket(bucketName, {
+          public: true,
+          fileSizeLimit: 52428800,
+          allowedMimeTypes: HYBRID_MEDIA_ALLOWED_MIMES,
+        });
+        if (updateErr) {
+          console.warn('[SUPABASE BUCKET UPDATE WARN]', bucketName, updateErr.message);
+        }
+      }
       return { ok: true, created: false };
     }
     const { error: createErr } = await supabase.storage.createBucket(bucketName, {

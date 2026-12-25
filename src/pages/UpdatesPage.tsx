@@ -486,6 +486,9 @@ export function UpdatesPage() {
   const [isPaused, setIsPaused] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [viewerVideoError, setViewerVideoError] = useState(false);
+  const [viewerSignedVideoUrl, setViewerSignedVideoUrl] = useState<string | null>(null);
+  const [viewerSignedTried, setViewerSignedTried] = useState(false);
+  const [viewerVideoErrorReason, setViewerVideoErrorReason] = useState<string | null>(null);
   const [viewerImageError, setViewerImageError] = useState(false);
   const [viewerVideoLoading, setViewerVideoLoading] = useState(false);
   const [viewerAutoplayBlocked, setViewerAutoplayBlocked] = useState(false);
@@ -781,6 +784,9 @@ export function UpdatesPage() {
     elapsedMsRef.current = 0;
     setIsPaused(false);
     setViewerVideoError(false);
+    setViewerSignedVideoUrl(null);
+    setViewerSignedTried(false);
+    setViewerVideoErrorReason(null);
     setViewerImageError(false);
     setViewerVideoLoading(activeStory.storyType === 'video' && Boolean(activeStory.videoUrl));
     setViewerAutoplayBlocked(false);
@@ -2587,7 +2593,7 @@ export function UpdatesPage() {
                 <p className="text-xs text-white/65">Please try reopening or check your connection.</p>
               </div>
             )}
-            {activeStory.storyType === 'video' && activeStory.videoUrl && !viewerVideoError && (
+            {activeStory.storyType === 'video' && (viewerSignedVideoUrl || activeStory.videoUrl) && !viewerVideoError && (
               <video
                 ref={(el) => {
                   viewerVideoRef.current = el;
@@ -2597,8 +2603,8 @@ export function UpdatesPage() {
                     el.volume = 1;
                   }
                 }}
-                key={`${activeStory.storyId}_${viewerRetryKey}`}
-                src={activeStory.videoUrl}
+                key={`${activeStory.storyId}_${viewerRetryKey}_${viewerSignedVideoUrl ? 'signed' : 'pub'}`}
+                src={viewerSignedVideoUrl || activeStory.videoUrl}
                 autoPlay
                 playsInline
                 muted={isMuted}
@@ -2654,26 +2660,78 @@ export function UpdatesPage() {
                   }
                 }}
                 onEnded={goNextStory}
-                onError={() => {
+                onError={(e) => {
+                  const errCode = e.currentTarget.error?.code;
+                  // Auto-fallback to a server-signed read URL if bucket is private or CDN cached a 404
+                  if (!viewerSignedTried && activeStory.storagePath && user) {
+                    setViewerSignedTried(true);
+                    setViewerVideoLoading(true);
+                    const storyIdForReq = activeStory.storyId;
+                    const pathForReq = activeStory.storagePath;
+                    void (async () => {
+                      try {
+                        const token = await user.getIdToken();
+                        const res = await fetch('/api/media/upload', {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${token}`,
+                          },
+                          body: JSON.stringify({ action: 'sign-read', storagePath: pathForReq }),
+                        });
+                        if (res.ok) {
+                          const data = (await res.json()) as { signedUrl?: string };
+                          if (data.signedUrl) {
+                            setViewerSignedVideoUrl(data.signedUrl);
+                            return;
+                          }
+                        }
+                      } catch {
+                        // Fall through to error screen below
+                      }
+                      if (storyIdForReq === activeStory.storyId) {
+                        setViewerVideoLoading(false);
+                        setViewerVideoErrorReason(
+                          errCode === 4
+                            ? 'This video format/codec may not be supported in this browser, or the storage bucket is still private.'
+                            : errCode === 3
+                              ? 'This video codec (e.g. HEVC/H.265) could not be decoded in this browser.'
+                              : 'Check your connection or try opening the video directly.',
+                        );
+                        setViewerVideoError(true);
+                      }
+                    })();
+                    return;
+                  }
                   setViewerVideoLoading(false);
+                  setViewerVideoErrorReason(
+                    errCode === 4
+                      ? 'This video format/codec may not be supported in this browser. Try opening it directly.'
+                      : errCode === 3
+                        ? 'This video codec (e.g. HEVC/H.265) could not be decoded in this browser.'
+                        : 'Check your connection or try playing it again.',
+                  );
                   setViewerVideoError(true);
                 }}
                 className="absolute inset-0 h-full w-full bg-black object-contain"
               />
             )}
-            {activeStory.storyType === 'video' && (!activeStory.videoUrl || viewerVideoError) && (
+            {activeStory.storyType === 'video' && (!(viewerSignedVideoUrl || activeStory.videoUrl) || viewerVideoError) && (
               <div className="absolute inset-0 z-[6] flex flex-col items-center justify-center gap-3 bg-[#09120D] px-8 text-center text-white">
                 <Video className="h-10 w-10 text-[#39E879]" aria-hidden="true" />
                 <p className="text-sm font-semibold">This video could not be played</p>
-                <p className="text-xs text-white/65">
-                  Check your connection or try playing it again.
+                <p className="max-w-xs text-xs text-white/65">
+                  {viewerVideoErrorReason || 'Check your connection or try playing it again.'}
                 </p>
                 <div className="mt-1 flex items-center gap-2">
-                  {activeStory.videoUrl && (
+                  {(viewerSignedVideoUrl || activeStory.videoUrl) && (
                     <button
                       type="button"
                       onClick={() => {
                         setViewerVideoError(false);
+                        setViewerVideoErrorReason(null);
+                        setViewerSignedVideoUrl(null);
+                        setViewerSignedTried(false);
                         setViewerVideoLoading(true);
                         setViewerRetryKey((k) => k + 1);
                       }}
@@ -2682,9 +2740,10 @@ export function UpdatesPage() {
                       Retry
                     </button>
                   )}
-                  {activeStory.videoUrl && /^https?:\/\//i.test(activeStory.videoUrl) && (
+                  {(viewerSignedVideoUrl || activeStory.videoUrl) &&
+                    /^https?:\/\//i.test((viewerSignedVideoUrl || activeStory.videoUrl)!) && (
                     <a
-                      href={activeStory.videoUrl}
+                      href={viewerSignedVideoUrl || activeStory.videoUrl}
                       target="_blank"
                       rel="noreferrer"
                       className="rounded-xl border border-white/25 bg-white/10 px-4 py-2 text-xs font-semibold text-white"

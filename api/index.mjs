@@ -255,7 +255,20 @@ async function ensureStorageBucketExists(supabase, bucketName) {
         error: formatSupabaseStorageError(listErr.message, "Unable to list Supabase Storage buckets.")
       };
     }
-    if (Array.isArray(buckets) && buckets.some((b) => b.name === bucketName || b.id === bucketName)) {
+    const existingBucket = Array.isArray(buckets) ? buckets.find((b) => b.name === bucketName || b.id === bucketName) : void 0;
+    if (existingBucket) {
+      const mimes = Array.isArray(existingBucket.allowed_mime_types) ? existingBucket.allowed_mime_types : null;
+      const missingVideoMime = Boolean(mimes && !mimes.includes("video/quicktime"));
+      if (existingBucket.public !== true || missingVideoMime) {
+        const { error: updateErr } = await supabase.storage.updateBucket(bucketName, {
+          public: true,
+          fileSizeLimit: 52428800,
+          allowedMimeTypes: HYBRID_MEDIA_ALLOWED_MIMES
+        });
+        if (updateErr) {
+          console.warn("[SUPABASE BUCKET UPDATE WARN]", bucketName, updateErr.message);
+        }
+      }
       return { ok: true, created: false };
     }
     const { error: createErr } = await supabase.storage.createBucket(bucketName, {
@@ -2460,6 +2473,28 @@ async function handler12(req, res) {
   }
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+  if (body.action === "sign-read") {
+    const storagePath2 = sanitizeStoragePath(body.storagePath ?? body.media_path);
+    const isUpdatePath = Boolean(storagePath2 && storagePath2.startsWith("updates/"));
+    if (!storagePath2 || !isOwnerPath(storagePath2, decoded.uid) && !isUpdatePath) {
+      sendJson(res, 403, { error: "Not authorized to read this media path." });
+      return;
+    }
+    const resolved2 = await resolveWorkingSupabaseClient(cfg.bucket);
+    if (!resolved2.ok || !resolved2.client) {
+      sendJson(res, 502, { error: resolved2.error || "Supabase Storage unavailable." });
+      return;
+    }
+    const { data, error } = await resolved2.client.storage.from(cfg.bucket).createSignedUrl(storagePath2, 3600);
+    if (error || !data?.signedUrl) {
+      sendJson(res, 404, {
+        error: formatSupabaseStorageError(error?.message, "Unable to create signed media URL.")
+      });
+      return;
+    }
+    sendJson(res, 200, { signedUrl: data.signedUrl, bucket: cfg.bucket, storagePath: storagePath2 });
     return;
   }
   const folderRaw = typeof body.folder === "string" ? body.folder.trim().toLowerCase() : "messages";
