@@ -434,6 +434,19 @@ export function resetChatWallpaper(conversationId: string): void {
   }
 }
 
+export function countPerChatWallpapers(): number {
+  return Object.keys(readPerChatWallpaperMap()).length;
+}
+
+export function clearAllPerChatWallpapers(): void {
+  try {
+    localStorage.removeItem(KEY_WALLPAPER_PER_CHAT);
+    window.dispatchEvent(new CustomEvent('haxchat:prefs-updated', { detail: { clearedAllPerChat: true } }));
+  } catch {
+    // ignore
+  }
+}
+
 export function getWallpaperLayerStyles(setting: ChatWallpaperSetting): {
   hasWallpaper: boolean;
   layerStyle: Record<string, string>;

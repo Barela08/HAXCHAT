@@ -97,6 +97,8 @@ import {
   CHAT_WALLPAPERS,
   DEFAULT_MESSAGE_TUNE_NAME,
   RINGTONE_PRESETS,
+  clearAllPerChatWallpapers,
+  countPerChatWallpapers,
   getChatWallpaper,
   getCustomRingtoneBlobUrl,
   getCustomRingtoneMeta,
@@ -239,6 +241,7 @@ export function SettingsPage() {
   );
   const [previewingRingtone, setPreviewingRingtone] = useState<RingtoneId | null>(null);
   const [wallpaper, setWallpaper] = useState<ChatWallpaperSetting>(() => getChatWallpaper());
+  const [wpOverrideCount, setWpOverrideCount] = useState<number>(() => countPerChatWallpapers());
   const wallpaperInputRef = useRef<HTMLInputElement>(null);
   const ringtoneInputRef = useRef<HTMLInputElement>(null);
   const previewCtxRef = useRef<AudioContext | null>(null);
@@ -1629,13 +1632,13 @@ export function SettingsPage() {
                   <div>
                     <h2 className="flex items-center gap-2 font-display text-lg font-bold">
                       <Palette className="h-5 w-5 text-[var(--accent)]" />
-                      Chat Wallpaper
+                      Chat Wallpaper (All Chats)
                     </h2>
                     <p className="mt-1 text-xs text-[var(--text-muted)]">
-                      Customize the background behind your chat messages.
+                      Applied to all chats by default. To customize a single chat only, open that chat &rarr; menu &rarr; Chat wallpaper.
                     </p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <input
                       ref={wallpaperInputRef}
                       type="file"
@@ -1667,7 +1670,7 @@ export function SettingsPage() {
                           const next: ChatWallpaperSetting = { presetId: wp.id };
                           setWallpaper(next);
                           setChatWallpaper(next);
-                          flash(`Chat wallpaper set to ${wp.name}.`);
+                          flash(`All-chats wallpaper set to ${wp.name}.`);
                         }}
                         className={`group flex flex-col overflow-hidden rounded-xl border text-left transition ${
                           active
@@ -1692,7 +1695,7 @@ export function SettingsPage() {
                         };
                         setWallpaper(next);
                         setChatWallpaper(next);
-                        flash('Custom photo wallpaper selected.');
+                        flash('Custom photo wallpaper selected for all chats.');
                       }}
                       className={`group flex flex-col overflow-hidden rounded-xl border text-left transition ${
                         wallpaper.presetId === 'custom'
@@ -1718,6 +1721,35 @@ export function SettingsPage() {
                       setChatWallpaper(next);
                     }}
                   />
+                </div>
+                <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-4">
+                  {wallpaper.presetId !== 'default' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: ChatWallpaperSetting = { presetId: 'default', dim: 12 };
+                        setWallpaper(next);
+                        setChatWallpaper(next);
+                        flash('Global wallpaper reset to HAXCHAT Default.');
+                      }}
+                      className="min-h-[38px] rounded-xl border border-[var(--border)] px-3.5 text-xs font-semibold text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text)]"
+                    >
+                      Reset to HAXCHAT Default
+                    </button>
+                  )}
+                  {wpOverrideCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearAllPerChatWallpapers();
+                        setWpOverrideCount(0);
+                        flash('Cleared custom single-chat wallpapers — this wallpaper now applies to every chat.');
+                      }}
+                      className="min-h-[38px] rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3.5 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/18"
+                    >
+                      Apply to Every Chat ({wpOverrideCount} custom overridden)
+                    </button>
+                  )}
                 </div>
               </div>
 

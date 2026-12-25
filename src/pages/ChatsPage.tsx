@@ -3844,17 +3844,21 @@ export function ChatsPage() {
               }}
             />
 
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const ok = setChatWallpaper(wallpaper);
-                  notify(ok ? 'Applied this wallpaper to all default chats!' : 'Could not save global wallpaper.');
-                }}
-                className="min-h-[38px] flex-1 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/18"
-              >
-                Apply to All Chats
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+              <p className="text-[11px] text-[var(--text-muted)]">
+                For all chats at once, set it in{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeWpModal();
+                    navigate('/app/settings/appearance');
+                  }}
+                  className="font-semibold text-[var(--accent)] hover:underline"
+                >
+                  Settings → Appearance
+                </button>
+                .
+              </p>
               {hasPerChatWp && wpConvId && (
                 <button
                   type="button"
@@ -3862,9 +3866,9 @@ export function ChatsPage() {
                     resetChatWallpaper(wpConvId);
                     setHasPerChatWp(false);
                     setWallpaper(getChatWallpaper());
-                    notify('Reset this chat to default wallpaper.');
+                    notify('Reset this chat to the global/default wallpaper.');
                   }}
-                  className="min-h-[38px] rounded-xl border border-[var(--border)] px-3 text-[11px] font-semibold text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                  className="min-h-[36px] shrink-0 rounded-xl border border-[var(--border)] px-3 text-[11px] font-semibold text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
                 >
                   Reset to Default
                 </button>
