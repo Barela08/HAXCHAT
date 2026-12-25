@@ -1,67 +1,43 @@
-import { collection, doc, getDoc, onSnapshot, query } from 'firebase/firestore';
+import { collection, onSnapshot, query } from 'firebase/firestore';
 import {
+  BadgeCheck,
   Ban,
   BookUser,
-  Copy,
   Edit3,
   MessageSquare,
   Phone,
+  RefreshCw,
   Search,
-  Share2,
-  ShieldCheck,
   User,
-  UserPlus,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import { recordConsentEvent } from '../lib/consentService';
 import { useContactAliases } from '../lib/contactAliases';
+import { useDiscoveredContacts } from '../lib/contactDiscovery';
 import { db } from '../lib/firebase';
-import { getBrowserPermissionRecoveryGuide } from '../lib/permissions';
-import {
-  hashPhoneSha256,
-  normalizePickedPhone,
-  supportsContactPickerApi,
-} from '../lib/privacy';
-import type { PhoneIndexEntry, UserChatMeta } from '../lib/types';
+import type { UserChatMeta } from '../lib/types';
 
-interface MatchedContact {
-  name: string;
-  e164: string;
-  matchedUser?: PhoneIndexEntry;
-}
-
-interface NavigatorWithContacts extends Navigator {
-  contacts?: {
-    select: (
-      properties: string[],
-      options?: { multiple?: boolean },
-    ) => Promise<Array<{ name?: string[]; tel?: string[] }>>;
-  };
+interface RenameTarget {
+  peerUid: string;
+  originalName: string;
+  username: string;
 }
 
 export function ContactsPage() {
-  const { user, profile } = useAuth();
+  const { user } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [recentChats, setRecentChats] = useState<UserChatMeta[]>([]);
   const [handleInput, setHandleInput] = useState('');
-
-  // Privacy-first Find Contacts flow
-  const [showFindContacts, setShowFindContacts] = useState(false);
-  const [contactConsent, setContactConsent] = useState(false); // Zero preselected consent
-  const [pickerLoading, setPickerLoading] = useState(false);
-  const [pickerError, setPickerError] = useState<string | null>(null);
-  const [matches, setMatches] = useState<MatchedContact[]>([]);
-  const [renaming, setRenaming] = useState<UserChatMeta | null>(null);
+  const [renaming, setRenaming] = useState<RenameTarget | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
 
   const uid = user?.uid || '';
   const { aliases, resolveName, saveAlias, clearAlias } = useContactAliases(uid);
-  const apiSupported = supportsContactPickerApi();
+  const { discovered } = useDiscoveredContacts(uid);
 
   useEffect(() => {
     if (!uid) return;
@@ -73,93 +49,6 @@ export function ContactsPage() {
     });
     return unsub;
   }, [uid]);
-
-  const handlePickContacts = async () => {
-    setPickerError(null);
-    if (!contactConsent) {
-      setPickerError('Please tick the consent box above before accessing device contacts.');
-      return;
-    }
-    const nav = navigator as NavigatorWithContacts;
-    if (!apiSupported || !nav.contacts) {
-      setPickerError(
-        'Your current browser does not support the Contact Picker API (supported primarily on Android Chrome/Edge). Use @username search or Share Profile Link instead.',
-      );
-      return;
-    }
-
-    setPickerLoading(true);
-    try {
-      const picked = await nav.contacts.select(['name', 'tel'], { multiple: true });
-      if (uid) {
-        await recordConsentEvent({
-          uid,
-          purposeId: 'contact_discovery',
-          status: 'granted',
-          action: 'grant',
-          method: 'contacts_prompt',
-        });
-      }
-
-      const results: MatchedContact[] = [];
-      const seen = new Set<string>();
-      for (const item of picked.slice(0, 50)) {
-        const display = item.name?.[0] || 'Contact';
-        for (const rawTel of item.tel || []) {
-          const e164 = normalizePickedPhone(rawTel, '+91');
-          if (!e164 || seen.has(e164)) continue;
-          seen.add(e164);
-          const phoneHash = await hashPhoneSha256(e164);
-          try {
-            const snap = await getDoc(doc(db, 'phoneIndex', phoneHash));
-            if (snap.exists()) {
-              const entry = snap.data() as PhoneIndexEntry;
-              if (entry.uid !== uid) {
-                results.push({ name: display, e164, matchedUser: entry });
-                continue;
-              }
-            }
-          } catch {
-            // Skip unreadable lookup silently
-          }
-          results.push({ name: display, e164 });
-        }
-      }
-      setMatches(results);
-      if (results.length === 0) {
-        showToast('No phone numbers were returned by the selector.', 'info');
-      }
-    } catch (err) {
-      const name = err instanceof Error ? err.name : '';
-      if (name === 'NotAllowedError' || name === 'SecurityError') {
-        setPickerError(getBrowserPermissionRecoveryGuide('contacts'));
-      } else {
-        setPickerError('Contact selection was cancelled or unavailable on this device.');
-      }
-    } finally {
-      setPickerLoading(false);
-    }
-  };
-
-  const handleInviteContact = async (name: string) => {
-    const inviteUrl = `https://haxchat.nileshbarela.site/u/${profile?.username || ''}`;
-    const text = `Join me on HAXCHAT by HackifyPro: ${inviteUrl}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: 'Invite to HAXCHAT', text, url: inviteUrl });
-      } else {
-        await navigator.clipboard.writeText(text);
-        showToast(`Invite message for ${name} copied.`, 'success');
-      }
-    } catch {
-      try {
-        await navigator.clipboard.writeText(text);
-        showToast(`Invite message for ${name} copied.`, 'success');
-      } catch {
-        showToast('Could not copy invite link.', 'error');
-      }
-    }
-  };
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg)] text-[var(--text)]">
@@ -209,110 +98,116 @@ export function ContactsPage() {
           </button>
         </form>
 
-        {/* Privacy-First Phone Contact Discovery */}
-        {showFindContacts && (
-          <section className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-            <div className="flex items-start gap-3">
-              <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-              <div className="text-sm">
-                <h2 className="font-display text-base font-bold">Find Contacts on HAXCHAT</h2>
-                <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                  Only the contacts you explicitly pick are hashed in your browser with SHA-256 and checked one-by-one against opted-in HAXCHAT members. Your full address book is <strong className="text-[var(--text)]">never uploaded</strong>, and non-user phone numbers are <strong className="text-[var(--text)]">never stored</strong>.
+        {/* Registered Contacts from Phone Sync (persisted locally — only matched HAXCHAT users) */}
+        <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                On HAXCHAT From Your Contacts ({discovered.length})
+              </h2>
+            </div>
+            <Link
+              to="/app/contacts/find"
+              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 text-xs font-semibold text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+            >
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              {discovered.length > 0 ? 'Sync Again' : 'Sync Contacts'}
+            </Link>
+          </div>
+
+          {discovered.length === 0 ? (
+            <div className="mt-3 flex flex-col items-start justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4 sm:flex-row sm:items-center">
+              <div className="space-y-0.5 text-xs text-[var(--text-muted)]">
+                <p className="font-semibold text-[var(--text)]">
+                  See which saved contacts are registered on HAXCHAT
+                </p>
+                <p>
+                  Sync once using &ldquo;Select All&rdquo; or a .vcf file — registered friends stay listed here so you can message them directly.
                 </p>
               </div>
-            </div>
-
-            {!apiSupported && (
-              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs leading-relaxed text-[var(--text)]">
-                <strong>Browser notice:</strong> The device Contact Picker API is not supported on this browser/OS (typically available on Android Chrome &amp; Edge). You can still add friends anytime via the <strong>@username search</strong> above or share your profile link from your Profile page.
-              </div>
-            )}
-
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3 text-xs leading-relaxed text-[var(--text-muted)]">
-              <input
-                type="checkbox"
-                checked={contactConsent}
-                onChange={(e) => setContactConsent(e.target.checked)}
-                className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
-              />
-              <span>
-                I consent to HAXCHAT temporarily hashing only the phone numbers I select in my browser solely to check if they match opted-in HAXCHAT accounts. I can withdraw contact discovery consent anytime in{' '}
-                <Link to="/app/settings/privacy" className="text-[var(--accent)] hover:underline">
-                  Settings → Privacy
-                </Link>
-                .
-              </span>
-            </label>
-
-            {pickerError && (
-              <p role="alert" className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3.5 py-2.5 text-xs text-[var(--danger)]">
-                {pickerError}
-              </p>
-            )}
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void handlePickContacts()}
-                disabled={pickerLoading || !apiSupported}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+              <Link
+                to="/app/contacts/find"
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
               >
-                <UserPlus className="h-4 w-4" />
-                {pickerLoading ? 'Checking…' : 'Select Device Contacts'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleInviteContact('your friend')}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[var(--border)] px-4 text-xs font-semibold hover:bg-[var(--surface-2)]"
-              >
-                <Share2 className="h-4 w-4" /> Invite via Link
-              </button>
+                <BookUser className="h-3.5 w-3.5" aria-hidden="true" />
+                Sync Now
+              </Link>
             </div>
-
-            {matches.length > 0 && (
-              <div className="border-t border-[var(--border-subtle)] pt-4">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Results ({matches.length}) — held only in memory for this view
-                </h3>
-                <ul className="mt-2 divide-y divide-[var(--border-subtle)]">
-                  {matches.map((m) => (
-                    <li key={m.e164} className="flex items-center justify-between gap-3 py-2.5">
+          ) : (
+            <ul className="mt-3 divide-y divide-[var(--border-subtle)]">
+              {discovered.map((c) => {
+                const shownName = resolveName(c.uid, c.localName || c.displayName);
+                const showOriginal =
+                  c.displayName && shownName.toLowerCase() !== c.displayName.toLowerCase();
+                return (
+                  <li key={c.uid} className="flex items-center justify-between gap-3 py-3">
+                    <Link to={`/app/profile/${c.username}`} className="flex min-w-0 flex-1 items-center gap-3">
+                      <Avatar name={shownName} photoURL={c.photoURL} size="sm" />
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold">
-                          {m.matchedUser ? m.matchedUser.displayName : m.name}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-sm font-semibold">{shownName}</p>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                            <BadgeCheck className="h-3 w-3" aria-hidden="true" />
+                            On HAXCHAT
+                          </span>
+                        </div>
                         <p className="truncate text-xs text-[var(--text-muted)]">
-                          {m.matchedUser
-                            ? `On HAXCHAT as @${m.matchedUser.username}`
-                            : 'Not on HAXCHAT (not stored)'}
+                          @{c.username}
+                          {showOriginal ? ` · ${c.displayName}` : ''}
                         </p>
                       </div>
-                      {m.matchedUser ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            navigate(`/app/chats?start=${encodeURIComponent(m.matchedUser!.username)}`)
-                          }
-                          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)]"
-                        >
-                          <MessageSquare className="h-3.5 w-3.5" /> Message
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void handleInviteContact(m.name)}
-                          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 text-xs font-semibold hover:border-[var(--accent)]"
-                        >
-                          <Copy className="h-3.5 w-3.5" /> Invite
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </section>
-        )}
+                    </Link>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenaming({
+                            peerUid: c.uid,
+                            originalName: c.displayName,
+                            username: c.username,
+                          });
+                          setAliasDraft(aliases[c.uid] || c.localName || c.displayName);
+                        }}
+                        aria-label={`Rename ${shownName}`}
+                        title="Rename contact locally"
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(`/app/chats?start=${encodeURIComponent(c.username)}`)
+                        }
+                        aria-label={`Message ${shownName}`}
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:border-[var(--accent)]"
+                      >
+                        <MessageSquare className="h-4 w-4 text-[var(--accent)]" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(`/app/calls?target=${encodeURIComponent(c.username)}&type=voice`)
+                        }
+                        aria-label={`Call ${shownName}`}
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:border-[var(--accent)]"
+                      >
+                        <Phone className="h-4 w-4" />
+                      </button>
+                      <Link
+                        to={`/app/profile/${c.username}`}
+                        aria-label={`View ${shownName} profile`}
+                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] hover:border-[var(--accent)]"
+                      >
+                        <User className="h-4 w-4" />
+                      </Link>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
 
         <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -320,7 +215,7 @@ export function ContactsPage() {
           </h2>
           {recentChats.length === 0 ? (
             <div className="py-8 text-center">
-              <p className="text-sm text-[var(--text-muted)]">No contacts yet.</p>
+              <p className="text-sm text-[var(--text-muted)]">No conversations yet.</p>
               <Link
                 to="/app/search"
                 className="mt-3 inline-flex min-h-[40px] items-center rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
@@ -348,7 +243,11 @@ export function ContactsPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          setRenaming(c);
+                          setRenaming({
+                            peerUid: c.peerUid,
+                            originalName: c.peerDisplayName,
+                            username: c.peerUsername,
+                          });
                           setAliasDraft(aliases[c.peerUid] || c.peerDisplayName);
                         }}
                         aria-label={`Rename ${shownName}`}
@@ -396,7 +295,7 @@ export function ContactsPage() {
             onSubmit={(e: FormEvent) => {
               e.preventDefault();
               saveAlias(renaming.peerUid, aliasDraft);
-              showToast(`Saved custom name for @${renaming.peerUsername}.`, 'success');
+              showToast(`Saved custom name for @${renaming.username}.`, 'success');
               setRenaming(null);
             }}
             role="dialog"
@@ -406,7 +305,7 @@ export function ContactsPage() {
             <div>
               <h2 className="font-display text-lg font-bold">Rename Contact</h2>
               <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                Changes the name only on your side. Account name: {renaming.peerDisplayName} (@{renaming.peerUsername})
+                Changes the name only on your side. Account name: {renaming.originalName} (@{renaming.username})
               </p>
             </div>
             <input
