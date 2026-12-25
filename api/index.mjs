@@ -3006,7 +3006,15 @@ HAXCHAT Facts (use ONLY the exact piece needed to answer the question):
 - Notifications & Install: Allow in Settings -> Notifications and phone/browser settings (needs server VAPID keys for push). Install app via Add to Home Screen or /haxchatinstall.
 - Account/Password/OTP: Use Forgot Password on login screen for reset email/OTP; verify email with link or 6-digit OTP (rate limit is only on OTP/Forgot Password).
 - Privacy/Report/Feedback: Block/report from chat menu; Data Rights at /app/settings/data-rights; Complaints at /app/settings/privacy/grievance; Feedback at /app/feedback.
-- Contact: Phone +91 7414935405, Email hackifypro@gmail.com (alt: barelanilesh483@gmail.com).`;
+- Contact: Phone +91 7414935405, Email hackifypro@gmail.com (alt: barelanilesh483@gmail.com).
+
+Founder & Company (answer ONLY the specific detail asked, in 1-2 short plain lines; you may also use Google Search when asked for latest public info):
+- Name & Role: Nilesh Barela, Founder & Proprietor of HackifyPro (based in Lasur, Maharashtra).
+- About: Technology entrepreneur and software product builder focused on cybersecurity, artificial intelligence, software development, and business automation.
+- HackifyPro builds: Digital solutions, custom software, web applications, SaaS platforms, ERP and CRM systems, and technology-driven business solutions.
+- Areas of interest: AI & Machine Learning, Cybersecurity, Full-Stack Development, Cloud Technologies, and Programming Language Development.
+- Vision: Building independent, scalable digital products and growing HackifyPro into a recognized technology brand.
+- Official links: Website https://nileshbarela.site | Email hackifypro@gmail.com | GitHub https://github.com/Barela08`;
 function sanitizeHistory(raw) {
   if (!Array.isArray(raw)) return [];
   const cleaned = [];
@@ -3108,7 +3116,15 @@ function isLikelyHinglish(text) {
     " badhiya ",
     " haal ",
     " dost ",
-    " bata "
+    " bata ",
+    " ka ",
+    " ki ",
+    " ke ",
+    " banaya ",
+    " kisne ",
+    " malik ",
+    " maalik ",
+    " kahan "
   ];
   for (const m of markers) {
     if (lower.includes(m)) return true;
@@ -3119,6 +3135,33 @@ function generateCharlieFallbackReply(rawMessage, _history = []) {
   const msg = (rawMessage || "").trim();
   const q = msg.toLowerCase();
   const hi = isLikelyHinglish(msg);
+  if (/(nilesh|barela|hackifypro|hackify pro|founder|proprietor|owner|creator|ceo|malik|maalik|kisne banaya|who made|who built|who created)/i.test(q) && !/(support|helpline|phone|number|call support)/i.test(q)) {
+    if (/(website|site|web|portfolio|url|link)/i.test(q) && !/github/i.test(q)) {
+      return hi ? "Nilesh Barela / HackifyPro ki website: https://nileshbarela.site" : "The official website for Nilesh Barela / HackifyPro is https://nileshbarela.site";
+    }
+    if (/github|repo|code/i.test(q)) {
+      return hi ? "Nilesh Barela ka GitHub profile: https://github.com/Barela08" : "Nilesh Barela's GitHub profile is https://github.com/Barela08";
+    }
+    if (/(email|mail|gmail)/i.test(q)) {
+      return hi ? "HackifyPro ka email: hackifypro@gmail.com" : "HackifyPro email: hackifypro@gmail.com";
+    }
+    if (/(interest|skill|focus|tech|stack|padhai|pasand)/i.test(q)) {
+      return hi ? "Unke main focus areas AI & Machine Learning, Cybersecurity, Full-Stack Development, Cloud Technologies aur Programming Language Development hain." : "His main focus areas are AI & Machine Learning, Cybersecurity, Full-Stack Development, Cloud Technologies, and Programming Language Development.";
+    }
+    if (/(vision|goal|aim|future|sapna|plan)/i.test(q)) {
+      return hi ? "Unka vision scalable digital products banana aur HackifyPro ko ek recognized technology brand banana hai." : "His long-term vision is building scalable digital products and growing HackifyPro into a recognized technology brand.";
+    }
+    if (/(service|work|build|banate|kya karta|what does|system|saas|erp|crm|company)/i.test(q) && !/(who is|kaun hai|kon hai|about|bare me|batao)/i.test(q)) {
+      return hi ? "HackifyPro custom software, web apps, SaaS platforms, ERP/CRM systems aur business automation solutions banata hai." : "HackifyPro builds custom software, web apps, SaaS platforms, ERP and CRM systems, and business automation solutions.";
+    }
+    if (/(location|where|kaha se|kahan se|city|state|address)/i.test(q)) {
+      return hi ? "Nilesh Barela (HackifyPro) Lasur, Maharashtra se hain." : "Nilesh Barela (HackifyPro) is based in Lasur, Maharashtra.";
+    }
+    if (/(who made|who built|who created|kisne banaya|owner|founder|creator|malik|maalik)/i.test(q) && !/(about|bare me|tell me|jankari|detail)/i.test(q)) {
+      return hi ? "HAXCHAT ko Nilesh Barela (Founder & Proprietor, HackifyPro) ne banaya hai. Website: https://nileshbarela.site" : "HAXCHAT is built by Nilesh Barela, Founder & Proprietor of HackifyPro. Website: https://nileshbarela.site";
+    }
+    return hi ? "Nilesh Barela, HackifyPro ke Founder & Proprietor hain \u2014 tech entrepreneur & software builder (Cybersecurity, AI, Software Dev & Automation)." : "Nilesh Barela is the Founder & Proprietor of HackifyPro \u2014 a tech entrepreneur building AI, cybersecurity, software, and automation products.";
+  }
   if (/(your name|who are you|tumhara naam|aapka naam|tera naam|kaun ho|kon ho|what is charlie|who is charlie)/i.test(q)) {
     return hi ? "Main Charlie hoon, HAXCHAT ka AI assistant. Batao kya help chahiye?" : "I'm Charlie, HAXCHAT's AI assistant. How can I help?";
   }
@@ -3345,25 +3388,38 @@ function extractErrorStatusAndMessage(err) {
     message: "Could not reach Gemini AI right now. Please try again in a moment."
   };
 }
-async function callGeminiInteraction(apiKey, model, prompt) {
+async function callGeminiInteraction(apiKey, model, prompt, useGoogleSearch = true) {
   const ai = createGeminiClient(apiKey);
-  let timer;
+  const runCall = async (withSearch) => {
+    let timer;
+    try {
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model,
+          system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
+          input: prompt,
+          store: false,
+          ...withSearch ? { tools: [{ type: "google_search" }] } : {}
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Gemini request timed out")), GEMINI_TIMEOUT_MS);
+        })
+      ]);
+      const raw = (typeof interaction.output_text === "string" ? interaction.output_text : "").trim();
+      return raw.replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/`([^`\n]+)`/g, "$1").slice(0, 2e3);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  if (!useGoogleSearch) return runCall(false);
   try {
-    const interaction = await Promise.race([
-      ai.interactions.create({
-        model,
-        system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
-        input: prompt,
-        store: false
-      }),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Gemini request timed out")), GEMINI_TIMEOUT_MS);
-      })
-    ]);
-    const raw = (typeof interaction.output_text === "string" ? interaction.output_text : "").trim();
-    return raw.replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/`([^`\n]+)`/g, "$1").slice(0, 2e3);
-  } finally {
-    if (timer) clearTimeout(timer);
+    return await runCall(true);
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    if (msg.includes("tool") || msg.includes("google_search") || msg.includes("unsupported") || msg.includes("invalid_argument")) {
+      return runCall(false);
+    }
+    throw err;
   }
 }
 async function handler17(req, res) {
@@ -3457,13 +3513,14 @@ async function handler17(req, res) {
   try {
     let usedModel = cfg.model;
     let reply = "";
+    const useSearch = mode !== "admin_test";
     try {
-      reply = await callGeminiInteraction(cfg.apiKey, cfg.model, prompt);
+      reply = await callGeminiInteraction(cfg.apiKey, cfg.model, prompt, useSearch);
     } catch (primaryErr) {
       const mappedPrimary = extractErrorStatusAndMessage(primaryErr);
       if (mappedPrimary.code === "model_not_found" && cfg.model !== FALLBACK_GEMINI_MODEL) {
         usedModel = FALLBACK_GEMINI_MODEL;
-        reply = await callGeminiInteraction(cfg.apiKey, FALLBACK_GEMINI_MODEL, prompt);
+        reply = await callGeminiInteraction(cfg.apiKey, FALLBACK_GEMINI_MODEL, prompt, useSearch);
       } else {
         throw primaryErr;
       }

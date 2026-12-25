@@ -73,28 +73,48 @@ function extractErrorStatusAndMessage(err: unknown): { status: number; message: 
   };
 }
 
-async function callGeminiInteraction(apiKey: string, model: string, prompt: string): Promise<string> {
+async function callGeminiInteraction(
+  apiKey: string,
+  model: string,
+  prompt: string,
+  useGoogleSearch = true,
+): Promise<string> {
   const ai = createGeminiClient(apiKey);
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const runCall = async (withSearch: boolean) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model,
+          system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
+          input: prompt,
+          store: false,
+          ...(withSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Gemini request timed out')), GEMINI_TIMEOUT_MS);
+        }),
+      ]);
+      const raw = (typeof interaction.output_text === 'string' ? interaction.output_text : '').trim();
+      return raw
+        .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+        .replace(/`([^`\n]+)`/g, '$1')
+        .slice(0, 2000);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  if (!useGoogleSearch) return runCall(false);
   try {
-    const interaction = await Promise.race([
-      ai.interactions.create({
-        model,
-        system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
-        input: prompt,
-        store: false,
-      }),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Gemini request timed out')), GEMINI_TIMEOUT_MS);
-      }),
-    ]);
-    const raw = (typeof interaction.output_text === 'string' ? interaction.output_text : '').trim();
-    return raw
-      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
-      .replace(/`([^`\n]+)`/g, '$1')
-      .slice(0, 2000);
-  } finally {
-    if (timer) clearTimeout(timer);
+    return await runCall(true);
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    // Only fall back when the tool itself isn't supported; let auth/quota/model errors bubble normally
+    if (msg.includes('tool') || msg.includes('google_search') || msg.includes('unsupported') || msg.includes('invalid_argument')) {
+      return runCall(false);
+    }
+    throw err;
   }
 }
 
@@ -212,13 +232,14 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   try {
     let usedModel = cfg.model;
     let reply = '';
+    const useSearch = mode !== 'admin_test';
     try {
-      reply = await callGeminiInteraction(cfg.apiKey, cfg.model, prompt);
+      reply = await callGeminiInteraction(cfg.apiKey, cfg.model, prompt, useSearch);
     } catch (primaryErr) {
       const mappedPrimary = extractErrorStatusAndMessage(primaryErr);
       if (mappedPrimary.code === 'model_not_found' && cfg.model !== FALLBACK_GEMINI_MODEL) {
         usedModel = FALLBACK_GEMINI_MODEL;
-        reply = await callGeminiInteraction(cfg.apiKey, FALLBACK_GEMINI_MODEL, prompt);
+        reply = await callGeminiInteraction(cfg.apiKey, FALLBACK_GEMINI_MODEL, prompt, useSearch);
       } else {
         throw primaryErr;
       }
