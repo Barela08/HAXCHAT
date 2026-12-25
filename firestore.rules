@@ -1349,16 +1349,27 @@ service cloud.firestore {
         && isValidGrievance(incoming(), grievanceId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(grievanceId)
-        && incoming().grievanceId == existing().grievanceId
-        && incoming().referenceId == existing().referenceId
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
-        && incoming().status in ['open', 'acknowledged', 'in_review', 'resolved', 'closed']
-        && (!( 'responses' in incoming()) || (incoming().responses is list && incoming().responses.size() <= 50))
-        && incoming().reviewedBy == request.auth.uid
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responses', 'reviewedBy', 'updatedAt']);
+      allow update: if isValidId(grievanceId) && (
+        (isAdmin()
+          && incoming().grievanceId == existing().grievanceId
+          && incoming().referenceId == existing().referenceId
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().status in ['open', 'acknowledged', 'in_review', 'resolved', 'closed']
+          && (!('responses' in incoming()) || (incoming().responses is list && incoming().responses.size() <= 50))
+          && incoming().reviewedBy == request.auth.uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responses', 'reviewedBy', 'updatedAt']))
+        || (isVerified()
+          && existing().uid == request.auth.uid
+          && incoming().grievanceId == existing().grievanceId
+          && incoming().referenceId == existing().referenceId
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().status == 'resolved'
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+      );
     }
 
     // ---------- User Feedback ----------

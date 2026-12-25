@@ -29,6 +29,7 @@ import { Link } from 'react-router-dom';
 import { PublicLayout } from '../components/PublicLayout';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { executeCharlieAction, type CharlieClientAction } from '../lib/charlieActions';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { checkClientRateLimit } from '../lib/rateLimit';
 import { toDateSafe } from '../lib/validation';
@@ -137,6 +138,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
   const [globalAiEnabled, setGlobalAiEnabled] = useState<boolean>(true);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [quickNavAction, setQuickNavAction] = useState<{ route: string; label: string } | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -357,6 +359,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
           }
           const aiData = (await aiRes.json().catch(() => ({}))) as {
             reply?: string | null;
+            action?: CharlieClientAction;
             enabled?: boolean;
             assistantName?: string;
             source?: string;
@@ -372,12 +375,32 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
             return;
           }
 
-          if (aiRes.ok && aiData.reply) {
+          if (aiRes.ok && (aiData.reply || aiData.action)) {
+            const isHi = /[\u0900-\u097f]|\b(hai|nahi|nhi|kaise|kya|mera|meri|mujhe|bhai|karo|kar|darj|shikayat|gaya|thik|theek|batao|kholo|khol|rakh)\b/i.test(clean);
+            let finalText = (aiData.reply || '').trim();
+            setQuickNavAction(null);
+
+            if (aiData.action) {
+              try {
+                const outcome = await executeCharlieAction(aiData.action, user, profile, {
+                  isHinglish: isHi,
+                });
+                finalText = outcome.summaryLine;
+                if (outcome.navAction) {
+                  setQuickNavAction(outcome.navAction);
+                }
+              } catch {
+                finalText = isHi
+                  ? 'Abhi ye action complete nahi ho paya — thodi der baad try karo ya neeche Complaints/Settings page se kar lo.'
+                  : "Couldn't complete that action right now — please try again or use the relevant page directly.";
+              }
+            }
+
             const elapsed = Date.now() - thinkingStartedAt;
             if (elapsed < 450) {
               await new Promise((r) => setTimeout(r, 450 - elapsed));
             }
-            const aiText = aiData.reply.trim().slice(0, 2000);
+            const aiText = (finalText || 'Done!').trim().slice(0, 2000);
             const aiMsgId = `smsg_ai_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
             const aiBatch = writeBatch(db);
             aiBatch.set(doc(db, 'supportChats', user.uid, 'messages', aiMsgId), {
@@ -722,6 +745,19 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
             <div ref={bottomRef} />
           </div>
 
+          {quickNavAction && (
+            <div className="flex items-center justify-between gap-2 border-t border-[#1CD8AD]/30 bg-[#0F241C]/80 px-4 py-2">
+              <span className="text-xs text-[#1CD8AD]">Charlie quick action</span>
+              <Link
+                to={quickNavAction.route}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-[#1CD8AD] px-3 text-xs font-bold text-[#061812] hover:opacity-90"
+              >
+                {quickNavAction.label}
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+          )}
+
           {aiNotice && (
             <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-2)] px-4 py-2 text-xs text-[var(--text-muted)]">
               {aiNotice}
@@ -737,6 +773,27 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
             </div>
           )}
 
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-2">
+            {[
+              { label: 'Complaint darj karo', text: 'complaint: ' },
+              { label: 'Complaint status', text: 'meri complaint ka status batao' },
+              { label: 'Mark Solved', text: 'mera issue solve ho gaya' },
+              { label: 'Send Feedback', text: 'feedback: ' },
+            ].map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={() => {
+                  setDraft(chip.text);
+                  document.getElementById('support-message-input')?.focus();
+                }}
+                className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:border-[#1CD8AD]/60 hover:text-[#1CD8AD]"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
           <form
             onSubmit={handleSendMessage}
             className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg)] p-3"
@@ -749,7 +806,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder="Write your message to HackifyPro Support…"
+              placeholder="Write your message or complaint for Charlie…"
               maxLength={2000}
               disabled={sending}
               className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"

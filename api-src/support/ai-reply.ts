@@ -19,6 +19,7 @@ import {
   sanitizeHistory,
   SUPPORT_AI_NAME,
 } from './_knowledge.js';
+import { detectCharlieAction, extractActionMarker } from './_actions.js';
 import { getSupportAiGlobalSettings } from './_settings.js';
 
 const GEMINI_TIMEOUT_MS = 6500;
@@ -199,9 +200,14 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
       message ||
       [...history].reverse().find((h) => h.role === 'user')?.text ||
       'Hi';
-    const reply = generateCharlieFallbackReply(lastUserMsg, history);
+    const detected = mode === 'user_auto' ? detectCharlieAction(lastUserMsg) : null;
+    const isHi = /[\u0900-\u097f]|\b(hai|nahi|nhi|kaise|kya|mera|meri|mujhe|bhai|karo|kar|darj|shikayat|gaya|thik|theek|batao|kholo|khol|rakh)\b/i.test(lastUserMsg);
+    const reply = detected
+      ? (isHi ? detected.hinglishReply : detected.englishReply)
+      : generateCharlieFallbackReply(lastUserMsg, history);
     sendJson(res, 200, {
       reply,
+      ...(detected ? { action: detected.action } : {}),
       enabled: true,
       assistantName: SUPPORT_AI_NAME,
       model: 'charlie-knowledge',
@@ -258,8 +264,13 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
       return;
     }
 
+    const parsed = mode === 'user_auto' ? extractActionMarker(reply) : { cleanText: reply, action: null };
+    const finalAction =
+      parsed.action || (mode === 'user_auto' ? detectCharlieAction(message)?.action ?? null : null);
+
     sendJson(res, 200, {
-      reply,
+      reply: parsed.cleanText || reply,
+      ...(finalAction ? { action: finalAction } : {}),
       assistantName: SUPPORT_AI_NAME,
       model: usedModel,
       source: 'gemini',

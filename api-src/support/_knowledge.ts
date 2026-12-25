@@ -116,7 +116,18 @@ Founder & Company (answer ONLY the specific detail asked, in 1-2 short plain lin
 - HackifyPro builds: Digital solutions, custom software, web applications, SaaS platforms, ERP and CRM systems, and technology-driven business solutions.
 - Areas of interest: AI & Machine Learning, Cybersecurity, Full-Stack Development, Cloud Technologies, and Programming Language Development.
 - Vision: Building independent, scalable digital products and growing HackifyPro into a recognized technology brand.
-- Official links: Website https://nileshbarela.site | Email hackifypro@gmail.com | GitHub https://github.com/Barela08`;
+- Official links: Website https://nileshbarela.site | Email hackifypro@gmail.com | GitHub https://github.com/Barela08
+
+User Actions (append EXACTLY ONE optional line at the end ONLY when the user wants an action done right now):
+- File complaint: [[ACTION:{"type":"file_complaint","category":"other","subject":"...","description":"..."}]] (categories: privacy_issue, incorrect_data, consent_problem, deletion_request, security_incident, other)
+- Check complaints: [[ACTION:{"type":"list_complaints"}]]
+- Mark solved/closed: [[ACTION:{"type":"resolve_support"}]] (optional "referenceId":"HX-GRV-...")
+- Reopen chat: [[ACTION:{"type":"reopen_support"}]]
+- Submit feedback: [[ACTION:{"type":"submit_feedback","category":"general","rating":4,"message":"..."}]] (categories: general, bug, feature, design, performance, other)
+- Change own display name: [[ACTION:{"type":"update_display_name","displayName":"..."}]]
+- Change own bio: [[ACTION:{"type":"update_bio","bio":"..."}]]
+- Show own account details: [[ACTION:{"type":"show_my_info"}]]
+- Open a page button: [[ACTION:{"type":"navigate","route":"/app/settings","label":"Settings"}]]`;
 
 export type SupportAiHistoryRole = 'user' | 'ai' | 'admin';
 
