@@ -37,7 +37,18 @@ export default defineConfig(({mode}) => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'offline.html', 'sw-notifications.js'],
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+          'notification-icon-192.png',
+          'notification-badge-96.png',
+          'notification-badge-192.png',
+          'offline.html',
+          'sw-notifications.js',
+        ],
         manifest: {
           id: '/',
           name: 'HAXCHAT by HackifyPro',
@@ -67,6 +78,12 @@ export default defineConfig(({mode}) => {
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
+            },
+            {
+              src: '/notification-badge-192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'monochrome',
             },
           ],
         },

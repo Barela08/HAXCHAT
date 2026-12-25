@@ -706,7 +706,7 @@ export async function showSystemNotification(options: {
   if (!isGlobalNotificationsEnabled()) return;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
 
-  const iconUrl = options.icon && options.icon.trim() ? options.icon : '/pwa-192x192.png';
+  const iconUrl = options.icon && options.icon.trim() ? options.icon : '/notification-icon-192.png';
 
   const notifOptions: NotificationOptions & {
     vibrate?: number[];
@@ -717,7 +717,7 @@ export async function showSystemNotification(options: {
     body: options.body.slice(0, 160),
     tag: options.tag,
     icon: iconUrl,
-    badge: '/pwa-192x192.png',
+    badge: '/notification-badge-96.png',
     requireInteraction: Boolean(options.requireInteraction),
     // Always re-alert on new messages grouped under the same chat tag like WhatsApp
     renotify: true,

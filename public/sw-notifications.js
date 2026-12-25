@@ -15,8 +15,8 @@ self.addEventListener('push', (event) => {
   const title = payload.title || (isCall ? 'Incoming HAXCHAT Call' : 'New HAXCHAT message');
   const options = {
     body: payload.body || (isCall ? 'Tap to answer' : 'Open HAXCHAT to read'),
-    icon: payload.icon || '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: payload.icon || '/notification-icon-192.png',
+    badge: payload.badge || '/notification-badge-96.png',
     tag: payload.tag || (isCall ? 'incoming_call' : 'haxchat_msg'),
     renotify: true,
     requireInteraction: isCall || Boolean(payload.requireInteraction),
