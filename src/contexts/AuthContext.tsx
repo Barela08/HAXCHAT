@@ -1,13 +1,16 @@
 import {
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   deleteUser,
   EmailAuthProvider,
+  inMemoryPersistence,
   onAuthStateChanged,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -521,11 +524,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error('That username is already taken. Please choose another.');
       }
 
+      const isDbTimeoutError = (err: unknown): boolean => {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code: unknown }).code)
+            : '';
+        const msg = err instanceof Error ? err.message : '';
+        return (
+          code === 'auth/timeout' ||
+          (code === 'auth/internal-error' && /db_timeout|timeout/i.test(msg)) ||
+          /db_timeout/i.test(msg)
+        );
+      };
+
       let cred;
       try {
         cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
       } catch (err) {
-        throw new Error(mapAuthError(err));
+        if (isDbTimeoutError(err)) {
+          try {
+            await setPersistence(auth, browserLocalPersistence).catch(() =>
+              setPersistence(auth, inMemoryPersistence),
+            );
+            cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+          } catch (retryErr) {
+            throw new Error(mapAuthError(retryErr));
+          }
+        } else {
+          throw new Error(mapAuthError(err));
+        }
       }
 
       try {
@@ -559,23 +586,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (email: string, password: string, options?: { asLinkedDevice?: boolean }) => {
       const trimmedEmail = email.trim();
       const attemptSignIn = async () => signInWithEmailAndPassword(auth, trimmedEmail, password);
+      const isDbTimeoutError = (err: unknown): boolean => {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code: unknown }).code)
+            : '';
+        const msg = err instanceof Error ? err.message : '';
+        return (
+          code === 'auth/timeout' ||
+          (code === 'auth/internal-error' && /db_timeout|timeout/i.test(msg)) ||
+          /db_timeout/i.test(msg)
+        );
+      };
+
       try {
         let cred;
         try {
           cred = await attemptSignIn();
         } catch (firstErr) {
-          const code =
-            typeof firstErr === 'object' && firstErr !== null && 'code' in firstErr
-              ? String((firstErr as { code: unknown }).code)
-              : '';
-          const msg = firstErr instanceof Error ? firstErr.message : '';
-          const isTransientTimeout =
-            code === 'auth/timeout' ||
-            (code === 'auth/internal-error' && /db_timeout|timeout/i.test(msg)) ||
-            /db_timeout/i.test(msg);
-          if (!isTransientTimeout) throw firstErr;
-          await new Promise((resolve) => window.setTimeout(resolve, 900));
-          cred = await attemptSignIn();
+          if (!isDbTimeoutError(firstErr)) throw firstErr;
+          try {
+            await setPersistence(auth, browserLocalPersistence);
+          } catch {
+            await setPersistence(auth, inMemoryPersistence).catch(() => {});
+          }
+          try {
+            cred = await attemptSignIn();
+          } catch (secondErr) {
+            if (!isDbTimeoutError(secondErr)) throw secondErr;
+            await setPersistence(auth, inMemoryPersistence).catch(() => {});
+            cred = await attemptSignIn();
+          }
         }
         await claimPrimarySession(cred.user.uid, Boolean(options?.asLinkedDevice));
       } catch (err) {
@@ -591,7 +632,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         cred = await signInWithPopup(auth, googleProvider);
       } catch (err) {
-        throw new Error(mapAuthError(err));
+        const msg = err instanceof Error ? err.message : '';
+        if (/db_timeout/i.test(msg)) {
+          try {
+            await setPersistence(auth, browserLocalPersistence).catch(() =>
+              setPersistence(auth, inMemoryPersistence),
+            );
+            cred = await signInWithPopup(auth, googleProvider);
+          } catch (retryErr) {
+            throw new Error(mapAuthError(retryErr));
+          }
+        } else {
+          throw new Error(mapAuthError(err));
+        }
       }
       const pubSnap = await getDoc(doc(db, 'users', cred.user.uid));
       if (!pubSnap.exists()) {
