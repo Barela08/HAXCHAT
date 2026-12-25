@@ -86,6 +86,7 @@ import {
   generateInviteCode,
   generateSafeId,
   normalizeUsername,
+  toMillisSafe,
 } from '../lib/validation';
 
 type SpaceTab = 'all' | 'group' | 'community' | 'channel' | 'discover';
@@ -2493,7 +2494,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                               {!isMine && <span className="font-normal text-[var(--text-muted)]">@{m.senderUsername}</span>}
                             </span>
                             <span className={`font-mono-tabular text-[10px] ${isMine ? 'text-white/60' : 'text-[var(--text-muted)]'}`}>
-                              {formatMessageTime(m.createdAt?.toMillis())}
+                              {formatMessageTime(toMillisSafe(m.createdAt))}
                             </span>
                           </div>
                           {m.attachment && attSrc && m.attachment.category === 'photo' && (

@@ -81,7 +81,7 @@ import {
 } from '../lib/storyStudio';
 import { mirrorRecordToSupabase } from '../lib/supabaseMirror';
 import type { Story, StoryAudience, StoryMentionDoc, StoryReply, StoryView, UserChatMeta } from '../lib/types';
-import { formatRelativeTime, generateSafeId, STORY_TEXT_MAX } from '../lib/validation';
+import { formatRelativeTime, generateSafeId, STORY_TEXT_MAX, toMillisSafe } from '../lib/validation';
 
 const MAX_STORY_VIDEO_SECONDS = 30;
 const STORY_PRIVACY_STORAGE_PREFIX = 'haxchat_story_privacy_v1:';
@@ -721,7 +721,7 @@ export function UpdatesPage() {
       const now = Date.now();
       const map = new Map<string, Story>();
       [...pubDocs, ...sharedDocs, ...myDocs].forEach((s) => {
-        const expMs = s.expiresAt?.toMillis() ?? now + 60_000;
+        const expMs = toMillisSafe(s.expiresAt) || now + 60_000;
         if (expMs <= now) return;
         // Defense-in-depth: never render updates where current user is explicitly excluded
         if (s.authorUid !== uid && Array.isArray(s.excludedUids) && s.excludedUids.includes(uid)) {
@@ -730,7 +730,7 @@ export function UpdatesPage() {
         map.set(s.storyId, s);
       });
       const sorted = Array.from(map.values()).sort(
-        (a, b) => (b.createdAt?.toMillis() ?? now + 1000) - (a.createdAt?.toMillis() ?? now + 1000),
+        (a, b) => (toMillisSafe(b.createdAt) || now + 1000) - (toMillisSafe(a.createdAt) || now + 1000),
       );
       setServerStories(sorted);
       setLoading(false);
@@ -790,7 +790,7 @@ export function UpdatesPage() {
       if (!map.has(s.storyId)) map.set(s.storyId, s);
     });
     return Array.from(map.values()).sort(
-      (a, b) => (b.createdAt?.toMillis() ?? now + 1000) - (a.createdAt?.toMillis() ?? now + 1000),
+      (a, b) => (toMillisSafe(b.createdAt) || now + 1000) - (toMillisSafe(a.createdAt) || now + 1000),
     );
   }, [serverStories, optimisticStories]);
 
@@ -824,14 +824,14 @@ export function UpdatesPage() {
     const groups = Array.from(byAuthor.entries()).map(([authorUid, items]) => {
       // Chronological oldest -> newest inside viewer for natural story playback
       const sortedItems = [...items].sort(
-        (a, b) => (a.createdAt?.toMillis() ?? 0) - (b.createdAt?.toMillis() ?? 0),
+        (a, b) => toMillisSafe(a.createdAt) - toMillisSafe(b.createdAt),
       );
       const latest = sortedItems[sortedItems.length - 1];
       return { authorUid, items: sortedItems, latest };
     });
     // Sort author groups by their latest update (newest first)
     return groups.sort(
-      (a, b) => (b.latest.createdAt?.toMillis() ?? Date.now()) - (a.latest.createdAt?.toMillis() ?? Date.now()),
+      (a, b) => (toMillisSafe(b.latest.createdAt) || Date.now()) - (toMillisSafe(a.latest.createdAt) || Date.now()),
     );
   }, []);
 
@@ -2407,7 +2407,7 @@ export function UpdatesPage() {
             )}
             <div className="flex items-center justify-between gap-2">
               <p className="font-mono-tabular text-[10px] opacity-85">
-                {formatRelativeTime(s.createdAt?.toMillis())}
+                {formatRelativeTime(toMillisSafe(s.createdAt))}
               </p>
               {count > 1 && (
                 <span className="rounded-full bg-black/60 px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-[#39E879] backdrop-blur-sm">
@@ -3779,7 +3779,7 @@ export function UpdatesPage() {
                       )}
                     </div>
                     <p className="truncate text-[10px] opacity-80">
-                      @{activeStory.authorUsername} · {formatRelativeTime(activeStory.createdAt?.toMillis())}
+                      @{activeStory.authorUsername} · {formatRelativeTime(toMillisSafe(activeStory.createdAt))}
                       {currentAuthorItems.length > 1 && (
                         <span className="ml-1 font-mono-tabular font-semibold text-[#39E879]">
                           · {currentAuthorItemIndex + 1}/{currentAuthorItems.length}

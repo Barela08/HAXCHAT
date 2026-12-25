@@ -3,6 +3,7 @@ import { RefreshCw, Search } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { db } from '../../lib/firebase';
 import type { AdminAuditLog } from '../../lib/types';
+import { toDateSafe } from '../../lib/validation';
 
 const PAGE_SIZE = 20;
 
@@ -99,7 +100,7 @@ export function AdminAuditLogsPage() {
               paged.map((l) => (
                 <tr key={l.logId} className="hover:bg-[var(--surface-2)]/40">
                   <td className="px-4 py-3 font-mono-tabular text-xs text-[var(--text-muted)]">
-                    {l.createdAt?.toDate ? l.createdAt.toDate().toLocaleString() : '—'}
+                    {toDateSafe(l.createdAt)?.toLocaleString() || '—'}
                   </td>
                   <td className="px-4 py-3 font-mono-tabular text-xs font-semibold text-[var(--accent)]">
                     {l.action}

@@ -156,6 +156,69 @@ export function sanitizeUrl(raw: string | undefined | null): string | null {
   }
 }
 
+/**
+ * Safely convert a Firestore Timestamp, serialized cache timestamp ({ seconds, nanoseconds }),
+ * Date, epoch ms number, or ISO string into epoch milliseconds. Returns 0 for invalid/empty values.
+ */
+export function toMillisSafe(value: unknown): number {
+  if (value === null || value === undefined) return 0;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (typeof value === 'object') {
+    const obj = value as {
+      toMillis?: () => number;
+      toDate?: () => Date;
+      seconds?: unknown;
+      nanoseconds?: unknown;
+      _seconds?: unknown;
+      _nanoseconds?: unknown;
+    };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        const ms = obj.toMillis();
+        return Number.isFinite(ms) ? ms : 0;
+      } catch {
+        return 0;
+      }
+    }
+    if (typeof obj.toDate === 'function') {
+      try {
+        const ms = obj.toDate().getTime();
+        return Number.isFinite(ms) ? ms : 0;
+      } catch {
+        return 0;
+      }
+    }
+    const rawSec = typeof obj.seconds === 'number' ? obj.seconds : typeof obj._seconds === 'number' ? obj._seconds : null;
+    if (rawSec !== null && Number.isFinite(rawSec)) {
+      const rawNs =
+        typeof obj.nanoseconds === 'number'
+          ? obj.nanoseconds
+          : typeof obj._nanoseconds === 'number'
+            ? obj._nanoseconds
+            : 0;
+      const ms = rawSec * 1000 + Math.floor((Number.isFinite(rawNs) ? rawNs : 0) / 1_000_000);
+      return Number.isFinite(ms) ? ms : 0;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Safely convert any timestamp-like value to a valid Date, or null if empty/invalid.
+ */
+export function toDateSafe(value: unknown): Date | null {
+  const ms = toMillisSafe(value);
+  return ms > 0 ? new Date(ms) : null;
+}
+
 export function formatRelativeTime(dateMs: number | null | undefined): string {
   if (!dateMs) return '';
   const diffSec = Math.floor((Date.now() - dateMs) / 1000);

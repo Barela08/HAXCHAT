@@ -19,10 +19,12 @@ import {
   sanitizeHistory,
   SUPPORT_AI_NAME,
 } from './_knowledge.js';
+import { getSupportAiGlobalSettings } from './_settings.js';
 
-const aiReplyUserLimiter = new SlidingWindowLimiter(30, 15 * 60_000);
+const GEMINI_TIMEOUT_MS = 6500;
+const aiReplyUserLimiter = new SlidingWindowLimiter(45, 15 * 60_000);
 const aiReplyAdminLimiter = new SlidingWindowLimiter(60, 15 * 60_000);
-const aiReplyIpLimiter = new SlidingWindowLimiter(60, 15 * 60_000);
+const aiReplyIpLimiter = new SlidingWindowLimiter(90, 15 * 60_000);
 
 type SupportAiMode = 'user_auto' | 'admin_draft' | 'admin_test';
 
@@ -73,13 +75,23 @@ function extractErrorStatusAndMessage(err: unknown): { status: number; message: 
 
 async function callGeminiInteraction(apiKey: string, model: string, prompt: string): Promise<string> {
   const ai = createGeminiClient(apiKey);
-  const interaction = await ai.interactions.create({
-    model,
-    system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
-    input: prompt,
-    store: false,
-  });
-  return (typeof interaction.output_text === 'string' ? interaction.output_text : '').trim().slice(0, 2000);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const interaction = await Promise.race([
+      ai.interactions.create({
+        model,
+        system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
+        input: prompt,
+        store: false,
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Gemini request timed out')), GEMINI_TIMEOUT_MS);
+      }),
+    ]);
+    return (typeof interaction.output_text === 'string' ? interaction.output_text : '').trim().slice(0, 2000);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
@@ -141,6 +153,19 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     return;
   }
 
+  if (mode === 'user_auto') {
+    const settings = await getSupportAiGlobalSettings();
+    if (!settings.enabled) {
+      sendJson(res, 200, {
+        reply: null,
+        enabled: false,
+        code: 'disabled_by_admin',
+        assistantName: SUPPORT_AI_NAME,
+      });
+      return;
+    }
+  }
+
   const cfg = resolveGeminiConfig();
   const startedAt = Date.now();
 
@@ -153,6 +178,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     const reply = generateCharlieFallbackReply(lastUserMsg, history);
     sendJson(res, 200, {
       reply,
+      enabled: true,
       assistantName: SUPPORT_AI_NAME,
       model: 'charlie-knowledge',
       source: 'charlie_builtin',

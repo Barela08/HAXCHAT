@@ -3189,10 +3189,115 @@ Main HAXCHAT ke sabhi features (Chats, Gallery/Camera/GIF, Links, 24h Updates, V
 I can help with anything in HAXCHAT (Chats, Gallery/Camera/GIFs, Links, 24h Updates, Voice/Video Calls, Screen Share, Groups & Invite Links, Notifications, Linked Devices, Wallpapers, Privacy & OTP). Share a bit more detail and I'll guide you step by step \u2014 our **HackifyPro Admin team** can also reply right here!`;
 }
 
+// api-src/support/_settings.ts
+import { createClient as createClient2 } from "@supabase/supabase-js";
+var APP_CONFIG_ID = "support_ai";
+var CACHE_TTL_MS = 15e3;
+var cached = null;
+var fallbackState = {
+  enabled: true,
+  updatedAt: null,
+  updatedBy: null,
+  persisted: false
+};
+function getCandidateClients() {
+  const cfg = getSupabaseServerConfig();
+  if (!cfg.supabaseUrl) return [];
+  const candidates = getSupabaseAdminKeyCandidates().filter((c) => c.format !== "sb_publishable");
+  return candidates.map(
+    (c) => createClient2(cfg.supabaseUrl, c.value, {
+      auth: { autoRefreshToken: false, persistSession: false }
+    })
+  );
+}
+async function getSupportAiGlobalSettings(forceFresh = false) {
+  if (!forceFresh && cached && Date.now() - cached.loadedAt < CACHE_TTL_MS) {
+    return cached.value;
+  }
+  try {
+    const clients = getCandidateClients();
+    for (const client of clients) {
+      const { data, error } = await client.from("app_config").select("payload, updated_at, updated_by").eq("id", APP_CONFIG_ID).maybeSingle();
+      if (error) {
+        if (isSupabaseKeyRejectedError(error.message)) continue;
+        break;
+      }
+      if (data && data.payload && typeof data.payload === "object") {
+        const p = data.payload;
+        const value2 = {
+          enabled: p.enabled !== false,
+          updatedAt: typeof data.updated_at === "string" ? data.updated_at : null,
+          updatedBy: typeof data.updated_by === "string" ? data.updated_by : null,
+          persisted: true
+        };
+        fallbackState = value2;
+        cached = { value: value2, loadedAt: Date.now() };
+        return value2;
+      }
+      const value = {
+        enabled: fallbackState.enabled,
+        updatedAt: fallbackState.updatedAt,
+        updatedBy: fallbackState.updatedBy,
+        persisted: true
+      };
+      cached = { value, loadedAt: Date.now() };
+      return value;
+    }
+  } catch {
+  }
+  cached = { value: fallbackState, loadedAt: Date.now() };
+  return fallbackState;
+}
+async function setSupportAiGlobalEnabled(enabled, updatedByUid) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const next = {
+    enabled: Boolean(enabled),
+    updatedAt: nowIso,
+    updatedBy: updatedByUid,
+    persisted: false
+  };
+  let warning;
+  try {
+    const clients = getCandidateClients();
+    if (clients.length === 0) {
+      warning = "Supabase admin client is not configured; applied in memory for this instance.";
+    } else {
+      let lastErr;
+      for (const client of clients) {
+        const { error } = await client.from("app_config").upsert(
+          {
+            id: APP_CONFIG_ID,
+            payload: { enabled: next.enabled },
+            updated_by: updatedByUid,
+            updated_at: nowIso
+          },
+          { onConflict: "id" }
+        );
+        if (!error) {
+          next.persisted = true;
+          lastErr = void 0;
+          break;
+        }
+        lastErr = error.message;
+        if (!isSupabaseKeyRejectedError(error.message)) break;
+      }
+      if (lastErr) {
+        warning = `${lastErr} (applied in memory for this instance)`;
+      }
+    }
+  } catch (err) {
+    warning = err instanceof Error ? err.message : "Database save failed; applied in memory.";
+  }
+  fallbackState = next;
+  cached = { value: next, loadedAt: Date.now() };
+  return warning ? { ...next, warning } : next;
+}
+
 // api-src/support/ai-reply.ts
-var aiReplyUserLimiter = new SlidingWindowLimiter(30, 15 * 6e4);
+var GEMINI_TIMEOUT_MS = 6500;
+var aiReplyUserLimiter = new SlidingWindowLimiter(45, 15 * 6e4);
 var aiReplyAdminLimiter = new SlidingWindowLimiter(60, 15 * 6e4);
-var aiReplyIpLimiter = new SlidingWindowLimiter(60, 15 * 6e4);
+var aiReplyIpLimiter = new SlidingWindowLimiter(90, 15 * 6e4);
 function extractErrorStatusAndMessage(err) {
   const errObj = err && typeof err === "object" ? err : null;
   const rawStatus = typeof errObj?.status === "number" ? errObj.status : typeof errObj?.statusCode === "number" ? errObj.statusCode : 0;
@@ -3234,13 +3339,23 @@ function extractErrorStatusAndMessage(err) {
 }
 async function callGeminiInteraction(apiKey, model, prompt) {
   const ai = createGeminiClient(apiKey);
-  const interaction = await ai.interactions.create({
-    model,
-    system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
-    input: prompt,
-    store: false
-  });
-  return (typeof interaction.output_text === "string" ? interaction.output_text : "").trim().slice(0, 2e3);
+  let timer;
+  try {
+    const interaction = await Promise.race([
+      ai.interactions.create({
+        model,
+        system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
+        input: prompt,
+        store: false
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Gemini request timed out")), GEMINI_TIMEOUT_MS);
+      })
+    ]);
+    return (typeof interaction.output_text === "string" ? interaction.output_text : "").trim().slice(0, 2e3);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 async function handler17(req, res) {
   res.setHeader("Cache-Control", "no-store");
@@ -3289,6 +3404,18 @@ async function handler17(req, res) {
     sendJson(res, 400, { error: "Select a conversation with messages to draft a reply." });
     return;
   }
+  if (mode === "user_auto") {
+    const settings = await getSupportAiGlobalSettings();
+    if (!settings.enabled) {
+      sendJson(res, 200, {
+        reply: null,
+        enabled: false,
+        code: "disabled_by_admin",
+        assistantName: SUPPORT_AI_NAME
+      });
+      return;
+    }
+  }
   const cfg = resolveGeminiConfig();
   const startedAt = Date.now();
   const sendFallbackReply = (reason) => {
@@ -3296,6 +3423,7 @@ async function handler17(req, res) {
     const reply = generateCharlieFallbackReply(lastUserMsg, history);
     sendJson(res, 200, {
       reply,
+      enabled: true,
       assistantName: SUPPORT_AI_NAME,
       model: "charlie-knowledge",
       source: "charlie_builtin",
@@ -3373,10 +3501,11 @@ async function handler17(req, res) {
 }
 
 // api-src/support/ai-status.ts
-var aiStatusLimiter = new SlidingWindowLimiter(45, 6e4);
+var aiStatusLimiter = new SlidingWindowLimiter(60, 6e4);
+var aiToggleLimiter = new SlidingWindowLimiter(30, 6e4);
 async function handler18(req, res) {
   res.setHeader("Cache-Control", "no-store");
-  if (req.method !== "GET") {
+  if (req.method !== "GET" && req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
     return;
   }
@@ -3386,15 +3515,60 @@ async function handler18(req, res) {
     return;
   }
   const ip = extractClientIp(req);
+  const admin = isCallerAdmin(decoded);
+  if (req.method === "POST") {
+    if (!admin) {
+      sendJson(res, 403, { error: "Administrator access required." });
+      return;
+    }
+    if (!checkRateLimitOrReject(res, aiToggleLimiter, `ai-toggle:${decoded.uid}:${ip}`, "Too many AI toggle requests")) {
+      return;
+    }
+    let body;
+    try {
+      body = await readJsonBody(req, 4 * 1024);
+    } catch {
+      sendJson(res, 400, { error: "Invalid request body." });
+      return;
+    }
+    if (typeof body.enabled !== "boolean") {
+      sendJson(res, 400, { error: 'Boolean "enabled" field is required.' });
+      return;
+    }
+    const updated = await setSupportAiGlobalEnabled(body.enabled, decoded.uid);
+    const cfg2 = resolveGeminiConfig();
+    sendJson(res, 200, {
+      assistantName: SUPPORT_AI_NAME,
+      fallbackEnabled: true,
+      globalEnabled: updated.enabled,
+      updatedAt: updated.updatedAt,
+      updatedBy: updated.updatedBy,
+      persisted: updated.persisted,
+      warning: updated.warning ?? null,
+      configured: cfg2.configured && !cfg2.modelWarning,
+      keyPresent: cfg2.configured,
+      envKeyName: cfg2.envKeyName,
+      model: cfg2.model,
+      defaultModel: cfg2.defaultModel,
+      isCustomModel: cfg2.isCustomModel,
+      source: cfg2.source,
+      modelWarning: cfg2.modelWarning
+    });
+    return;
+  }
   if (!checkRateLimitOrReject(res, aiStatusLimiter, `ai-status:${decoded.uid}:${ip}`, "Too many AI status checks")) {
     return;
   }
   const cfg = resolveGeminiConfig();
-  const admin = isCallerAdmin(decoded);
+  const settings = await getSupportAiGlobalSettings();
   if (admin) {
     sendJson(res, 200, {
       assistantName: SUPPORT_AI_NAME,
       fallbackEnabled: true,
+      globalEnabled: settings.enabled,
+      updatedAt: settings.updatedAt,
+      updatedBy: settings.updatedBy,
+      persisted: settings.persisted,
       configured: cfg.configured && !cfg.modelWarning,
       keyPresent: cfg.configured,
       envKeyName: cfg.envKeyName,
@@ -3409,6 +3583,7 @@ async function handler18(req, res) {
   sendJson(res, 200, {
     assistantName: SUPPORT_AI_NAME,
     fallbackEnabled: true,
+    globalEnabled: settings.enabled,
     configured: cfg.configured && !cfg.modelWarning,
     model: cfg.configured ? cfg.model : "charlie-knowledge"
   });

@@ -8,6 +8,8 @@ import {
   getPasswordStrength,
   normalizeUsername,
   sanitizeUrl,
+  toDateSafe,
+  toMillisSafe,
   validateDisplayName,
   validateEmail,
   validatePassword,
@@ -67,4 +69,24 @@ test('formatting helpers return accurate output', () => {
   assert.equal(formatBytes(2048), '2.0 KB');
   assert.equal(getInitials('Nilesh Barela'), 'NB');
   assert.equal(getInitials('hax'), 'HA');
+});
+
+test('toMillisSafe and toDateSafe handle Timestamps, cached JSON objects, Dates, strings, and numbers', () => {
+  const sampleMs = 1766680000123;
+  assert.equal(toMillisSafe(null), 0);
+  assert.equal(toMillisSafe(undefined), 0);
+  assert.equal(toMillisSafe(NaN), 0);
+  assert.equal(toMillisSafe({}), 0);
+  assert.equal(toMillisSafe('not-a-date'), 0);
+  assert.equal(toMillisSafe(sampleMs), sampleMs);
+  assert.equal(toMillisSafe(new Date(sampleMs)), sampleMs);
+  assert.equal(toMillisSafe(new Date(sampleMs).toISOString()), sampleMs);
+  assert.equal(toMillisSafe({ toMillis: () => sampleMs }), sampleMs);
+  assert.equal(toMillisSafe({ toDate: () => new Date(sampleMs) }), sampleMs);
+  assert.equal(toMillisSafe({ seconds: 1766680000, nanoseconds: 123_000_000 }), sampleMs);
+  assert.equal(toMillisSafe({ _seconds: 1766680000, _nanoseconds: 123_000_000 }), sampleMs);
+  assert.equal(toMillisSafe({ toMillis: () => { throw new Error('boom'); } }), 0);
+
+  assert.equal(toDateSafe(null), null);
+  assert.equal(toDateSafe({ seconds: 1766680000, nanoseconds: 0 })?.getTime(), 1766680000000);
 });

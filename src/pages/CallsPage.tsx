@@ -28,7 +28,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useCall } from '../contexts/CallContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { CallRecord } from '../lib/types';
-import { formatCallDuration, formatRelativeTime, getConversationId } from '../lib/validation';
+import { formatCallDuration, formatRelativeTime, getConversationId, toMillisSafe } from '../lib/validation';
 
 export function CallsPage() {
   const { user } = useAuth();
@@ -59,7 +59,7 @@ export function CallsPage() {
       [...outgoing, ...incoming].forEach((c) => map.set(c.callId, c));
       const all = Array.from(map.values())
         .filter((c) => !(c.deletedBy || []).includes(uid))
-        .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+        .sort((a, b) => toMillisSafe(b.createdAt) - toMillisSafe(a.createdAt));
       setHistory(all);
       setLoading(false);
     };
@@ -196,8 +196,8 @@ export function CallsPage() {
               const canDelete = c.status !== 'ringing' && c.status !== 'accepted';
               const isMissed = c.status === 'missed' && !isOutgoing;
               const isRejected = c.status === 'rejected';
-              const createdMs = c.createdAt?.toMillis();
-              const endedMs = c.endedAt?.toMillis();
+              const createdMs = toMillisSafe(c.createdAt) || undefined;
+              const endedMs = toMillisSafe(c.endedAt) || undefined;
 
               const DirIcon = isMissed
                 ? PhoneMissed

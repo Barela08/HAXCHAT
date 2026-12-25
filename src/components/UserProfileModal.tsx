@@ -29,7 +29,7 @@ import { Link } from 'react-router-dom';
 import { db } from '../lib/firebase';
 import { parseLinkSegments } from '../lib/linkify';
 import type { CommunityRef, Message, UserPublicProfile } from '../lib/types';
-import { formatRelativeTime } from '../lib/validation';
+import { formatRelativeTime, toMillisSafe } from '../lib/validation';
 import { Avatar } from './Avatar';
 
 export type DisappearingDuration = 'off' | '24h' | '7d' | '90d';
@@ -275,7 +275,7 @@ export function UserProfileModal({
                 : showOnline
                   ? 'Online now'
                   : showLastSeen
-                    ? `Last seen ${formatRelativeTime(profile?.lastSeenAt?.toMillis())}`
+                    ? `Last seen ${formatRelativeTime(toMillisSafe(profile?.lastSeenAt))}`
                     : 'HAXCHAT member'}
             </p>
 

@@ -5,6 +5,7 @@ import { Avatar } from '../../components/Avatar';
 import { useAuth } from '../../contexts/AuthContext';
 import { db } from '../../lib/firebase';
 import type { AccountStatus, UserPublicProfile } from '../../lib/types';
+import { toDateSafe } from '../../lib/validation';
 
 const PAGE_SIZE = 12;
 
@@ -205,7 +206,7 @@ export function AdminUsersPage() {
                     )}
                   </td>
                   <td className="px-4 py-3 font-mono-tabular text-xs text-[var(--text-muted)]">
-                    {u.createdAt?.toDate ? u.createdAt.toDate().toLocaleDateString() : '—'}
+                    {toDateSafe(u.createdAt)?.toLocaleDateString() || '—'}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex flex-wrap justify-end gap-1.5">

@@ -137,6 +137,7 @@ import {
   getConversationId,
   MESSAGE_TEXT_MAX,
   normalizeUsername,
+  toMillisSafe,
 } from '../lib/validation';
 
 interface StagedAttachment {
@@ -305,7 +306,7 @@ export function ChatsPage() {
         const list = snap.docs.map((d) => d.data() as UserChatMeta);
         list.sort((a, b) => {
           if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-          return (b.updatedAt?.toMillis() ?? 0) - (a.updatedAt?.toMillis() ?? 0);
+          return toMillisSafe(b.updatedAt) - toMillisSafe(a.updatedAt);
         });
         setChats(list);
         setCached(cacheKey, list);
@@ -1357,7 +1358,7 @@ export function ChatsPage() {
     const isLastMessage =
       !lastMsg ||
       lastMsg.messageId === msg.messageId ||
-      (lastMsg.createdAt?.toMillis() ?? 0) <= (msg.createdAt?.toMillis() ?? 0) ||
+      toMillisSafe(lastMsg.createdAt) <= toMillisSafe(msg.createdAt) ||
       matchesCurrentPreview;
     const previewUpdate = {
       lastMessageText: DELETED_PREVIEW_TEXT,
@@ -1671,12 +1672,12 @@ export function ChatsPage() {
   const activeChatIsLocked = Boolean(activeConvId && isChatLocked(activeConvId));
   const activeChatNeedsUnlock = Boolean(activeConvId && activeChatIsLocked && !isChatUnlockedInSession(activeConvId));
 
-  const clearedAtMs = activeChat?.clearedAt?.toMillis() ?? 0;
+  const clearedAtMs = toMillisSafe(activeChat?.clearedAt);
   const visibleMessages = useMemo(() => {
     const hiddenSet = new Set(activeChat?.hiddenMessageIds || []);
     return messages.filter((m) => {
       if (hiddenSet.has(m.messageId)) return false;
-      const msgMs = m.createdAt?.toMillis() ?? 0;
+      const msgMs = toMillisSafe(m.createdAt);
       if (clearedAtMs > 0 && msgMs > 0 && msgMs <= clearedAtMs) return false;
       return true;
     });
@@ -1718,13 +1719,14 @@ export function ChatsPage() {
     }
   }, [loadingMessages, uid, activeConvId, activeChat, activeConv, visibleMessages]);
 
-  const peerReadMs = peerState?.lastReadAt?.toMillis() ?? 0;
-  const peerDeliveredMs = peerState?.lastDeliveredAt?.toMillis() ?? 0;
+  const peerReadMs = toMillisSafe(peerState?.lastReadAt);
+  const peerDeliveredMs = toMillisSafe(peerState?.lastDeliveredAt);
 
   const getMessageStatus = (m: Message): MessageDeliveryStatus => {
     const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
     if (pendingWriteIds.has(m.messageId) || !m.createdAt || isOffline) return 'offline';
-    const createdMs = m.createdAt.toMillis();
+    const createdMs = toMillisSafe(m.createdAt);
+    if (!createdMs) return 'sent';
     if (peerReadMs >= createdMs) return 'seen';
     if (peerDeliveredMs >= createdMs || peerProfile?.isOnline) return 'delivered';
     return 'sent';
@@ -2000,14 +2002,14 @@ export function ChatsPage() {
         items.push({
           kind: 'call',
           id: `call_msg_${m.messageId}`,
-          sortMs: parsedCall.startedAtMs || m.createdAt?.toMillis() || Date.now(),
+          sortMs: parsedCall.startedAtMs || toMillisSafe(m.createdAt) || Date.now(),
           callLog: parsedCall,
         });
       } else {
         items.push({
           kind: 'message',
           id: m.messageId,
-          sortMs: m.createdAt?.toMillis() || Date.now(),
+          sortMs: toMillisSafe(m.createdAt) || Date.now(),
           message: m,
         });
       }
@@ -2286,7 +2288,7 @@ export function ChatsPage() {
                         </span>
                         {supportThread?.updatedAt && (
                           <span className="font-mono-tabular shrink-0 text-[11px] text-[var(--text-muted)]">
-                            {formatRelativeTime(supportThread.updatedAt.toMillis())}
+                            {formatRelativeTime(toMillisSafe(supportThread.updatedAt))}
                           </span>
                         )}
                       </div>
@@ -2295,7 +2297,7 @@ export function ChatsPage() {
                           {supportThread?.lastMessageText
                             ? `${
                                 supportThread.lastSenderRole === 'ai'
-                                  ? 'AI: '
+                                  ? 'Charlie: '
                                   : supportThread.lastSenderRole === 'admin'
                                     ? 'Support: '
                                     : supportThread.lastSenderRole === 'user'
@@ -2390,7 +2392,7 @@ export function ChatsPage() {
                             )}
                           </span>
                           <span className="font-mono-tabular shrink-0 text-[11px] text-[var(--text-muted)]">
-                            {formatRelativeTime(c.updatedAt?.toMillis())}
+                            {formatRelativeTime(toMillisSafe(c.updatedAt))}
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
@@ -2402,7 +2404,7 @@ export function ChatsPage() {
                               isDeletedPreview(c.lastMessageText) ||
                               (isDeletedPreview(convRow?.lastMessageText) &&
                                 (!c.lastMessageText || c.lastMessageSenderId === convRow?.lastMessageSenderId) &&
-                                (convRow?.updatedAt?.toMillis() ?? 0) >= (c.updatedAt?.toMillis() ?? 0) - 10_000);
+                                toMillisSafe(convRow?.updatedAt) >= toMillisSafe(c.updatedAt) - 10_000);
                             return showDeleted ? (
                               <p className="flex min-w-0 items-center gap-1 truncate text-xs italic text-[#8899A6]">
                                 <Ban className="h-3.5 w-3.5 shrink-0 text-[#8899A6]" aria-hidden="true" />
@@ -2817,7 +2819,7 @@ export function ChatsPage() {
                     }
                     const m = item.message;
                     const isMine = m.senderId === uid;
-                    const createdMs = m.createdAt?.toMillis() ?? 0;
+                    const createdMs = toMillisSafe(m.createdAt);
                     const status = isMine ? getMessageStatus(m) : 'sent';
                     const reactions = Object.entries(m.reactions || {});
                     const locPayload = !m.deleted ? parseLocationText(m.text) : null;

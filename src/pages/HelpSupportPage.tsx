@@ -4,7 +4,6 @@ import {
   Clock,
   Copy,
   LifeBuoy,
-  Loader2,
   Mail,
   MessageSquare,
   Phone,
@@ -32,6 +31,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { checkClientRateLimit } from '../lib/rateLimit';
+import { toDateSafe } from '../lib/validation';
 import {
   SUPPORT_EMAILS,
   SUPPORT_PHONE,
@@ -62,7 +62,7 @@ const QUICK_FAQ = [
 function formatMessageTime(ts: Timestamp | null | undefined): string {
   if (!ts) return 'Sending…';
   try {
-    return ts.toDate().toLocaleString([], {
+    const d = toDateSafe(ts); if (!d) return 'Sending…'; return d.toLocaleString([], {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
@@ -135,6 +135,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
   const [sending, setSending] = useState(false);
   const [aiThinking, setAiThinking] = useState(false);
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
+  const [globalAiEnabled, setGlobalAiEnabled] = useState<boolean>(true);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
 
@@ -211,6 +212,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
   useEffect(() => {
     if (publicMode || !user) {
       setAiConfigured(null);
+      setGlobalAiEnabled(true);
       return;
     }
     let cancelled = false;
@@ -222,12 +224,15 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
         });
         const contentType = res.headers.get('content-type') || '';
         if (!res.ok || !contentType.includes('application/json')) return;
-        const data = (await res.json()) as { configured?: boolean };
+        const data = (await res.json()) as { configured?: boolean; globalEnabled?: boolean };
         if (!cancelled) {
           setAiConfigured(Boolean(data.configured));
+          if (typeof data.globalEnabled === 'boolean') {
+            setGlobalAiEnabled(data.globalEnabled);
+          }
         }
       } catch {
-        // Keep unknown silently; user message always goes to human support
+        // Keep defaults silently; user message always goes to human support
       }
     })();
     return () => {
@@ -281,7 +286,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
       text: m.text.slice(0, 800),
     }));
     const currentAdminUnread = thread?.adminUnreadCount || 0;
-    const shouldAskAi = !thread?.aiPaused;
+    const shouldAskAi = globalAiEnabled && !thread?.aiPaused;
 
     try {
       const batch = writeBatch(db);
@@ -327,6 +332,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
 
       if (shouldAskAi) {
         setAiThinking(true);
+        const thinkingStartedAt = Date.now();
         try {
           const token = await user.getIdToken();
           const aiRes = await fetch('/api/support/ai-reply', {
@@ -350,14 +356,27 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
             return;
           }
           const aiData = (await aiRes.json().catch(() => ({}))) as {
-            reply?: string;
+            reply?: string | null;
+            enabled?: boolean;
             assistantName?: string;
             source?: string;
             code?: string;
             error?: string;
           };
 
+          if (aiRes.ok && aiData.code === 'disabled_by_admin') {
+            setGlobalAiEnabled(false);
+            setAiNotice(
+              'Charlie AI is currently turned off by Admin — HackifyPro Admin received your message and will reply here shortly.',
+            );
+            return;
+          }
+
           if (aiRes.ok && aiData.reply) {
+            const elapsed = Date.now() - thinkingStartedAt;
+            if (elapsed < 450) {
+              await new Promise((r) => setTimeout(r, 450 - elapsed));
+            }
             const aiText = aiData.reply.trim().slice(0, 2000);
             const aiMsgId = `smsg_ai_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
             const aiBatch = writeBatch(db);
@@ -378,6 +397,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
               updatedAt: serverTimestamp(),
             });
             await aiBatch.commit();
+            setGlobalAiEnabled(true);
             if (aiData.source === 'gemini') {
               setAiConfigured(true);
             }
@@ -531,11 +551,26 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                 HackifyPro Support
               </h1>
               <p className="text-xs text-[var(--text-muted)]">
-                {thread?.aiPaused
-                  ? 'Direct chat with HackifyPro Admin (Charlie paused)'
-                  : aiConfigured
-                    ? 'Charlie (Gemini AI) replies instantly · HackifyPro Admin can reply anytime'
-                    : 'Charlie (AI) replies instantly · HackifyPro Admin can reply anytime'}
+                {aiThinking ? (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[#1CD8AD]">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#1CD8AD]" />
+                    Charlie is typing a reply…
+                  </span>
+                ) : !globalAiEnabled ? (
+                  'Direct chat with HackifyPro Admin (Charlie AI is off)'
+                ) : thread?.aiPaused ? (
+                  'Direct chat with HackifyPro Admin (Charlie paused)'
+                ) : aiConfigured ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Charlie (Gemini AI) replies instantly · Admin can reply anytime
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#1CD8AD]" />
+                    Charlie (AI) replies instantly · Admin can reply anytime
+                  </span>
+                )}
               </p>
             </div>
           </div>
@@ -667,14 +702,18 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                   })
                 )}
                 {aiThinking && (
-                  <div className="flex flex-col items-start">
+                  <div className="flex flex-col items-start" role="status" aria-live="polite">
                     <span className="mb-1 inline-flex items-center gap-1.5 px-1 text-[11px] font-semibold text-[#1CD8AD]">
                       <HaxAssistantBadge size={16} />
                       Charlie
                     </span>
-                    <div className="inline-flex items-center gap-2 rounded-2xl rounded-tl-sm border border-[#1CD8AD]/30 bg-gradient-to-br from-[#0F241C]/90 to-[#081A1D]/90 px-4 py-2.5 text-xs text-[var(--text-muted)]">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1CD8AD]" aria-hidden="true" />
-                      Charlie is typing…
+                    <div className="inline-flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-[#1CD8AD]/35 bg-gradient-to-br from-[#0F241C]/90 to-[#081A1D]/90 px-4 py-3 text-xs text-[var(--text)]">
+                      <span className="inline-flex items-center gap-1" aria-hidden="true">
+                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#1CD8AD] [animation-delay:-0.25s]" />
+                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#1CD8AD] [animation-delay:-0.1s]" />
+                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#1CD8AD]" />
+                      </span>
+                      <span className="font-medium text-[#1CD8AD]">Charlie is replying…</span>
                     </div>
                   </div>
                 )}

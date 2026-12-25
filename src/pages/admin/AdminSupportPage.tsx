@@ -36,6 +36,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { triggerWebPushNotification } from '../../lib/pushNotifications';
+import { toDateSafe } from '../../lib/validation';
 import type { SupportMessage, SupportThread, UserPublicProfile } from '../../lib/types';
 
 const DEFAULT_WELCOME_SUPPORT_MESSAGE =
@@ -44,7 +45,7 @@ const DEFAULT_WELCOME_SUPPORT_MESSAGE =
 function formatShortTime(ts: Timestamp | null | undefined): string {
   if (!ts) return '';
   try {
-    return ts.toDate().toLocaleString([], {
+    const d = toDateSafe(ts); if (!d) return ''; return d.toLocaleString([], {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',

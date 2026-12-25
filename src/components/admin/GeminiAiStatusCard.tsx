@@ -1,4 +1,4 @@
-import { Loader2, RefreshCw } from 'lucide-react';
+import { Loader2, Power, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { HaxAssistantBadge } from '../HaxAssistantBadge';
@@ -8,6 +8,9 @@ import { useToast } from '../../contexts/ToastContext';
 interface AiStatusPayload {
   assistantName?: string;
   fallbackEnabled?: boolean;
+  globalEnabled?: boolean;
+  persisted?: boolean;
+  warning?: string | null;
   configured: boolean;
   keyPresent?: boolean;
   envKeyName?: string | null;
@@ -27,6 +30,7 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
   const { showToast } = useToast();
 
   const [loading, setLoading] = useState(true);
+  const [toggling, setToggling] = useState(false);
   const [status, setStatus] = useState<AiStatusPayload | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
@@ -71,6 +75,48 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
+
+  const globalEnabled = status?.globalEnabled !== false;
+
+  const handleToggleGlobalAi = async () => {
+    if (!user || toggling) return;
+    const nextEnabled = !globalEnabled;
+    setToggling(true);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/support/ai-status', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const data = (await res.json().catch(() => ({}))) as AiStatusPayload & { error?: string };
+      if (!res.ok) {
+        showToast(data.error || `Failed to switch Charlie AI (HTTP ${res.status}).`, 'error');
+        return;
+      }
+      setStatus(data);
+      if (data.warning) {
+        showToast(
+          `Charlie AI turned ${nextEnabled ? 'ON' : 'OFF'} (note: ${data.warning})`,
+          'info',
+        );
+      } else {
+        showToast(
+          nextEnabled
+            ? 'Charlie AI is now ON — all user messages get instant replies.'
+            : 'Charlie AI is now OFF — only human Admin replies will go out.',
+          'success',
+        );
+      }
+    } catch {
+      showToast('Could not update Charlie AI toggle right now.', 'error');
+    } finally {
+      setToggling(false);
+    }
+  };
 
   const handleTestAi = async () => {
     if (!user) return;
@@ -121,7 +167,7 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
         <HaxAssistantBadge
           size={42}
           variant="tile"
-          active={Boolean(status?.configured || status?.fallbackEnabled)}
+          active={Boolean(globalEnabled && (status?.configured || status?.fallbackEnabled))}
         />
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -132,19 +178,24 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
               <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--danger)]">
                 Unavailable
               </span>
+            ) : !globalEnabled ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                OFF (Admin Only)
+              </span>
             ) : status?.configured ? (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                Live (Gemini)
+                ON · Live (Gemini)
               </span>
             ) : status?.modelWarning ? (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                Built-in Active · Model Warning
+                ON · Built-in Active
               </span>
             ) : status?.fallbackEnabled ? (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-[#1CD8AD]/35 bg-[#0F241C] px-2 py-0.5 text-[11px] font-semibold text-[#1CD8AD]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#1CD8AD]" />
-                Built-in Active
+                ON · Built-in Active
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
@@ -161,11 +212,13 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
           <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
             {statusError
               ? statusError
-              : status?.modelWarning
-                ? `${status.modelWarning} Charlie is still replying using built-in HAXCHAT knowledge.`
-                : status?.configured
-                  ? `Charlie is active via Gemini (${status.envKeyName || 'GEMINI_API_KEY'}) with built-in HAXCHAT knowledge fallback. Admins can reply manually anytime.`
-                  : "Charlie is replying automatically to every user message using built-in HAXCHAT knowledge. Add GEMINI_API_KEY (or GOOGLE_API_KEY) in Vercel Environment Variables and redeploy for full Gemini AI replies."}
+              : !globalEnabled
+                ? 'Charlie auto-reply is turned OFF globally. Only human HackifyPro Admin replies will go to users. Toggle ON anytime to resume instant replies.'
+                : status?.modelWarning
+                  ? `${status.modelWarning} Charlie is still replying using built-in HAXCHAT knowledge.`
+                  : status?.configured
+                    ? `Charlie is ON via Gemini (${status.envKeyName || 'GEMINI_API_KEY'}) with instant built-in fallback. Admins can reply manually anytime.`
+                    : 'Charlie is ON and replying instantly to every user message using built-in HAXCHAT knowledge. Add GEMINI_API_KEY in Vercel for full Gemini AI mode.'}
           </p>
           {testResult && (
             <p
@@ -180,6 +233,25 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
         </div>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void handleToggleGlobalAi()}
+          disabled={toggling || loading || Boolean(statusError)}
+          aria-pressed={globalEnabled}
+          aria-label={globalEnabled ? 'Turn Charlie AI off globally' : 'Turn Charlie AI on globally'}
+          className={`inline-flex min-h-[38px] items-center gap-2 rounded-xl border px-3.5 text-xs font-bold transition disabled:opacity-50 ${
+            globalEnabled
+              ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+              : 'border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+          }`}
+        >
+          {toggling ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Power className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          <span>{globalEnabled ? 'AI: ON' : 'AI: OFF'}</span>
+        </button>
         {showSupportLink && (
           <Link
             to="/admin/support"
