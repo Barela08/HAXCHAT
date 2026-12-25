@@ -248,7 +248,8 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   // Create Space modal (2-step WhatsApp-style flow for groups)
   const [showCreate, setShowCreate] = useState(location.pathname.endsWith('/create'));
   const [createStep, setCreateStep] = useState<1 | 2>(1);
-  const autoJoinedInviteKeyRef = useRef<string | null>(null);
+  const [inviteModeUnknown, setInviteModeUnknown] = useState(false);
+  const syncedInviteMetaRef = useRef<Set<string>>(new Set());
   const [newKind, setNewKind] = useState<SpaceKind>(defaultKind || 'group');
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -447,6 +448,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   useEffect(() => {
     if ((!targetInviteId && !targetInviteCode) || !uid) return;
     setInviteLookupError(null);
+    setInviteModeUnknown(false);
     const match = allSpaces.find(
       (c) =>
         (targetInviteId && c.communityId === targetInviteId) ||
@@ -463,10 +465,9 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     setResolvingInvite(true);
 
     const resolveInvite = async () => {
-      // 1. Try groupInvites/{code} first (works for private AND public groups!)
+      // 1. Try groupInvites/{code} first (works for private AND public groups when rules published)
       let resolvedId = targetInviteId;
       let invitePreview: Community | null = null;
-      let resolvedCommunity: Community | null = null;
       if (targetInviteCode) {
         try {
           const invSnap = await getDoc(doc(db, 'groupInvites', targetInviteCode));
@@ -488,72 +489,115 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
             } as Community;
           }
         } catch {
-          // Fallback to direct community doc below (e.g., rules not published yet)
+          // Fallback to direct community doc / server API below
         }
       }
 
-      if (!resolvedId) {
+      // 2. Direct Firestore community doc lookup (works for public spaces & members)
+      if (resolvedId) {
+        try {
+          const snap = await getDoc(doc(db, 'communities', resolvedId));
+          if (cancelled) return;
+          if (snap.exists()) {
+            const docData = snap.data() as Community;
+            setJoinedDocs((prev) => ({ ...prev, [docData.communityId]: docData }));
+            setActiveCommunity(docData);
+            setInviteModeUnknown(false);
+            setInviteLookupError(null);
+            return;
+          }
+        } catch (err) {
+          if (cancelled) return;
+          if (!isPermissionDeniedError(err) && !invitePreview) {
+            setInviteLookupError('Unable to open this invite link right now.');
+            return;
+          }
+        }
+      }
+
+      if (invitePreview) {
         if (!cancelled) {
-          setInviteLookupError('This invite link is invalid, expired, or was reset by an admin.');
+          setActiveCommunity(invitePreview);
+          setInviteModeUnknown(false);
+          setInviteLookupError(null);
         }
         return;
       }
 
-      try {
-        const snap = await getDoc(doc(db, 'communities', resolvedId));
-        if (cancelled) return;
-        if (snap.exists()) {
-          const docData = snap.data() as Community;
-          resolvedCommunity = docData;
-          setJoinedDocs((prev) => ({ ...prev, [docData.communityId]: docData }));
-          setActiveCommunity(docData);
-          setInviteLookupError(null);
-        } else if (invitePreview) {
-          resolvedCommunity = invitePreview;
-          setActiveCommunity(invitePreview);
-          setInviteLookupError(null);
-        } else {
-          setInviteLookupError('This invite link is invalid or the space was deleted.');
-          return;
-        }
-      } catch (err) {
-        if (cancelled) return;
-        // Private group preview succeeded via groupInvites/{code} — allow joining directly!
-        if (invitePreview) {
-          resolvedCommunity = invitePreview;
-          setActiveCommunity(invitePreview);
-          setInviteLookupError(null);
-        } else if (isPermissionDeniedError(err)) {
-          setInviteLookupError(
-            'This space is private. Ask an admin to publish the latest database rules, make it Public, or add you directly by @username.',
-          );
-          return;
-        } else {
-          setInviteLookupError('Unable to open this invite link right now.');
-          return;
+      // 3. Server-side preview fallback via Supabase (/api/groups/invite) — works for private groups even without ?code=
+      if (user && (resolvedId || targetInviteCode)) {
+        try {
+          const token = await user.getIdToken();
+          const qs = new URLSearchParams();
+          if (resolvedId) qs.set('id', resolvedId);
+          if (targetInviteCode) qs.set('code', targetInviteCode);
+          const apiRes = await fetch(`/api/groups/invite?${qs.toString()}`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (apiRes.ok) {
+            const data = (await apiRes.json()) as {
+              found?: boolean;
+              community?: Partial<Community> & { communityId: string };
+            };
+            if (!cancelled && data.found && data.community?.communityId) {
+              const c = data.community;
+              const serverPreview = {
+                communityId: c.communityId,
+                name: c.name || 'HAXCHAT Group',
+                description: c.description || '',
+                kind: c.kind || 'group',
+                iconColor: c.iconColor || '#39E879',
+                photoURL: c.photoURL,
+                ownerUid: c.ownerUid || '',
+                isPublic: Boolean(c.isPublic),
+                joinMode: c.joinMode === 'approval' ? 'approval' : 'open',
+                inviteCode: c.inviteCode || targetInviteCode || '',
+                memberCount: typeof c.memberCount === 'number' ? c.memberCount : 1,
+              } as Community;
+              setActiveCommunity(serverPreview);
+              setInviteModeUnknown(false);
+              setInviteLookupError(null);
+              return;
+            }
+          }
+        } catch {
+          // Proceed to clean private fallback card below
         }
       }
 
-      // Direct one-shot auto-join when arriving via a valid open invite code link (prevents infinite loading/loops)
-      const inviteKey = `${resolvedCommunity.communityId}:${targetInviteCode || resolvedId}`;
-      const alreadyMember = Boolean(joinedIdSet.has(resolvedCommunity.communityId));
-      if (
-        resolvedCommunity &&
-        targetInviteCode &&
-        !alreadyMember &&
-        resolvedCommunity.joinMode !== 'approval' &&
-        autoJoinedInviteKeyRef.current !== inviteKey &&
-        profile
-      ) {
-        autoJoinedInviteKeyRef.current = inviteKey;
-        try {
-          const memSnap = await getDoc(doc(db, 'communities', resolvedCommunity.communityId, 'members', uid));
-          if (!memSnap.exists() && !cancelled) {
-            await handleJoin(resolvedCommunity, true);
-          }
-        } catch {
-          // Safe fallback: leave user on the manual Join card without trapping them
+      // 4. Clean private fallback card for valid community IDs so users can still Join or Request to Join directly
+      if (resolvedId && /^(grp|com|chn|comm)_[a-zA-Z0-9_-]{4,64}$/.test(resolvedId)) {
+        const inferredKind: SpaceKind = resolvedId.startsWith('chn_')
+          ? 'channel'
+          : resolvedId.startsWith('com')
+            ? 'community'
+            : 'group';
+        if (!cancelled) {
+          setActiveCommunity({
+            communityId: resolvedId,
+            name:
+              inferredKind === 'channel'
+                ? 'Private Channel'
+                : inferredKind === 'community'
+                  ? 'Private Community'
+                  : 'Private Group',
+            description: 'Use Join below if open, or send a Request to Join for admin approval.',
+            kind: inferredKind,
+            iconColor: '#39E879',
+            ownerUid: '',
+            isPublic: false,
+            joinMode: 'open',
+            inviteCode: targetInviteCode || '',
+            memberCount: 1,
+          } as Community);
+          setInviteModeUnknown(true);
+          setInviteLookupError(null);
         }
+        return;
+      }
+
+      if (!cancelled) {
+        setInviteLookupError('This invite link is invalid, expired, or was reset by an admin.');
       }
     };
 
@@ -784,7 +828,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     });
   };
 
-  // Best-effort sync of groupInvites/{code} preview doc (enables private group invite links)
+  // Best-effort sync of invite preview metadata to Firestore groupInvites/{code} AND Supabase /api/groups/invite
   const syncGroupInviteDoc = useCallback(async (c: {
     communityId: string;
     inviteCode: string;
@@ -798,26 +842,78 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     joinMode?: CommunityJoinMode;
     memberCount: number;
   }) => {
-    if (!c.inviteCode) return;
-    try {
-      await setDoc(doc(db, 'groupInvites', c.inviteCode.toUpperCase()), {
-        inviteCode: c.inviteCode.toUpperCase(),
-        communityId: c.communityId,
-        name: c.name,
-        description: (c.description || '').slice(0, COMMUNITY_DESC_MAX),
-        kind: c.kind || 'group',
-        iconColor: c.iconColor || COLOR_SWATCHES[0],
-        ...(c.photoURL ? { photoURL: c.photoURL } : {}),
-        ownerUid: c.ownerUid,
-        isPublic: c.isPublic,
-        joinMode: c.joinMode === 'approval' ? 'approval' : 'open',
-        memberCount: c.memberCount,
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // Non-blocking: works smoothly once latest firestore.rules are published
+    const cleanCode = (c.inviteCode || '').toUpperCase();
+    const joinMode: CommunityJoinMode = c.joinMode === 'approval' ? 'approval' : 'open';
+    if (cleanCode) {
+      try {
+        await setDoc(doc(db, 'groupInvites', cleanCode), {
+          inviteCode: cleanCode,
+          communityId: c.communityId,
+          name: c.name,
+          description: (c.description || '').slice(0, COMMUNITY_DESC_MAX),
+          kind: c.kind || 'group',
+          iconColor: c.iconColor || COLOR_SWATCHES[0],
+          ...(c.photoURL ? { photoURL: c.photoURL } : {}),
+          ownerUid: c.ownerUid,
+          isPublic: c.isPublic,
+          joinMode,
+          memberCount: c.memberCount,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking: works smoothly once latest firestore.rules are published
+      }
     }
-  }, []);
+    if (user && (c.ownerUid === user.uid || isAdmin)) {
+      try {
+        const token = await user.getIdToken();
+        await fetch('/api/groups/invite', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            communityId: c.communityId,
+            inviteCode: cleanCode,
+            name: c.name,
+            description: (c.description || '').slice(0, COMMUNITY_DESC_MAX),
+            kind: c.kind || 'group',
+            iconColor: c.iconColor || COLOR_SWATCHES[0],
+            ...(c.photoURL && c.photoURL.length <= 24_000 ? { photoURL: c.photoURL } : {}),
+            ownerUid: c.ownerUid,
+            isPublic: c.isPublic,
+            joinMode,
+            memberCount: c.memberCount,
+          }),
+        });
+      } catch {
+        // Non-blocking server preview sync
+      }
+    }
+  }, [user, isAdmin]);
+
+  // Automatically sync preview metadata once per session when an owner/admin opens an existing group
+  useEffect(() => {
+    if (!activeCommunity?.communityId || !activeCommunity.ownerUid || !uid) return;
+    if (activeCommunity.ownerUid !== uid && !isAdmin) return;
+    const syncKey = `${activeCommunity.communityId}:${activeCommunity.inviteCode || ''}:${activeCommunity.joinMode || 'open'}:${activeCommunity.isPublic ? '1' : '0'}`;
+    if (syncedInviteMetaRef.current.has(syncKey)) return;
+    syncedInviteMetaRef.current.add(syncKey);
+    void syncGroupInviteDoc({
+      communityId: activeCommunity.communityId,
+      inviteCode: activeCommunity.inviteCode || '',
+      name: activeCommunity.name,
+      description: activeCommunity.description,
+      kind: activeCommunity.kind,
+      iconColor: activeCommunity.iconColor,
+      photoURL: activeCommunity.photoURL,
+      ownerUid: activeCommunity.ownerUid,
+      isPublic: activeCommunity.isPublic,
+      joinMode: activeCommunity.joinMode || 'open',
+      memberCount: activeCommunity.memberCount,
+    });
+  }, [activeCommunity, uid, isAdmin, syncGroupInviteDoc]);
 
   // Reusable real-user search helper (exact @username works for ALL users; list uses safe single-field query)
   const searchRegisteredUsers = useCallback(async (rawQuery: string): Promise<UsernameReservation[]> => {
@@ -1330,13 +1426,18 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     }
   };
 
-  const handleJoin = async (community: Community, viaInviteLink = false) => {
+  const handleJoin = async (
+    community: Community,
+    viaInviteLink = false,
+    overrideMode?: 'open' | 'approval',
+  ) => {
     if (!uid || !profile || !user) return;
     const cId = community.communityId;
+    const effectiveMode = overrideMode || (community.joinMode === 'approval' ? 'approval' : 'open');
     setJoinBusy(true);
     setJoinFeedback(null);
 
-    if (community.joinMode === 'approval') {
+    if (effectiveMode === 'approval') {
       try {
         await setDoc(doc(db, 'communities', cId, 'joinRequests', uid), {
           uid,
@@ -1345,6 +1446,14 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
           ...(profile.photoURL ? { photoURL: profile.photoURL } : {}),
           status: 'pending',
           requestedAt: serverTimestamp(),
+        });
+        setMyJoinRequest({
+          uid,
+          username: profile.username,
+          displayName: profile.displayName || profile.username,
+          ...(profile.photoURL ? { photoURL: profile.photoURL } : {}),
+          status: 'pending',
+          requestedAt: null,
         });
         if (community.ownerUid && community.ownerUid !== uid) {
           const title = `Join request: ${community.name}`;
@@ -1371,6 +1480,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
             kind: 'message',
           });
         }
+        setInviteModeUnknown(false);
         setJoinFeedback({ kind: 'ok', text: 'Request sent! Waiting for a group admin to approve.' });
       } catch (err) {
         setJoinFeedback({
@@ -1412,7 +1522,29 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     });
     try {
       await batch.commit();
+      setInviteModeUnknown(false);
       setJoinFeedback({ kind: 'ok', text: 'Joined successfully!' });
+      // Hydrate real community doc immediately if joined from a private fallback preview
+      if (!community.ownerUid) {
+        try {
+          const freshSnap = await getDoc(doc(db, 'communities', cId));
+          if (freshSnap.exists()) {
+            const fresh = freshSnap.data() as Community;
+            setJoinedDocs((prev) => ({ ...prev, [cId]: fresh }));
+            setActiveCommunity(fresh);
+            await updateDoc(doc(db, 'users', uid, 'communityRefs', cId), {
+              name: fresh.name,
+              kind: fresh.kind || 'group',
+              iconColor: fresh.iconColor || '#39E879',
+              ...(fresh.photoURL ? { photoURL: fresh.photoURL } : {}),
+              isPublic: fresh.isPublic,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        } catch {
+          // Live listener will hydrate once membership snapshot arrives
+        }
+      }
       // Insert system-style join event message inside the room
       try {
         const chSnap = await getDocs(query(collection(db, 'communities', cId, 'channels'), limit(5)));
@@ -1436,15 +1568,22 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         // non-blocking event note (e.g. announcement-only channels)
       }
     } catch (err) {
-      setJoinFeedback({
-        kind: 'err',
-        text: isPermissionDeniedError(err)
-          ? 'This group requires admin approval or updated invite rules. Try requesting to join or ask an admin to add you by @username.'
-          : err instanceof Error
-            ? err.message
-            : 'Could not join right now.',
-      });
-      handleFirestoreError(err, OperationType.WRITE, `communities/${cId}/members/${uid}`);
+      if (isPermissionDeniedError(err)) {
+        setInviteModeUnknown(false);
+        setActiveCommunity((prev) =>
+          prev && prev.communityId === cId ? { ...prev, joinMode: 'approval' } : prev,
+        );
+        setJoinFeedback({
+          kind: 'ok',
+          text: 'This group requires admin approval — tap "Request to Join" below to send a request.',
+        });
+      } else {
+        setJoinFeedback({
+          kind: 'err',
+          text: err instanceof Error ? err.message : 'Could not join right now.',
+        });
+        handleFirestoreError(err, OperationType.WRITE, `communities/${cId}/members/${uid}`);
+      }
     } finally {
       setJoinBusy(false);
     }
@@ -2238,9 +2377,15 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
               </p>
             )}
             <p className="mt-3 text-xs text-[var(--text-muted)]">
-              {activeCommunity.memberCount} member{activeCommunity.memberCount === 1 ? '' : 's'}
+              {!inviteModeUnknown
+                ? `${activeCommunity.memberCount} member${activeCommunity.memberCount === 1 ? '' : 's'}`
+                : 'Private invite'}
               {activeCommunity.inviteCode ? ` · Code: ${activeCommunity.inviteCode}` : ''}
-              {activeCommunity.joinMode === 'approval' ? ' · Admin approval required' : ' · Auto-join'}
+              {inviteModeUnknown
+                ? ' · Direct join or admin approval'
+                : activeCommunity.joinMode === 'approval'
+                  ? ' · Admin approval required'
+                  : ' · Anyone with link can join'}
             </p>
             {joinFeedback && (
               <p
@@ -2268,11 +2413,30 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                   Cancel Request
                 </button>
               </div>
+            ) : inviteModeUnknown ? (
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  disabled={joinBusy}
+                  onClick={() => void handleJoin(activeCommunity, true, 'open')}
+                  className="min-h-[46px] rounded-xl bg-[var(--accent)] px-6 text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-60"
+                >
+                  {joinBusy ? 'Please wait…' : `Join ${activeKindMeta.label}`}
+                </button>
+                <button
+                  type="button"
+                  disabled={joinBusy}
+                  onClick={() => void handleJoin(activeCommunity, true, 'approval')}
+                  className="min-h-[46px] rounded-xl border border-[var(--accent)]/50 bg-[var(--accent)]/10 px-5 text-sm font-semibold text-[var(--accent)] disabled:opacity-60"
+                >
+                  Request to Join
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
                 disabled={joinBusy}
-                onClick={() => void handleJoin(activeCommunity)}
+                onClick={() => void handleJoin(activeCommunity, Boolean(targetInviteCode || targetInviteId))}
                 className="mt-6 min-h-[46px] rounded-xl bg-[var(--accent)] px-6 text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-60"
               >
                 {joinBusy

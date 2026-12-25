@@ -38,8 +38,8 @@ export const PERMISSION_CATALOG: readonly PermissionMeta[] = [
   {
     name: 'contacts',
     label: 'Contacts',
-    purpose: 'Find friends faster using the browser Contact Picker API on supported mobile browsers.',
-    whenRequested: 'Requested when you finish signing in or tap Select Contacts on the Contacts page.',
+    purpose: 'Sync your saved mobile contacts in one step so friends already on HAXCHAT appear automatically in New Chat.',
+    whenRequested: 'Requested when you tap Sync Contacts or after sign-in (full automatic read on mobile app; Select All once on Android Chrome).',
   },
 ] as const;
 
@@ -211,7 +211,23 @@ export async function requestSinglePermission(
     try {
       const res = await nativeContacts.requestPermissions();
       if (res?.contacts === 'granted') {
-        if (uid) setContactsAck(uid);
+        if (uid) {
+          setContactsAck(uid);
+          // Read full address book immediately in one shot so matches appear in New Chat
+          try {
+            const { fetchAllNativeContacts, matchContactsAgainstPhoneIndex, mergeDiscoveredContacts } =
+              await import('./contactDiscovery');
+            const all = await fetchAllNativeContacts();
+            if (all.status === 'ok' && all.contacts.length > 0) {
+              const matchedRes = await matchContactsAgainstPhoneIndex(all.contacts, uid);
+              if (matchedRes.matched.length > 0) {
+                mergeDiscoveredContacts(uid, matchedRes.matched, true);
+              }
+            }
+          } catch {
+            // Non-blocking: ContactsPage/ChatsPage can re-sync later
+          }
+        }
         return 'granted';
       }
       if (res?.contacts === 'denied') return 'denied';
@@ -221,10 +237,13 @@ export async function requestSinglePermission(
     }
   }
 
-  // Contacts via browser Contact Picker API (Android Chrome/Edge)
+  // Contacts via browser Contact Picker API (Android Chrome/Edge — tap "Select All" once)
   const navWithContacts = navigator as Navigator & {
     contacts?: {
-      select?: (props: string[], opts?: { multiple?: boolean }) => Promise<unknown[]>;
+      select?: (
+        props: string[],
+        opts?: { multiple?: boolean },
+      ) => Promise<Array<{ name?: string[]; tel?: string[] }>>;
     };
   };
   if (
@@ -233,8 +252,30 @@ export async function requestSinglePermission(
     'ContactsManager' in window
   ) {
     try {
-      await navWithContacts.contacts.select(['name', 'tel', 'email'], { multiple: true });
-      if (uid) setContactsAck(uid);
+      const picked = await navWithContacts.contacts.select(['name', 'tel'], { multiple: true });
+      if (!Array.isArray(picked) || picked.length === 0) {
+        return 'not_requested';
+      }
+      if (uid) {
+        setContactsAck(uid);
+        try {
+          const { matchContactsAgainstPhoneIndex, mergeDiscoveredContacts } = await import(
+            './contactDiscovery'
+          );
+          const inputs = picked
+            .map((p) => ({
+              name: Array.isArray(p?.name) && typeof p.name[0] === 'string' ? p.name[0] : 'Contact',
+              phones: Array.isArray(p?.tel) ? p.tel.filter((t): t is string => typeof t === 'string') : [],
+            }))
+            .filter((item) => item.phones.length > 0);
+          if (inputs.length > 0) {
+            const matchedRes = await matchContactsAgainstPhoneIndex(inputs, uid);
+            mergeDiscoveredContacts(uid, matchedRes.matched, true);
+          }
+        } catch {
+          // Non-blocking: keep permission state intact
+        }
+      }
       return 'granted';
     } catch (err) {
       const domName = err instanceof DOMException ? err.name : '';

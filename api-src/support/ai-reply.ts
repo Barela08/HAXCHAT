@@ -173,6 +173,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   }
 
   const message = typeof body.message === 'string' ? body.message.trim().slice(0, 1500) : '';
+  const voiceMode = Boolean(body.voiceMode);
   const history = sanitizeHistory(body.history);
 
   if (mode === 'user_auto' && !message) {
@@ -217,6 +218,19 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     return null;
   };
 
+  const sanitizeForVoice = (raw: string): string => {
+    if (!voiceMode) return raw;
+    return raw
+      .replace(/https?:\/\/\S+/g, '')
+      .replace(/[`*_~#>]/g, '')
+      .replace(/[•→|]/g, ', ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s+([,.;!?])/g, '$1')
+      .trim()
+      .slice(0, 420);
+  };
+
   const sendFallbackReply = (reason: string) => {
     const lastUserMsg =
       message ||
@@ -224,9 +238,10 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
       'Hi';
     const detected = mode === 'user_auto' ? detectContextualAction(lastUserMsg) : null;
     const isHi = /[\u0900-\u097f]|\b(hai|nahi|nhi|kaise|kya|mera|meri|mujhe|bhai|karo|kar|darj|shikayat|gaya|thik|theek|batao|kholo|khol|rakh|hua|haan)\b/i.test(lastUserMsg);
-    const reply = detected
+    const rawReply = detected
       ? (isHi ? detected.hinglishReply : detected.englishReply)
       : generateCharlieFallbackReply(lastUserMsg, history);
+    const reply = sanitizeForVoice(rawReply) || rawReply;
     sendJson(res, 200, {
       reply,
       ...(detected ? { action: detected.action } : {}),
@@ -255,7 +270,10 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     return;
   }
 
-  const prompt = buildConversationPrompt(mode, message, history);
+  const basePrompt = buildConversationPrompt(mode, message, history);
+  const prompt = voiceMode
+    ? `${basePrompt}\n\n[VOICE CALL MODE: You are speaking LIVE on a phone call like a warm, friendly, real human support buddy named Charlie. Reply in 1 to 2 natural spoken sentences only. No URLs, no markdown, no bullets, no emojis, no robotic phrasing. Match the caller's language naturally (Hindi/Hinglish or English).]`
+    : basePrompt;
 
   try {
     let usedModel = cfg.model;
@@ -289,9 +307,10 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     const parsed = mode === 'user_auto' ? extractActionMarker(reply) : { cleanText: reply, action: null };
     const finalAction =
       parsed.action || (mode === 'user_auto' ? detectContextualAction(message)?.action ?? null : null);
+    const spokenText = sanitizeForVoice(parsed.cleanText || reply) || (parsed.cleanText || reply);
 
     sendJson(res, 200, {
-      reply: parsed.cleanText || reply,
+      reply: spokenText,
       ...(finalAction ? { action: finalAction } : {}),
       assistantName: SUPPORT_AI_NAME,
       model: usedModel,

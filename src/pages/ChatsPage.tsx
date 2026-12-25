@@ -89,6 +89,15 @@ import {
 } from '../lib/emojis';
 import { getCached, setCached } from '../lib/appCache';
 import { useContactAliases } from '../lib/contactAliases';
+import {
+  fetchAllNativeContacts,
+  hasNativeContactsBridge,
+  isNativeContactsGranted,
+  matchContactsAgainstPhoneIndex,
+  useDiscoveredContacts,
+  type DiscoveredContact,
+} from '../lib/contactDiscovery';
+import { supportsContactPickerApi } from '../lib/privacy';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatDurationSeconds,
@@ -279,6 +288,115 @@ export function ChatsPage() {
 
   const uid = user?.uid || '';
   const { aliases, resolveName, saveAlias, clearAlias } = useContactAliases(uid);
+  const { discovered: discoveredContacts, mergeMatches: mergeDiscoveredContacts } = useDiscoveredContacts(uid);
+  const [syncingModalContacts, setSyncingModalContacts] = useState(false);
+  const [modalSyncNote, setModalSyncNote] = useState<string | null>(null);
+  const autoSyncedContactsRef = useRef(false);
+
+  // Inside a native Capacitor app, auto-scan saved contacts once permission is granted
+  useEffect(() => {
+    if (!uid || autoSyncedContactsRef.current || !hasNativeContactsBridge()) return;
+    let active = true;
+    void isNativeContactsGranted().then(async (granted) => {
+      if (!active || !granted || autoSyncedContactsRef.current) return;
+      autoSyncedContactsRef.current = true;
+      try {
+        const res = await fetchAllNativeContacts();
+        if (active && res.status === 'ok' && res.contacts.length > 0) {
+          const matchedRes = await matchContactsAgainstPhoneIndex(res.contacts, uid);
+          if (active && matchedRes.matched.length > 0) {
+            mergeDiscoveredContacts(matchedRes.matched, true);
+          }
+        }
+      } catch {
+        // Silent background sync
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [uid, mergeDiscoveredContacts]);
+
+  const filteredDiscoveredContacts = useMemo<DiscoveredContact[]>(() => {
+    const q = handleQuery.trim().toLowerCase().replace(/^@/, '');
+    if (!q) return discoveredContacts;
+    return discoveredContacts.filter(
+      (c) =>
+        (c.localName || '').toLowerCase().includes(q) ||
+        c.displayName.toLowerCase().includes(q) ||
+        c.username.toLowerCase().includes(q),
+    );
+  }, [discoveredContacts, handleQuery]);
+
+  const handleSyncContactsFromModal = async () => {
+    if (!uid || syncingModalContacts) return;
+    setModalSyncNote(null);
+    // 1. Native Capacitor app: full bulk contacts permission in one shot
+    if (hasNativeContactsBridge()) {
+      setSyncingModalContacts(true);
+      try {
+        const res = await fetchAllNativeContacts();
+        if (res.status === 'ok') {
+          const matchedRes = await matchContactsAgainstPhoneIndex(res.contacts, uid);
+          mergeDiscoveredContacts(matchedRes.matched, true);
+          setModalSyncNote(
+            matchedRes.matched.length > 0
+              ? `Synced ${matchedRes.matched.length} contact${matchedRes.matched.length === 1 ? '' : 's'} on HAXCHAT.`
+              : `Checked ${matchedRes.checkedCount} number${matchedRes.checkedCount === 1 ? '' : 's'}. None are on HAXCHAT yet.`,
+          );
+          return;
+        }
+        if (res.status === 'denied') {
+          setModalSyncNote('Allow Contacts permission in phone settings to auto-sync everyone.');
+          return;
+        }
+      } catch {
+        setModalSyncNote('Could not sync contacts right now. Please try again.');
+      } finally {
+        setSyncingModalContacts(false);
+      }
+      return;
+    }
+    // 2. Android Chrome / Edge: Contact Picker API (tap "Select All" once)
+    const nav = navigator as Navigator & {
+      contacts?: {
+        select: (
+          props: string[],
+          opts?: { multiple?: boolean },
+        ) => Promise<Array<{ name?: string[]; tel?: string[] }>>;
+      };
+    };
+    if (supportsContactPickerApi() && nav.contacts) {
+      setSyncingModalContacts(true);
+      try {
+        const picked = await nav.contacts.select(['name', 'tel'], { multiple: true });
+        if (Array.isArray(picked) && picked.length > 0) {
+          const inputs = picked
+            .map((p) => ({
+              name: Array.isArray(p?.name) && typeof p.name[0] === 'string' ? p.name[0] : 'Contact',
+              phones: Array.isArray(p?.tel) ? p.tel.filter((t): t is string => typeof t === 'string') : [],
+            }))
+            .filter((item) => item.phones.length > 0);
+          const matchedRes = await matchContactsAgainstPhoneIndex(inputs, uid);
+          mergeDiscoveredContacts(matchedRes.matched, true);
+          setModalSyncNote(
+            matchedRes.matched.length > 0
+              ? `Synced ${matchedRes.matched.length} contact${matchedRes.matched.length === 1 ? '' : 's'} on HAXCHAT.`
+              : `Checked ${matchedRes.checkedCount} number${matchedRes.checkedCount === 1 ? '' : 's'}. None are on HAXCHAT yet.`,
+          );
+        }
+      } catch {
+        setModalSyncNote('Contact sync cancelled.');
+      } finally {
+        setSyncingModalContacts(false);
+      }
+      return;
+    }
+    // 3. Desktop / iOS Safari: open bulk .vcf import page
+    setShowNewChat(false);
+    navigate('/app/contacts/find');
+  };
+
   const activeChat = useMemo(
     () => chats.find((c) => c.conversationId === activeConvId) || null,
     [chats, activeConvId],
@@ -3303,11 +3421,22 @@ export function ChatsPage() {
       {showNewChat && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div role="dialog" aria-modal="true" aria-labelledby="new-chat-title" className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 id="new-chat-title" className="font-display text-lg font-bold">Start New Chat</h2>
-              <button type="button" onClick={() => setShowNewChat(false)} aria-label="Close modal" className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-[var(--surface-2)]">
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={syncingModalContacts}
+                  onClick={() => void handleSyncContactsFromModal()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-2.5 text-xs font-semibold text-[var(--accent)] transition hover:border-[var(--accent)] disabled:opacity-50"
+                >
+                  <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {syncingModalContacts ? 'Syncing…' : 'Sync Contacts'}
+                </button>
+                <button type="button" onClick={() => setShowNewChat(false)} aria-label="Close modal" className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-[var(--surface-2)]">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <form onSubmit={handleSearchUsers} className="mt-4 flex gap-2">
               <input
@@ -3321,24 +3450,105 @@ export function ChatsPage() {
                 {searchingUsers ? '…' : 'Search'}
               </button>
             </form>
+            {modalSyncNote && <p className="mt-2.5 text-xs text-[var(--accent)]">{modalSyncNote}</p>}
             {newChatError && <p className="mt-3 text-xs text-[var(--danger)]">{newChatError}</p>}
-            <ul className="mt-4 max-h-60 space-y-1.5 overflow-y-auto">
-              {searchResults.map((u) => (
-                <li key={u.uid}>
-                  <button
-                    type="button"
-                    onClick={() => void startConversationWith(u)}
-                    className="flex w-full items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2.5 text-left transition hover:border-[var(--accent)]"
-                  >
-                    <Avatar name={u.displayName} photoURL={u.photoURL} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold">{u.displayName}</p>
-                      <p className="truncate text-xs text-[var(--text-muted)]">@{u.username}</p>
-                    </div>
-                  </button>
-                </li>
-              ))}
-            </ul>
+
+            <div className="mt-4 max-h-72 space-y-4 overflow-y-auto pr-0.5">
+              {searchResults.length > 0 && (
+                <div>
+                  <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                    Search results
+                  </p>
+                  <ul className="space-y-1.5">
+                    {searchResults.map((u) => (
+                      <li key={u.uid}>
+                        <button
+                          type="button"
+                          onClick={() => void startConversationWith(u)}
+                          className="flex w-full items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2.5 text-left transition hover:border-[var(--accent)]"
+                        >
+                          <Avatar name={u.displayName} photoURL={u.photoURL} size="sm" />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold">{u.displayName}</p>
+                            <p className="truncate text-xs text-[var(--text-muted)]">@{u.username}</p>
+                          </div>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                    On HAXCHAT from your contacts{filteredDiscoveredContacts.length > 0 ? ` (${filteredDiscoveredContacts.length})` : ''}
+                  </p>
+                </div>
+                {filteredDiscoveredContacts.length > 0 ? (
+                  <ul className="space-y-1.5">
+                    {filteredDiscoveredContacts.map((c) => {
+                      const shownName = c.localName || c.displayName || c.username;
+                      const showAltName = c.localName && c.displayName && c.localName !== c.displayName;
+                      return (
+                        <li key={c.uid}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void startConversationWith({
+                                uid: c.uid,
+                                username: c.username,
+                                displayName: c.displayName || c.username,
+                                photoURL: c.photoURL,
+                                searchable: true,
+                                createdAt: null,
+                                updatedAt: null,
+                              })
+                            }
+                            className="flex w-full items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2.5 text-left transition hover:border-[var(--accent)]"
+                          >
+                            <Avatar name={shownName} photoURL={c.photoURL} size="sm" />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-semibold">{shownName}</p>
+                              <p className="truncate text-xs text-[var(--text-muted)]">
+                                @{c.username}{showAltName ? ` · ${c.displayName}` : ''}
+                              </p>
+                            </div>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : discoveredContacts.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--bg)]/60 p-3.5 text-center">
+                    <p className="text-xs text-[var(--text-muted)]">
+                      {hasNativeContactsBridge()
+                        ? 'Allow Contacts permission once to automatically see saved friends who are on HAXCHAT.'
+                        : supportsContactPickerApi()
+                          ? 'Tap Sync Contacts and press "Select All" once — friends on HAXCHAT will stay listed here.'
+                          : 'Import your contacts (.vcf or bulk list) once to see friends here without searching.'}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={syncingModalContacts}
+                      onClick={() => void handleSyncContactsFromModal()}
+                      className="mt-2.5 inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      {syncingModalContacts
+                        ? 'Syncing…'
+                        : hasNativeContactsBridge() || supportsContactPickerApi()
+                          ? 'Sync Contacts'
+                          : 'Import Contacts'}
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[var(--text-muted)]">
+                    No saved contacts match &ldquo;{handleQuery}&rdquo;. Press Search to look up any @username.
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

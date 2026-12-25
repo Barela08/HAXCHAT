@@ -4,6 +4,7 @@ import adminSmtpStatusHandler from './admin/smtp-status.js';
 import cronCleanupHandler from './cron/cleanup-updates.js';
 import emailSendHandler from './email/send.js';
 import emailStatusHandler from './email/status.js';
+import groupInviteHandler from './groups/invite.js';
 import healthHandler from './health.js';
 import hybridHardDeleteHandler from './hybrid/hard-delete.js';
 import hybridMirrorHandler from './hybrid/mirror.js';
@@ -26,6 +27,7 @@ const ROUTES: Record<string, RouteHandler> = {
   '/api/otp/status': otpStatusHandler,
   '/api/email/status': emailStatusHandler,
   '/api/email/send': emailSendHandler,
+  '/api/groups/invite': groupInviteHandler,
   '/api/admin/broadcast-email': adminBroadcastEmailHandler,
   '/api/admin/smtp-status': adminSmtpStatusHandler,
   '/api/admin/smtp-config': adminSmtpConfigHandler,

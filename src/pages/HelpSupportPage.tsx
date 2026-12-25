@@ -7,6 +7,7 @@ import {
   Mail,
   MessageSquare,
   Phone,
+  PhoneCall,
   Send,
   ShieldCheck,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { CharlieVoiceCallModal } from '../components/CharlieVoiceCallModal';
 import { HaxAssistantBadge } from '../components/HaxAssistantBadge';
 import { LinkifiedText } from '../components/LinkifiedText';
 import { Link } from 'react-router-dom';
@@ -140,6 +142,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [quickNavAction, setQuickNavAction] = useState<{ route: string; label: string } | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [voiceCallOpen, setVoiceCallOpen] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const ownerUid = user?.uid ?? null;
@@ -451,6 +454,48 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
     }
   };
 
+  const handleLogVoiceCallSummary = async (summaryText: string) => {
+    if (!user || !profile) return;
+    try {
+      const threadRef = doc(db, 'supportChats', user.uid);
+      const msgId = `smsg_call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const batch = writeBatch(db);
+      if (!thread) {
+        batch.set(threadRef, {
+          ownerUid: user.uid,
+          username: profile.username,
+          displayName: profile.displayName || profile.username,
+          ...(profile.photoURL ? { photoURL: profile.photoURL } : {}),
+          ...(user.email ? { email: user.email } : {}),
+          lastMessageText: summaryText.slice(0, 200),
+          lastSenderRole: 'ai',
+          adminUnreadCount: 0,
+          userUnreadCount: 0,
+          status: 'open',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.update(threadRef, {
+          lastMessageText: summaryText.slice(0, 200),
+          lastSenderRole: 'ai',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.set(doc(db, 'supportChats', user.uid, 'messages', msgId), {
+        messageId: msgId,
+        senderUid: user.uid,
+        senderRole: 'ai',
+        senderName: 'Charlie',
+        text: summaryText.slice(0, 400),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } catch {
+      // Non-blocking call log entry
+    }
+  };
+
   const contactGrid = (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
       <ContactCard
@@ -599,18 +644,16 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/app/feedback"
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/16"
-            >
-              Send Feedback
-            </Link>
-            <Link
-              to="/app/settings/privacy/grievance"
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)]"
-            >
-              Complaints &amp; Status
-            </Link>
+            {globalAiEnabled && !thread?.aiPaused && (
+              <button
+                type="button"
+                onClick={() => setVoiceCallOpen(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#1CD8AD] px-3.5 text-xs font-bold text-[#051812] shadow-sm transition hover:opacity-90"
+              >
+                <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
+                Call AI
+              </button>
+            )}
             {thread && (
               <span
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
@@ -773,27 +816,6 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
             </div>
           )}
 
-          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-2">
-            {[
-              { label: 'Complaint darj karo', text: 'complaint: ' },
-              { label: 'Complaint status', text: 'meri complaint ka status batao' },
-              { label: 'Mark Solved', text: 'mera issue solve ho gaya' },
-              { label: 'Send Feedback', text: 'feedback: ' },
-            ].map((chip) => (
-              <button
-                key={chip.label}
-                type="button"
-                onClick={() => {
-                  setDraft(chip.text);
-                  document.getElementById('support-message-input')?.focus();
-                }}
-                className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:border-[#1CD8AD]/60 hover:text-[#1CD8AD]"
-              >
-                {chip.label}
-              </button>
-            ))}
-          </div>
-
           <form
             onSubmit={handleSendMessage}
             className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg)] p-3"
@@ -806,7 +828,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder="Write your message or complaint for Charlie…"
+              placeholder="Write a message…"
               maxLength={2000}
               disabled={sending}
               className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
@@ -823,6 +845,16 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
           </form>
         </section>
       </div>
+
+      <CharlieVoiceCallModal
+        open={voiceCallOpen}
+        user={user}
+        profile={profile}
+        recentMessages={messages}
+        onClose={() => setVoiceCallOpen(false)}
+        onLogSummary={(summary) => void handleLogVoiceCallSummary(summary)}
+        onNavigateHint={(action) => setQuickNavAction(action)}
+      />
     </div>
   );
 }

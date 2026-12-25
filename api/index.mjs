@@ -1777,8 +1777,258 @@ async function handler6(req, res) {
   });
 }
 
+// api-src/groups/invite.ts
+import { createClient as createClient2 } from "@supabase/supabase-js";
+var VALID_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
+var VALID_CODE_RE = /^[A-Z0-9]{4,24}$/;
+function getCandidateClients() {
+  const cfg = getSupabaseServerConfig();
+  if (!cfg.supabaseUrl) return [];
+  const candidates = getSupabaseAdminKeyCandidates().filter((c) => c.format !== "sb_publishable");
+  return candidates.map(
+    (c) => createClient2(cfg.supabaseUrl, c.value, {
+      auth: { autoRefreshToken: false, persistSession: false }
+    })
+  );
+}
+function getQueryParam(req, key) {
+  const fromQuery = req.query?.[key];
+  if (typeof fromQuery === "string") return fromQuery.trim();
+  if (Array.isArray(fromQuery) && typeof fromQuery[0] === "string") return fromQuery[0].trim();
+  try {
+    const parsed = new URL(req.url || "/", "http://localhost");
+    return (parsed.searchParams.get(key) || "").trim();
+  } catch {
+    return "";
+  }
+}
+function sanitizePhotoUrl(raw) {
+  if (typeof raw !== "string") return void 0;
+  const trimmed = raw.trim();
+  if (!trimmed) return void 0;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed.slice(0, 1024);
+  if (trimmed.startsWith("data:image/") && trimmed.length <= 24e3) return trimmed;
+  return void 0;
+}
+function normalizeKind(raw) {
+  return raw === "channel" ? "channel" : raw === "community" ? "community" : "group";
+}
+function normalizeJoinMode(raw) {
+  return raw === "approval" ? "approval" : "open";
+}
+function buildConfigId(communityId) {
+  return `group_invite:${communityId}`;
+}
+async function handler7(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  const decoded = await verifyBearerToken(req);
+  if (!decoded) {
+    sendJson(res, 401, { error: "Authentication required." });
+    return;
+  }
+  const clients = getCandidateClients();
+  if (clients.length === 0) {
+    if (req.method === "GET") {
+      sendJson(res, 200, { found: false, configured: false });
+      return;
+    }
+    if (req.method === "POST") {
+      sendJson(res, 200, { ok: false, configured: false });
+      return;
+    }
+    sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+  if (req.method === "GET") {
+    const rawId = getQueryParam(req, "id");
+    const rawCode = getQueryParam(req, "code").toUpperCase();
+    const communityId = VALID_ID_RE.test(rawId) ? rawId : "";
+    const inviteCode = VALID_CODE_RE.test(rawCode) ? rawCode : "";
+    if (!communityId && !inviteCode) {
+      sendJson(res, 400, { error: "Provide a valid id or code parameter." });
+      return;
+    }
+    for (const client of clients) {
+      try {
+        let preview = null;
+        if (inviteCode) {
+          const { data, error } = await client.from("communities").select(
+            "id, name, description, kind, icon_color, photo_url, owner_uid, is_public, invite_code, member_count"
+          ).eq("invite_code", inviteCode).maybeSingle();
+          if (error) {
+            if (isSupabaseKeyRejectedError(error.message)) continue;
+          } else if (data) {
+            preview = {
+              communityId: String(data.id),
+              name: typeof data.name === "string" && data.name.trim() ? data.name : "HAXCHAT Space",
+              description: typeof data.description === "string" ? data.description : "",
+              kind: normalizeKind(data.kind),
+              iconColor: typeof data.icon_color === "string" && data.icon_color ? data.icon_color : "#39E879",
+              photoURL: sanitizePhotoUrl(data.photo_url),
+              ownerUid: typeof data.owner_uid === "string" ? data.owner_uid : "",
+              isPublic: Boolean(data.is_public),
+              joinMode: "open",
+              inviteCode: typeof data.invite_code === "string" ? data.invite_code : inviteCode,
+              memberCount: typeof data.member_count === "number" ? data.member_count : 1
+            };
+          }
+        }
+        if (!preview && communityId) {
+          const { data, error } = await client.from("communities").select(
+            "id, name, description, kind, icon_color, photo_url, owner_uid, is_public, invite_code, member_count"
+          ).eq("id", communityId).maybeSingle();
+          if (error) {
+            if (isSupabaseKeyRejectedError(error.message)) continue;
+          } else if (data) {
+            preview = {
+              communityId: String(data.id),
+              name: typeof data.name === "string" && data.name.trim() ? data.name : "HAXCHAT Space",
+              description: typeof data.description === "string" ? data.description : "",
+              kind: normalizeKind(data.kind),
+              iconColor: typeof data.icon_color === "string" && data.icon_color ? data.icon_color : "#39E879",
+              photoURL: sanitizePhotoUrl(data.photo_url),
+              ownerUid: typeof data.owner_uid === "string" ? data.owner_uid : "",
+              isPublic: Boolean(data.is_public),
+              joinMode: "open",
+              inviteCode: typeof data.invite_code === "string" ? data.invite_code : "",
+              memberCount: typeof data.member_count === "number" ? data.member_count : 1
+            };
+          }
+        }
+        const lookupId = preview?.communityId || communityId;
+        if (lookupId) {
+          const { data: cfgRow, error: cfgErr } = await client.from("app_config").select("payload").eq("id", buildConfigId(lookupId)).maybeSingle();
+          if (cfgErr && isSupabaseKeyRejectedError(cfgErr.message)) continue;
+          if (cfgRow && cfgRow.payload && typeof cfgRow.payload === "object") {
+            const p = cfgRow.payload;
+            const cfgCode = typeof p.inviteCode === "string" ? p.inviteCode.toUpperCase() : "";
+            if (preview) {
+              preview = {
+                ...preview,
+                joinMode: normalizeJoinMode(p.joinMode),
+                inviteCode: preview.inviteCode || cfgCode,
+                photoURL: preview.photoURL || sanitizePhotoUrl(p.photoURL),
+                memberCount: typeof p.memberCount === "number" && Number.isFinite(p.memberCount) ? Math.max(1, p.memberCount) : preview.memberCount
+              };
+            } else {
+              preview = {
+                communityId: lookupId,
+                name: typeof p.name === "string" && p.name.trim() ? p.name.trim() : "HAXCHAT Space",
+                description: typeof p.description === "string" ? p.description : "",
+                kind: normalizeKind(p.kind),
+                iconColor: typeof p.iconColor === "string" && p.iconColor ? p.iconColor : "#39E879",
+                photoURL: sanitizePhotoUrl(p.photoURL),
+                ownerUid: typeof p.ownerUid === "string" ? p.ownerUid : "",
+                isPublic: Boolean(p.isPublic),
+                joinMode: normalizeJoinMode(p.joinMode),
+                inviteCode: cfgCode,
+                memberCount: typeof p.memberCount === "number" && Number.isFinite(p.memberCount) ? Math.max(1, p.memberCount) : 1
+              };
+            }
+          }
+        }
+        if (preview) {
+          sendJson(res, 200, { found: true, community: preview });
+          return;
+        }
+        sendJson(res, 404, { found: false });
+        return;
+      } catch {
+        continue;
+      }
+    }
+    sendJson(res, 404, { found: false });
+    return;
+  }
+  if (req.method === "POST") {
+    let body;
+    try {
+      body = await readJsonBody(req, 64 * 1024);
+    } catch {
+      sendJson(res, 413, { error: "Payload too large." });
+      return;
+    }
+    const communityId = typeof body.communityId === "string" ? body.communityId.trim() : "";
+    if (!VALID_ID_RE.test(communityId)) {
+      sendJson(res, 400, { error: "Invalid communityId." });
+      return;
+    }
+    const bodyOwnerUid = typeof body.ownerUid === "string" ? body.ownerUid.trim() : "";
+    const admin = isCallerAdmin(decoded);
+    if (!admin && bodyOwnerUid !== decoded.uid) {
+      sendJson(res, 403, { error: "Only the group owner or an admin can update invite metadata." });
+      return;
+    }
+    const rawCode = typeof body.inviteCode === "string" ? body.inviteCode.trim().toUpperCase() : "";
+    const inviteCode = VALID_CODE_RE.test(rawCode) ? rawCode : "";
+    const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : "HAXCHAT Space";
+    const description = typeof body.description === "string" ? body.description.trim().slice(0, 500) : "";
+    const kind = normalizeKind(body.kind);
+    const iconColor = typeof body.iconColor === "string" && /^#[0-9a-fA-F]{3,8}$/.test(body.iconColor.trim()) ? body.iconColor.trim() : "#39E879";
+    const photoURL = sanitizePhotoUrl(body.photoURL);
+    const isPublic = Boolean(body.isPublic);
+    const joinMode = normalizeJoinMode(body.joinMode);
+    const memberCount = typeof body.memberCount === "number" && Number.isFinite(body.memberCount) ? Math.max(1, Math.min(1e6, Math.floor(body.memberCount))) : 1;
+    const ownerUid = bodyOwnerUid || decoded.uid;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    for (const client of clients) {
+      try {
+        const { data: existing, error: exErr } = await client.from("communities").select("owner_uid").eq("id", communityId).maybeSingle();
+        if (exErr && isSupabaseKeyRejectedError(exErr.message)) continue;
+        if (!admin && existing && typeof existing.owner_uid === "string" && existing.owner_uid && existing.owner_uid !== decoded.uid) {
+          sendJson(res, 403, { error: "You do not own this space." });
+          return;
+        }
+        const rowPayload = {
+          id: communityId,
+          name,
+          description,
+          kind,
+          icon_color: iconColor,
+          photo_url: photoURL || null,
+          owner_uid: ownerUid,
+          is_public: isPublic,
+          invite_code: inviteCode || null,
+          member_count: memberCount,
+          updated_at: nowIso
+        };
+        const { error: upsertErr } = await client.from("communities").upsert(rowPayload, { onConflict: "id" });
+        if (upsertErr && isSupabaseKeyRejectedError(upsertErr.message)) continue;
+        await client.from("app_config").upsert(
+          {
+            id: buildConfigId(communityId),
+            payload: {
+              communityId,
+              name,
+              description,
+              kind,
+              iconColor,
+              ...photoURL ? { photoURL } : {},
+              ownerUid,
+              isPublic,
+              joinMode,
+              inviteCode,
+              memberCount
+            },
+            updated_by: decoded.uid,
+            updated_at: nowIso
+          },
+          { onConflict: "id" }
+        );
+        sendJson(res, 200, { ok: true, communityId, joinMode });
+        return;
+      } catch {
+        continue;
+      }
+    }
+    sendJson(res, 200, { ok: false, communityId });
+    return;
+  }
+  sendJson(res, 405, { error: "Method not allowed." });
+}
+
 // api-src/health.ts
-function handler7(req, res) {
+function handler8(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1797,7 +2047,7 @@ function handler7(req, res) {
 }
 
 // api-src/hybrid/hard-delete.ts
-async function handler8(req, res) {
+async function handler9(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST" && req.method !== "DELETE") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -2061,7 +2311,7 @@ var OWNER_SCOPED_COLUMNS = {
   support_messages: "sender_uid",
   email_logs: "triggered_by_uid"
 };
-async function handler9(req, res) {
+async function handler10(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -2185,7 +2435,7 @@ var MIRRORED_TABLES = [
   "feedback",
   "email_logs"
 ];
-async function handler10(req, res) {
+async function handler11(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -2348,7 +2598,7 @@ function pickAllowedFields(table, raw, uid) {
     updated_at: nowIso
   };
 }
-async function handler11(req, res) {
+async function handler12(req, res) {
   res.setHeader("Cache-Control", "no-store");
   const ip = extractClientIp(req);
   if (!checkRateLimitOrReject(res, hybridSyncLimiter, `hybrid-sync:${ip}`, "Too many sync requests")) {
@@ -2509,7 +2759,7 @@ function isOwnerPath(storagePath, uid) {
   const parts = storagePath.split("/");
   return parts.length >= 3 && ALLOWED_FOLDERS.has(parts[0]) && parts[1] === uid;
 }
-async function handler12(req, res) {
+async function handler13(req, res) {
   res.setHeader("Cache-Control", "no-store");
   const ip = extractClientIp(req);
   if (!checkRateLimitOrReject(res, mediaUploadLimiter, `media-upload:${ip}`, "Too many media requests")) {
@@ -2627,7 +2877,7 @@ async function handler12(req, res) {
 }
 
 // api-src/otp/status.ts
-async function handler13(req, res) {
+async function handler14(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -2795,7 +3045,7 @@ async function sendWebPushToRecipients(params) {
 }
 
 // api-src/push/config.ts
-function handler14(req, res) {
+function handler15(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -2809,7 +3059,7 @@ function handler14(req, res) {
 }
 
 // api-src/push/send.ts
-async function handler15(req, res) {
+async function handler16(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -2867,7 +3117,7 @@ async function handler15(req, res) {
 
 // api-src/push/subscribe.ts
 import crypto4 from "node:crypto";
-async function handler16(req, res) {
+async function handler17(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST" && req.method !== "DELETE") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -3943,7 +4193,7 @@ function detectCharlieAction(rawMessage) {
 }
 
 // api-src/support/_settings.ts
-import { createClient as createClient2 } from "@supabase/supabase-js";
+import { createClient as createClient3 } from "@supabase/supabase-js";
 var APP_CONFIG_ID = "support_ai";
 var CACHE_TTL_MS = 15e3;
 var cached = null;
@@ -3953,12 +4203,12 @@ var fallbackState = {
   updatedBy: null,
   persisted: false
 };
-function getCandidateClients() {
+function getCandidateClients2() {
   const cfg = getSupabaseServerConfig();
   if (!cfg.supabaseUrl) return [];
   const candidates = getSupabaseAdminKeyCandidates().filter((c) => c.format !== "sb_publishable");
   return candidates.map(
-    (c) => createClient2(cfg.supabaseUrl, c.value, {
+    (c) => createClient3(cfg.supabaseUrl, c.value, {
       auth: { autoRefreshToken: false, persistSession: false }
     })
   );
@@ -3968,7 +4218,7 @@ async function getSupportAiGlobalSettings(forceFresh = false) {
     return cached.value;
   }
   try {
-    const clients = getCandidateClients();
+    const clients = getCandidateClients2();
     for (const client of clients) {
       const { data, error } = await client.from("app_config").select("payload, updated_at, updated_by").eq("id", APP_CONFIG_ID).maybeSingle();
       if (error) {
@@ -4011,7 +4261,7 @@ async function setSupportAiGlobalEnabled(enabled, updatedByUid) {
   };
   let warning;
   try {
-    const clients = getCandidateClients();
+    const clients = getCandidateClients2();
     if (clients.length === 0) {
       warning = "Supabase admin client is not configured; applied in memory for this instance.";
     } else {
@@ -4129,7 +4379,7 @@ async function callGeminiInteraction(apiKey, model, prompt, useGoogleSearch = tr
     throw err;
   }
 }
-async function handler17(req, res) {
+async function handler18(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -4167,6 +4417,7 @@ async function handler17(req, res) {
     return;
   }
   const message = typeof body.message === "string" ? body.message.trim().slice(0, 1500) : "";
+  const voiceMode = Boolean(body.voiceMode);
   const history = sanitizeHistory(body.history);
   if (mode === "user_auto" && !message) {
     sendJson(res, 400, { error: "Message text is required." });
@@ -4204,11 +4455,16 @@ async function handler17(req, res) {
     }
     return null;
   };
+  const sanitizeForVoice = (raw) => {
+    if (!voiceMode) return raw;
+    return raw.replace(/https?:\/\/\S+/g, "").replace(/[`*_~#>]/g, "").replace(/[•→|]/g, ", ").replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "").replace(/\s+/g, " ").replace(/\s+([,.;!?])/g, "$1").trim().slice(0, 420);
+  };
   const sendFallbackReply = (reason) => {
     const lastUserMsg = message || [...history].reverse().find((h) => h.role === "user")?.text || "Hi";
     const detected = mode === "user_auto" ? detectContextualAction(lastUserMsg) : null;
     const isHi = /[\u0900-\u097f]|\b(hai|nahi|nhi|kaise|kya|mera|meri|mujhe|bhai|karo|kar|darj|shikayat|gaya|thik|theek|batao|kholo|khol|rakh|hua|haan)\b/i.test(lastUserMsg);
-    const reply = detected ? isHi ? detected.hinglishReply : detected.englishReply : generateCharlieFallbackReply(lastUserMsg, history);
+    const rawReply = detected ? isHi ? detected.hinglishReply : detected.englishReply : generateCharlieFallbackReply(lastUserMsg, history);
+    const reply = sanitizeForVoice(rawReply) || rawReply;
     sendJson(res, 200, {
       reply,
       ...detected ? { action: detected.action } : {},
@@ -4233,7 +4489,10 @@ async function handler17(req, res) {
     });
     return;
   }
-  const prompt = buildConversationPrompt(mode, message, history);
+  const basePrompt = buildConversationPrompt(mode, message, history);
+  const prompt = voiceMode ? `${basePrompt}
+
+[VOICE CALL MODE: You are speaking LIVE on a phone call like a warm, friendly, real human support buddy named Charlie. Reply in 1 to 2 natural spoken sentences only. No URLs, no markdown, no bullets, no emojis, no robotic phrasing. Match the caller's language naturally (Hindi/Hinglish or English).]` : basePrompt;
   try {
     let usedModel = cfg.model;
     let reply = "";
@@ -4263,8 +4522,9 @@ async function handler17(req, res) {
     }
     const parsed = mode === "user_auto" ? extractActionMarker(reply) : { cleanText: reply, action: null };
     const finalAction = parsed.action || (mode === "user_auto" ? detectContextualAction(message)?.action ?? null : null);
+    const spokenText = sanitizeForVoice(parsed.cleanText || reply) || (parsed.cleanText || reply);
     sendJson(res, 200, {
-      reply: parsed.cleanText || reply,
+      reply: spokenText,
       ...finalAction ? { action: finalAction } : {},
       assistantName: SUPPORT_AI_NAME,
       model: usedModel,
@@ -4296,7 +4556,7 @@ async function handler17(req, res) {
 // api-src/support/ai-status.ts
 var aiStatusLimiter = new SlidingWindowLimiter(60, 6e4);
 var aiToggleLimiter = new SlidingWindowLimiter(30, 6e4);
-async function handler18(req, res) {
+async function handler19(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET" && req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -4398,7 +4658,7 @@ var BASE_STUN_SERVERS = [
   { urls: "stun:stun.cloudflare.com:3478" },
   { urls: "stun:global.stun.twilio.com:3478" }
 ];
-async function handler19(req, res) {
+async function handler20(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -4463,25 +4723,26 @@ async function handler19(req, res) {
 
 // api-src/index.ts
 var ROUTES = {
-  "/api/health": handler7,
-  "/api/otp/status": handler13,
+  "/api/health": handler8,
+  "/api/otp/status": handler14,
   "/api/email/status": handler6,
   "/api/email/send": handler5,
+  "/api/groups/invite": handler7,
   "/api/admin/broadcast-email": handler,
   "/api/admin/smtp-status": handler3,
   "/api/admin/smtp-config": handler2,
-  "/api/hybrid/status": handler10,
-  "/api/hybrid/mirror": handler9,
-  "/api/hybrid/sync": handler11,
-  "/api/hybrid/hard-delete": handler8,
-  "/api/media/upload": handler12,
+  "/api/hybrid/status": handler11,
+  "/api/hybrid/mirror": handler10,
+  "/api/hybrid/sync": handler12,
+  "/api/hybrid/hard-delete": handler9,
+  "/api/media/upload": handler13,
   "/api/cron/cleanup-updates": handler4,
-  "/api/push/config": handler14,
-  "/api/push/subscribe": handler16,
-  "/api/push/send": handler15,
-  "/api/support/ai-status": handler18,
-  "/api/support/ai-reply": handler17,
-  "/api/webrtc/ice-config": handler19
+  "/api/push/config": handler15,
+  "/api/push/subscribe": handler17,
+  "/api/push/send": handler16,
+  "/api/support/ai-status": handler19,
+  "/api/support/ai-reply": handler18,
+  "/api/webrtc/ice-config": handler20
 };
 function resolveApiPath(req) {
   const rawUrl = typeof req.url === "string" && req.url.length > 0 ? req.url : "/";
@@ -4503,7 +4764,7 @@ function resolveApiPath(req) {
   const normalized = pathname.replace(/\/+$/, "");
   return normalized || "/";
 }
-async function handler20(req, res) {
+async function handler21(req, res) {
   res.setHeader("Cache-Control", "no-store");
   const routePath = resolveApiPath(req);
   const routeHandler = ROUTES[routePath];
@@ -4523,5 +4784,5 @@ async function handler20(req, res) {
   }
 }
 export {
-  handler20 as default
+  handler21 as default
 };
