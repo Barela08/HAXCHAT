@@ -280,6 +280,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const lastOfferSdpRef = useRef<string>('');
   const lastAnswerSdpRef = useRef<string>('');
   const [remoteFitContain, setRemoteFitContain] = useState<boolean>(false);
+  const [localVideoIsMain, setLocalVideoIsMain] = useState<boolean>(false);
   const filterPipelineRef = useRef<VideoFilterPipeline | null>(null);
   const filterStateRef = useRef<VideoFilterState>({
     cssFilter: 'none',
@@ -725,6 +726,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     lastOfferSdpRef.current = '';
     lastAnswerSdpRef.current = '';
     setRemoteFitContain(false);
+    setLocalVideoIsMain(false);
     poorNetStrikesRef.current = 0;
     audioFallbackRef.current = false;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
@@ -1599,9 +1601,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (videoSenderRef.current && pc.getSenders().includes(videoSenderRef.current)) {
       return videoSenderRef.current;
     }
+    const senders = pc.getSenders();
     const found =
-      pc.getSenders().find((s) => s.track?.kind === 'video') ||
-      pc.getSenders().find((s) => s.track === null && s !== pc.getSenders().find((a) => a.track?.kind === 'audio')) ||
+      senders.find((s) => s.track?.kind === 'video') ||
+      senders.find((s) => {
+        const t = pc.getTransceivers?.().find((tr) => tr.sender === s);
+        return t?.receiver?.track?.kind === 'video';
+      }) ||
+      senders.find((s) => s.track === null && s !== senders.find((a) => a.track?.kind === 'audio')) ||
       null;
     if (found) videoSenderRef.current = found;
     return found;
@@ -1759,11 +1766,23 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (existingCam && existingCam.readyState === 'live') {
         savedCameraTrackRef.current = existingCam;
       }
+      if (!findPrimaryVideoSender()) {
+        displayStream.getTracks().forEach((t) => t.stop());
+        setCallError('No active video channel found for screen sharing. Ensure camera/video is enabled first.');
+        return;
+      }
       screenStreamRef.current = displayStream;
       screenTrack.onended = () => {
         void stopScreenShare();
       };
-      await replaceVideoTrackEverywhere(screenTrack);
+      try {
+        await replaceVideoTrackEverywhere(screenTrack);
+      } catch (replaceErr) {
+        screenTrack.onended = null;
+        displayStream.getTracks().forEach((t) => t.stop());
+        screenStreamRef.current = null;
+        throw replaceErr;
+      }
       setIsScreenSharing(true);
       setShowFilters(false);
       attachStreamsToElements();
@@ -2245,53 +2264,155 @@ export function CallProvider({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {/* Main full-viewport media canvas */}
+          {/* Main full-viewport media canvas (local-only tap-to-swap between You and Peer) */}
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
-            {/* Remote Video — displays exact WebRTC stream including sender's synced Canvas filter / screen share */}
-            <div
-              className={`relative h-full w-full overflow-hidden rounded-2xl bg-[#0D1813] ${
-                activeCall.callType === 'video' && hasRemoteStream ? 'block' : 'hidden'
-              }`}
-            >
-              <video
-                ref={remoteVideoRef}
-                autoPlay
-                playsInline
-                className={`h-full w-full ${remoteFitContain ? 'object-contain bg-black' : 'object-cover'}`}
-              />
-              <button
-                type="button"
-                onClick={() => setRemoteFitContain((v) => !v)}
-                aria-label={remoteFitContain ? 'Fill screen' : 'Fit full frame'}
-                className="absolute right-3 top-3 z-20 rounded-full border border-white/25 bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white backdrop-blur-md hover:bg-black/80"
-              >
-                {remoteFitContain ? 'Fill' : 'Fit'}
-              </button>
-            </div>
+            {(() => {
+              const showRemote = activeCall.callType === 'video' && hasRemoteStream;
+              const showLocal = activeCall.callType === 'video' && (!videoOff || isScreenSharing);
+              const isLocalMain = showLocal && (localVideoIsMain || !showRemote);
+              const isRemotePip = showRemote && isLocalMain;
+              const isLocalPip = showLocal && !isLocalMain;
+              const peerShortName = (activePeerName || 'Peer').split(' ')[0];
 
-            {(activeCall.callType === 'voice' || !hasRemoteStream) && (
-              <div className="flex flex-col items-center gap-4 text-center">
-                <div className="relative flex h-40 w-40 items-center justify-center sm:h-48 sm:w-48">
-                  <span
-                    aria-hidden="true"
-                    className={`absolute inset-0 rounded-full border ${
-                      onHold
-                        ? 'border-amber-400/45 bg-amber-400/10'
-                        : 'animate-pulse border-[#39E879]/35 bg-[#39E879]/10'
-                    }`}
-                  />
-                  <Avatar name={activePeerName} photoURL={peerPhotoURL} size="xl" />
-                </div>
-                <div>
-                  <p className="font-display text-2xl font-bold">{activePeerName}</p>
-                  <p className="mt-1 text-xs text-white/60">
-                    {activeCall.callType === 'video' && !hasRemoteStream
-                      ? 'Waiting for peer video…'
-                      : statusLabel}
-                  </p>
-                </div>
-              </div>
-            )}
+              const mainBoxCls = 'relative h-full w-full overflow-hidden rounded-2xl bg-[#0D1813] transition-all';
+              const pipBoxCls =
+                'absolute bottom-4 right-4 z-20 h-36 w-[104px] cursor-pointer overflow-hidden rounded-2xl border-2 border-white/35 bg-black shadow-2xl transition-all hover:scale-[1.03] active:scale-95 sm:h-48 sm:w-36';
+
+              return (
+                <>
+                  {/* Remote Video — stays mounted at all times to avoid flicker or audio interruption */}
+                  <div
+                    role={isRemotePip ? 'button' : undefined}
+                    tabIndex={isRemotePip ? 0 : undefined}
+                    aria-label={isRemotePip ? `Tap to enlarge ${activePeerName}'s video` : undefined}
+                    title={isRemotePip ? 'Tap to swap view (only on your screen)' : undefined}
+                    onClick={isRemotePip ? () => setLocalVideoIsMain(false) : undefined}
+                    onKeyDown={
+                      isRemotePip
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setLocalVideoIsMain(false);
+                            }
+                          }
+                        : undefined
+                    }
+                    className={`${showRemote ? 'block' : 'hidden'} ${isRemotePip ? pipBoxCls : mainBoxCls}`}
+                  >
+                    <video
+                      ref={remoteVideoRef}
+                      autoPlay
+                      playsInline
+                      className={`h-full w-full ${!isRemotePip && remoteFitContain ? 'bg-black object-contain' : 'object-cover'}`}
+                    />
+                    {!isRemotePip && (
+                      <button
+                        type="button"
+                        onClick={() => setRemoteFitContain((v) => !v)}
+                        aria-label={remoteFitContain ? 'Fill screen' : 'Fit full frame'}
+                        className="absolute right-3 top-3 z-20 rounded-full border border-white/25 bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white backdrop-blur-md hover:bg-black/80"
+                      >
+                        {remoteFitContain ? 'Fill' : 'Fit'}
+                      </button>
+                    )}
+                    {isRemotePip && (
+                      <span className="pointer-events-none absolute inset-x-1.5 bottom-1.5 truncate rounded-full bg-black/65 px-2 py-0.5 text-center text-[10px] font-semibold text-white backdrop-blur-sm">
+                        {peerShortName}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Voice call OR waiting-for-peer-video avatar (only shown when local is not enlarged) */}
+                  {(activeCall.callType === 'voice' || (!showRemote && !isLocalMain)) && (
+                    <div className="flex flex-col items-center gap-4 text-center">
+                      <div className="relative flex h-40 w-40 items-center justify-center sm:h-48 sm:w-48">
+                        <span
+                          aria-hidden="true"
+                          className={`absolute inset-0 rounded-full border ${
+                            onHold
+                              ? 'border-amber-400/45 bg-amber-400/10'
+                              : 'animate-pulse border-[#39E879]/35 bg-[#39E879]/10'
+                          }`}
+                        />
+                        <Avatar name={activePeerName} photoURL={peerPhotoURL} size="xl" />
+                      </div>
+                      <div>
+                        <p className="font-display text-2xl font-bold">{activePeerName}</p>
+                        <p className="mt-1 text-xs text-white/60">
+                          {activeCall.callType === 'video' && !hasRemoteStream
+                            ? 'Waiting for peer video…'
+                            : statusLabel}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Local Self-Preview / Shared Screen — stays mounted at all times */}
+                  <div
+                    role={isLocalPip ? 'button' : undefined}
+                    tabIndex={isLocalPip ? 0 : undefined}
+                    aria-label={isLocalPip ? 'Tap to enlarge your video' : undefined}
+                    title={isLocalPip ? 'Tap to swap view (only on your screen)' : undefined}
+                    onClick={isLocalPip ? () => setLocalVideoIsMain(true) : undefined}
+                    onKeyDown={
+                      isLocalPip
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setLocalVideoIsMain(true);
+                            }
+                          }
+                        : undefined
+                    }
+                    className={`${showLocal ? 'block' : 'hidden'} ${isLocalPip ? pipBoxCls : `${mainBoxCls} bg-black`}`}
+                  >
+                    <video
+                      ref={localVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={`h-full w-full ${isScreenSharing ? 'bg-black object-contain' : 'object-cover'}`}
+                      style={{
+                        transform: !isScreenSharing && facingMode === 'user' ? 'scaleX(-1)' : 'none',
+                        filter: isScreenSharing ? 'none' : activeFilterCss,
+                      }}
+                    />
+                    {!isScreenSharing && skinSmooth > 0 && (
+                      <video
+                        ref={localSmoothVideoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        style={{
+                          transform: facingMode === 'user' ? 'scaleX(-1)' : 'none',
+                          filter: `blur(${(skinSmooth / 100) * 5.5}px) brightness(1.06)`,
+                          opacity: Math.min(0.48, (skinSmooth / 100) * 0.44),
+                          mixBlendMode: 'soft-light',
+                        }}
+                        className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                      />
+                    )}
+                    {!isScreenSharing && (
+                      <VideoEffectOverlay preset={activePreset} levels={beautyLevels} compact={isLocalPip} />
+                    )}
+                    {isLocalPip && (
+                      <span className="pointer-events-none absolute inset-x-1.5 bottom-1.5 truncate rounded-full bg-black/65 px-2 py-0.5 text-center text-[10px] font-semibold text-white backdrop-blur-sm">
+                        {isScreenSharing ? 'Screen' : 'You'}
+                      </span>
+                    )}
+                    {isLocalMain && showRemote && (
+                      <button
+                        type="button"
+                        onClick={() => setLocalVideoIsMain(false)}
+                        className="absolute right-3 top-3 z-20 rounded-full border border-white/25 bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white backdrop-blur-md hover:bg-black/80"
+                      >
+                        Show {peerShortName}
+                      </button>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
 
             {/* Screen Sharing Live Status Banner */}
             {isScreenSharing && (
@@ -2300,43 +2421,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 Sharing your screen
               </div>
             )}
-
-            {/* Local self-preview PiP for video calls (live beauty + Snap AR + smooth skin preview) */}
-            <div
-              className={`absolute bottom-4 right-4 h-36 w-[104px] overflow-hidden rounded-2xl border border-white/25 bg-black shadow-2xl sm:h-48 sm:w-36 ${
-                activeCall.callType === 'video' && (!videoOff || isScreenSharing) ? 'block' : 'hidden'
-              }`}
-            >
-              <video
-                ref={localVideoRef}
-                autoPlay
-                playsInline
-                muted
-                className="h-full w-full object-cover"
-                style={{
-                  transform: !isScreenSharing && facingMode === 'user' ? 'scaleX(-1)' : 'none',
-                  filter: isScreenSharing ? 'none' : activeFilterCss,
-                }}
-              />
-              {!isScreenSharing && skinSmooth > 0 && (
-                <video
-                  ref={localSmoothVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  style={{
-                    transform: facingMode === 'user' ? 'scaleX(-1)' : 'none',
-                    filter: `blur(${(skinSmooth / 100) * 5.5}px) brightness(1.06)`,
-                    opacity: Math.min(0.48, (skinSmooth / 100) * 0.44),
-                    mixBlendMode: 'soft-light',
-                  }}
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover"
-                />
-              )}
-              {!isScreenSharing && (
-                <VideoEffectOverlay preset={activePreset} levels={beautyLevels} compact />
-              )}
-            </div>
 
             {/* Upgraded WhatsApp-style Beauty + Snapchat AR Filter Drawer */}
             {showFilters && activeCall.callType === 'video' && (
