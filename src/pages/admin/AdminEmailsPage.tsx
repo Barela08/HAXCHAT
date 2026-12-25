@@ -926,13 +926,31 @@ export function AdminEmailsPage() {
               )}
             </div>
 
-            <div className="flex items-center justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                <span>Insert:</span>
+                <button
+                  type="button"
+                  onClick={() => setBroadcastMessage((prev) => (prev ? `${prev} {name}` : 'Hi {name}, '))}
+                  className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--accent)] hover:border-[var(--accent)]"
+                >
+                  {'{name}'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBroadcastMessage((prev) => (prev ? `${prev} {username}` : '{username} '))}
+                  className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--accent)] hover:border-[var(--accent)]"
+                >
+                  {'{username}'}
+                </button>
+                <span className="text-[10px]">(Auto-addressed to each user&apos;s name)</span>
+              </div>
               <button
                 type="button"
                 onClick={() => {
-                  setBroadcastSubject('Welcome to HAXCHAT!');
+                  setBroadcastSubject('Welcome to HAXCHAT, {name}!');
                   setBroadcastMessage(
-                    'Welcome to HAXCHAT by HackifyPro!\n\nWe are excited to have you on board. Search @username or sync your contacts to start chatting, making voice & video calls, sharing updates, and joining communities.\n\nIf you ever need help, open Help & Support inside the app and message our team directly.',
+                    'Welcome to HAXCHAT by HackifyPro, {name}!\n\nWe are excited to have you on board. Search @username or sync your contacts to start chatting, making voice & video calls, sharing updates, and joining communities.\n\nIf you ever need help, open Help & Support inside the app and message our team directly.',
                   );
                 }}
                 className="rounded-lg border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20"
@@ -961,7 +979,7 @@ export function AdminEmailsPage() {
                 maxLength={2000}
                 value={broadcastMessage}
                 onChange={(e) => setBroadcastMessage(e.target.value)}
-                placeholder="Write the email message to send to all users…"
+                placeholder="Write the email message to send to all users… (use {name} anywhere)"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm"
               />
             </label>

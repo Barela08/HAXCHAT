@@ -7,6 +7,7 @@ import {
   getInitials,
   getPasswordStrength,
   normalizeUsername,
+  personalizeMessageText,
   sanitizeUrl,
   toDateSafe,
   toMillisSafe,
@@ -89,4 +90,31 @@ test('toMillisSafe and toDateSafe handle Timestamps, cached JSON objects, Dates,
 
   assert.equal(toDateSafe(null), null);
   assert.equal(toDateSafe({ seconds: 1766680000, nanoseconds: 0 })?.getTime(), 1766680000000);
+});
+
+test('personalizeMessageText replaces placeholders and auto-prepends recipient name', () => {
+  assert.equal(
+    personalizeMessageText('Hello {name}, welcome ({username})!', { displayName: 'Rahul Sharma', username: 'rahul07' }),
+    'Hello Rahul Sharma, welcome (@rahul07)!',
+  );
+  assert.equal(
+    personalizeMessageText('Hey {{firstName}}!', { displayName: 'Priya Verma', username: 'priya' }),
+    'Hey Priya!',
+  );
+  assert.equal(
+    personalizeMessageText('New update is live!', { displayName: 'Amit Kumar', username: 'amitk' }, { autoPrependGreeting: true }),
+    'Hi Amit,\n\nNew update is live!',
+  );
+  assert.equal(
+    personalizeMessageText('New update is live!', { displayName: 'Amit Kumar', username: 'amitk' }, { autoPrependGreeting: false }),
+    'New update is live!',
+  );
+  assert.equal(
+    personalizeMessageText('Hi {name}!', { displayName: '', username: 'barela08' }),
+    'Hi barela08!',
+  );
+  assert.equal(
+    personalizeMessageText('Update!', { displayName: 'there', username: '' }, { autoPrependGreeting: true }),
+    'Update!',
+  );
 });

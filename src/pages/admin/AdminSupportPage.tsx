@@ -36,11 +36,11 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { triggerWebPushNotification } from '../../lib/pushNotifications';
-import { toDateSafe } from '../../lib/validation';
+import { toDateSafe, personalizeMessageText } from '../../lib/validation';
 import type { SupportMessage, SupportThread, UserPublicProfile } from '../../lib/types';
 
 const DEFAULT_WELCOME_SUPPORT_MESSAGE =
-  'Welcome to HAXCHAT by HackifyPro! 🎉 Thanks for being with us. Search @username or sync your contacts to chat, call, and share updates. Reply right here anytime you need support!';
+  'Hi {name}! Welcome to HAXCHAT by HackifyPro 🎉 Thanks for being with us. Search @username or sync your contacts to chat, call, and share updates. Reply right here anytime you need support!';
 
 function formatShortTime(ts: Timestamp | null | undefined): string {
   if (!ts) return '';
@@ -79,6 +79,7 @@ export function AdminSupportPage() {
   const [broadcastLoading, setBroadcastLoading] = useState(false);
   const [broadcastSending, setBroadcastSending] = useState(false);
   const [broadcastText, setBroadcastText] = useState('');
+  const [autoPersonalize, setAutoPersonalize] = useState(true);
   const [allUsers, setAllUsers] = useState<UserPublicProfile[]>([]);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -396,6 +397,11 @@ export function AdminSupportPage() {
         const chunk = targets.slice(i, i + BATCH_USERS);
         const batch = writeBatch(db);
         for (const target of chunk) {
+          const personalizedText = personalizeMessageText(
+            clean,
+            { displayName: target.displayName, username: target.username },
+            { autoPrependGreeting: autoPersonalize, maxLength: 2000 },
+          );
           const msgId = `smsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
           const threadRef = doc(db, 'supportChats', target.uid);
           const msgRef = doc(db, 'supportChats', target.uid, 'messages', msgId);
@@ -405,13 +411,13 @@ export function AdminSupportPage() {
             senderUid: user.uid,
             senderRole: 'admin',
             senderName: 'HackifyPro Support',
-            text: clean,
+            text: personalizedText,
             createdAt: serverTimestamp(),
           });
 
           if (target.hasThread) {
             batch.update(threadRef, {
-              lastMessageText: clean.slice(0, 200),
+              lastMessageText: personalizedText.slice(0, 200),
               lastSenderRole: 'admin',
               status: target.currentStatus,
               adminUnreadCount: 0,
@@ -424,7 +430,7 @@ export function AdminSupportPage() {
               username: target.username,
               displayName: target.displayName,
               status: 'open',
-              lastMessageText: clean.slice(0, 200),
+              lastMessageText: personalizedText.slice(0, 200),
               lastSenderRole: 'admin',
               adminUnreadCount: 0,
               userUnreadCount: 1,
@@ -446,10 +452,15 @@ export function AdminSupportPage() {
       }
 
       if (sentCount > 0) {
+        const pushPreview = clean
+          .replace(/^(hi|hello|hey)\s+\{\{?\s*(name|first_?name|username)\s*\}?\}[,!.\s]*/i, '')
+          .replace(/\{\{?\s*(name|first_?name|username)\s*\}?\}/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim();
         void triggerWebPushNotification(user, {
           broadcastAll: true,
           title: 'HackifyPro Support',
-          body: clean.slice(0, 140),
+          body: (pushPreview || clean).slice(0, 140),
           url: '/app/help',
           tag: 'haxchat_support_broadcast',
           kind: 'support',
@@ -908,19 +919,35 @@ export function AdminSupportPage() {
               )}
             </div>
 
-            <div className="space-y-1.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
+            <div className="space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="admin-broadcast-msg" className="font-medium text-[var(--text-muted)]">
                   Support Message
                 </label>
-                <button
-                  type="button"
-                  onClick={() => setBroadcastText(DEFAULT_WELCOME_SUPPORT_MESSAGE)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20"
-                >
-                  <MessageSquare className="h-3 w-3" aria-hidden="true" />
-                  Use Welcome Template
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastText((prev) => (prev ? `${prev} {name}` : 'Hi {name}, '))}
+                    className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--accent)] hover:border-[var(--accent)]"
+                  >
+                    {'{name}'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastText((prev) => (prev ? `${prev} {username}` : '{username} '))}
+                    className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--accent)] hover:border-[var(--accent)]"
+                  >
+                    {'{username}'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastText(DEFAULT_WELCOME_SUPPORT_MESSAGE)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20"
+                  >
+                    <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                    Use Welcome Template
+                  </button>
+                </div>
               </div>
               <textarea
                 id="admin-broadcast-msg"
@@ -929,9 +956,35 @@ export function AdminSupportPage() {
                 maxLength={2000}
                 value={broadcastText}
                 onChange={(e) => setBroadcastText(e.target.value)}
-                placeholder="Write the Help & Support message to send to all users…"
+                placeholder="Write the message to send to all users… (use {name} anywhere)"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                <input
+                  type="checkbox"
+                  checked={autoPersonalize}
+                  onChange={(e) => setAutoPersonalize(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[var(--accent)]"
+                />
+                <span>
+                  Auto-add each user&apos;s name (<span className="font-mono text-[var(--text)]">Hi Rahul, …</span>) if <span className="font-mono">{'{name}'}</span> isn&apos;t in the message
+                </span>
+              </label>
+              {broadcastText.trim() && (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                  <span className="font-semibold text-[var(--text)]">Preview: </span>
+                  <span className="whitespace-pre-wrap">
+                    {personalizeMessageText(
+                      broadcastText,
+                      {
+                        displayName: allUsers[0]?.displayName || threads[0]?.displayName || 'Rahul',
+                        username: allUsers[0]?.username || threads[0]?.username || 'rahul',
+                      },
+                      { autoPrependGreeting: autoPersonalize, maxLength: 220 },
+                    )}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-2">

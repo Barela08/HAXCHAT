@@ -183,15 +183,46 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   const results: Array<{ email: string; sent: boolean; error?: string }> = [];
 
   const BATCH_SIZE = 5;
+  const personalizeEmailText = (
+    template: string,
+    recipient: BroadcastRecipient,
+    maxLength: number,
+  ): string => {
+    const rawDisplay = (recipient.displayName || '').trim();
+    const rawUsername = (recipient.username || '').trim().replace(/^@+/, '');
+    const hasRealDisplay =
+      rawDisplay.length > 0 &&
+      rawDisplay.toLowerCase() !== 'there' &&
+      rawDisplay.toLowerCase() !== 'haxchat user';
+    const name = hasRealDisplay ? rawDisplay : rawUsername || 'there';
+    const firstName = name.split(/\s+/)[0] || name;
+    const handle = rawUsername ? `@${rawUsername}` : name;
+    return template
+      .replace(/\{\{?\s*first_?name\s*\}?\}/gi, firstName)
+      .replace(/\{\{?\s*username\s*\}?\}/gi, handle)
+      .replace(/\{\{?\s*name\s*\}?\}/gi, name)
+      .trim()
+      .slice(0, maxLength);
+  };
+
   for (let i = 0; i < targets.length; i += BATCH_SIZE) {
     const batch = targets.slice(i, i + BATCH_SIZE);
     await Promise.all(
       batch.map(async (recipient) => {
+        const rawDisplay = (recipient.displayName || '').trim();
+        const rawUsername = (recipient.username || '').trim().replace(/^@+/, '');
+        const resolvedName =
+          rawDisplay && rawDisplay.toLowerCase() !== 'there'
+            ? rawDisplay
+            : rawUsername || 'there';
+        const personalizedSubject = personalizeEmailText(subject, recipient, 180) || subject;
+        const personalizedMessage = personalizeEmailText(message, recipient, 2000) || message;
+
         const built = buildEmailPayload({
           category: 'admin_custom',
-          recipientName: recipient.displayName || 'there',
-          customSubject: subject,
-          messageBody: message,
+          recipientName: resolvedName,
+          customSubject: personalizedSubject,
+          messageBody: personalizedMessage,
           referenceId: '',
           statusLabel: '',
           brand,

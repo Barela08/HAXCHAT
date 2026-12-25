@@ -35,6 +35,7 @@ import { recordRegistrationConsents, removePhoneIndex, syncPhoneIndex } from '..
 import { mirrorRecordToSupabase, stripLargeInlineMedia, toIso } from '../lib/supabaseMirror';
 import { mapAuthError } from '../lib/errors';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import { ensureWelcomeSupportMessage, sendWelcomeEmailOnce } from '../lib/welcomeOnboarding';
 import type { ConsentPurposeId } from '../lib/privacy';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
@@ -447,6 +448,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return unsub;
   }, [authReady, user, profile?.uid, clearLocalSessionKeys]);
 
+  // Deliver a one-time personalized Welcome message in Help & Support once a new user verifies email.
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || !profile?.uid) return;
+    void ensureWelcomeSupportMessage(user, {
+      uid: profile.uid,
+      username: profile.username,
+      displayName: profile.displayName,
+      photoURL: profile.photoURL,
+    });
+  }, [authReady, user, user?.emailVerified, profile?.uid, profile?.username, profile?.displayName, profile?.photoURL]);
+
   const checkUsernameAvailable = useCallback(async (username: string): Promise<boolean> => {
     const lower = normalizeUsername(username);
     if (validateUsername(lower)) return false;
@@ -530,6 +542,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       await updateProfile(firebaseUser, { displayName: cleanName });
       await loadProfileForUser(firebaseUser);
+      void sendWelcomeEmailOnce(firebaseUser, cleanName);
+      void ensureWelcomeSupportMessage(firebaseUser, {
+        uid,
+        username: cleanUsername,
+        displayName: cleanName,
+        photoURL,
+      });
     },
     [loadProfileForUser],
   );

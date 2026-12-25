@@ -259,3 +259,35 @@ export function getInitials(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
+
+/**
+ * Replace {name}, {{name}}, {firstName}, {{firstName}}, {username}, {{username}}
+ * with the recipient's own name/username, and optionally prepend "Hi <name>,\n\n"
+ * when no name placeholder was included in the broadcast template.
+ */
+export function personalizeMessageText(
+  template: string,
+  recipient: { displayName?: string | null; username?: string | null },
+  options?: { autoPrependGreeting?: boolean; maxLength?: number },
+): string {
+  const rawDisplay = (recipient.displayName || '').trim();
+  const rawUsername = (recipient.username || '').trim().replace(/^@+/, '');
+  const hasRealDisplay = rawDisplay.length > 0 && rawDisplay.toLowerCase() !== 'there' && rawDisplay.toLowerCase() !== 'haxchat user';
+  const name = hasRealDisplay ? rawDisplay : rawUsername || 'there';
+  const firstName = name.split(/\s+/)[0] || name;
+  const usernameHandle = rawUsername ? `@${rawUsername}` : name;
+
+  const hasNameToken = /\{\{?\s*(name|first_?name|username)\s*\}?\}/i.test(template);
+  let out = template
+    .replace(/\{\{?\s*first_?name\s*\}?\}/gi, firstName)
+    .replace(/\{\{?\s*username\s*\}?\}/gi, usernameHandle)
+    .replace(/\{\{?\s*name\s*\}?\}/gi, name)
+    .trim();
+
+  if (options?.autoPrependGreeting && !hasNameToken && name !== 'there') {
+    out = `Hi ${firstName},\n\n${out}`;
+  }
+
+  const maxLen = options?.maxLength ?? 2000;
+  return out.slice(0, maxLen);
+}
