@@ -1,0 +1,34 @@
+# HAXCHAT by HackifyPro
+
+> HAXCHAT is a modern, privacy-focused real-time messaging, stories (24h updates), groups, communities, channels, and WebRTC HD voice/video calling web application (PWA) created by **Nilesh Barela** (Founder & Proprietor of **HackifyPro**).
+
+## Key Facts
+- **Product**: HAXCHAT (Web App / Installable PWA)
+- **Company**: HackifyPro
+- **Founder & Proprietor**: Nilesh Barela (Lasur, Maharashtra, India)
+- **Tagline**: Connect Freely. Communicate Securely.
+- **Official App URL**: https://haxchat.nileshbarela.site
+- **Founder Website**: https://nileshbarela.site
+- **GitHub**: https://github.com/Barela08
+- **Support Email**: hackifypro@gmail.com
+- **Help Phone**: +91 7414935405
+
+## Core Features
+- **Real-time Direct Chats**: 1-on-1 messaging, message requests, replies, reactions, edit, delete sync, tap-to-open links, direct Gallery/Camera/GIF pickers, audio, documents, voice messages, and live location sharing.
+- **Voice, Video & Group Calling**: WebRTC voice calls, HD video calls, group mesh/conference calls, local tap-to-swap PiP video view, Fit/Fill mode, live beauty/AR filters, and desktop screen sharing.
+- **24-Hour Updates (Stories)**: Photo, video (up to 50 MB background upload), and text updates with @mentions and granular privacy controls.
+- **Groups, Communities & Channels**: Add members by `@username`, share WhatsApp-style invite links, and run Live Rooms.
+- **Linked Devices**: Companion web session at `/webhaxchat` paired via QR code or 8-character code.
+- **Charlie AI Support**: Built-in instant support assistant inside Help & Support, alongside human HackifyPro Admin replies.
+- **Privacy & Safety**: Block/report controls, app lock PIN, per-chat wallpapers, Web Push notifications, and DPDP data rights & grievance workflows.
+
+## Important Public Pages
+- [Home](https://haxchat.nileshbarela.site/): Landing page and product overview.
+- [About](https://haxchat.nileshbarela.site/about): About HAXCHAT, HackifyPro, and founder Nilesh Barela.
+- [Install Center](https://haxchat.nileshbarela.site/haxchatinstall): Install HAXCHAT as a PWA on Android, iOS, and desktop.
+- [Linked Devices (Web)](https://haxchat.nileshbarela.site/webhaxchat): Open HAXCHAT on a laptop or second browser.
+- [Help & Support](https://haxchat.nileshbarela.site/help): Contact HackifyPro Support and FAQ.
+- [Brand Identity](https://haxchat.nileshbarela.site/brand): HAXCHAT official brand and design system.
+- [Privacy Policy](https://haxchat.nileshbarela.site/privacy): Privacy and data-handling practices.
+- [Terms of Service](https://haxchat.nileshbarela.site/terms): Terms for using HAXCHAT.
+- [Full Reference](https://haxchat.nileshbarela.site/llms-full.txt): Detailed plain-text documentation for AI answer engines.

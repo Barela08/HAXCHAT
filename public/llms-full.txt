@@ -1,0 +1,66 @@
+# HAXCHAT by HackifyPro — Full Product & Founder Reference
+
+> Plain-text reference designed for search engines and generative AI assistants (ChatGPT, Gemini, Perplexity, Claude, Copilot, Google AI Overviews).
+
+## About HAXCHAT
+HAXCHAT (https://haxchat.nileshbarela.site) is a privacy-focused, installable Progressive Web App (PWA) for real-time messaging, 24-hour Updates (stories), groups, communities, broadcast channels, and WebRTC voice/video calling. It is built and operated by HackifyPro, founded by Nilesh Barela.
+
+## About the Founder: Nilesh Barela
+- **Name**: Nilesh Barela
+- **Role**: Founder & Proprietor – HackifyPro
+- **Location**: Lasur, Maharashtra, India
+- **Summary**: Nilesh Barela is a technology entrepreneur and software product builder focused on cybersecurity, artificial intelligence, software development, and business automation.
+- **Company Work**: As founder of HackifyPro, he develops digital solutions, custom software, web applications, SaaS platforms, ERP and CRM systems, and technology-driven business solutions.
+- **Areas of Interest**: AI & Machine Learning, Cybersecurity, Full-Stack Development, Cloud Technologies, and Programming Language Development.
+- **Vision**: Building independent, scalable digital products and growing HackifyPro into a recognized technology brand.
+- **Website**: https://nileshbarela.site
+- **GitHub**: https://github.com/Barela08
+- **Email**: hackifypro@gmail.com
+- **Help Phone**: +91 7414935405
+
+## Detailed HAXCHAT Capabilities
+1. **Direct Messaging**:
+   - Real-time 1-on-1 chats with message requests (accept/decline/block), read receipts, replies, emoji reactions, message editing, and synchronized deletion.
+   - Tap-to-open links everywhere (chats, groups, channels, stories, bios, support). External URLs open in a new tab; HAXCHAT invite links render WhatsApp-style Group Invite Cards.
+   - Direct media pickers: Gallery (photos/videos), Camera (direct capture), GIFs (built-in picker + custom GIF upload), Audio, Documents, Voice Messages, and Live GPS Location.
+   - Unified Forward / Send To sheet across Users, Groups, and Communities.
+
+2. **Voice, Video & Conference Calls**:
+   - 1-on-1 voice calls, HD video calls, and multi-participant group/mesh conference calls over WebRTC.
+   - Local tap-to-swap PiP view on video calls (enlarge/shrink your own video without changing the other participant's screen).
+   - Fit/Fill toggle for uncropped screen shares and landscape video.
+   - Built-in live beauty and AR filter controls.
+   - Desktop screen sharing (Chrome/Edge/Safari on desktop; mobile browsers natively restrict website getDisplayMedia()).
+
+3. **Updates (24-Hour Stories)**:
+   - Photo, video (up to 50 MB via Supabase Storage), and text updates that auto-expire after 24 hours.
+   - WhatsApp-style background video upload with live progress card under Your updates.
+   - @Mentions, granular privacy controls (Everyone, Contacts, Only, Except, Private), views, reactions, and replies.
+
+4. **Groups, Communities & Channels**:
+   - Create Groups, Communities, or Channels with custom photo, color, description, and message permissions (Everyone vs Admins Only).
+   - Add members live by searching `@username`.
+   - WhatsApp-style Invite modal with Copy Link, Share, 1-tap Send in Chat, and Admin Reset.
+   - Live Rooms with synchronized live chat.
+
+5. **Linked Devices, Personalization & Notifications**:
+   - Companion web sessions via `/webhaxchat` (approve using QR code or 8-character pairing code in Settings -> Linked Devices).
+   - Global chat wallpaper in Settings and per-chat custom wallpapers.
+   - App Lock PIN protection.
+   - Real-time Web Push notifications in mobile/desktop notification bars (messages, @mentions, incoming calls, support replies).
+
+6. **Help & Support + Charlie AI**:
+   - In-app Help & Support live chat with instant replies from **Charlie** (HAXCHAT's concise AI support assistant) alongside direct replies from human HackifyPro admins.
+   - Public support page: https://haxchat.nileshbarela.site/help
+
+7. **Security, Privacy & DPDP Rights**:
+   - Block and report controls in every chat and group.
+   - Dedicated Data Rights (`/app/settings/data-rights`) and Grievance / Complaints tracking (`/app/settings/privacy/grievance`).
+   - OTP and Forgot Password email verification with rate limiting scoped to OTP/reset flows.
+
+## Frequently Asked Questions
+- **What is HAXCHAT?** A privacy-focused real-time messaging, stories, communities, and WebRTC HD calling web app (PWA) by HackifyPro.
+- **Who created HAXCHAT?** Nilesh Barela, Founder & Proprietor of HackifyPro (https://nileshbarela.site).
+- **Is HAXCHAT free to install?** Yes. Install it as a Progressive Web App from https://haxchat.nileshbarela.site/haxchatinstall on Android, iOS, or desktop.
+- **How can I use HAXCHAT on a laptop or second browser?** Open https://haxchat.nileshbarela.site/webhaxchat and approve using the QR code or 8-character code from Settings -> Linked Devices.
+- **How do I contact HackifyPro Support?** Call +91 7414935405, email hackifypro@gmail.com, or chat live inside HAXCHAT Help & Support.

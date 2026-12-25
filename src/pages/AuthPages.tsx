@@ -7,7 +7,7 @@ import {
   MailCheck,
   RefreshCw,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthErrorAlert } from '../components/AuthErrorAlert';
 import { HaxchatLogo } from '../components/HaxchatLogo';
@@ -237,6 +237,7 @@ export function RegisterPage() {
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const prefilledGoogleNameRef = useRef(false);
 
   useEffect(() => {
     if (user && !needsProfileSetup) {
@@ -245,10 +246,11 @@ export function RegisterPage() {
   }, [user, needsProfileSetup, navigate]);
 
   useEffect(() => {
-    if (isGoogleSetup && user?.displayName && !displayName) {
-      setDisplayName(user.displayName);
+    if (isGoogleSetup && user?.displayName && !prefilledGoogleNameRef.current) {
+      prefilledGoogleNameRef.current = true;
+      setDisplayName((prev) => (prev ? prev : user.displayName || ''));
     }
-  }, [isGoogleSetup, user?.displayName, displayName]);
+  }, [isGoogleSetup, user?.displayName]);
 
   // Debounced username availability check (UI convenience; server tx guarantees uniqueness)
   useEffect(() => {

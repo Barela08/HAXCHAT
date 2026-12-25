@@ -17,7 +17,7 @@ import {
   UserX,
   Video,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { AvatarUpload } from '../components/AvatarUpload';
@@ -72,8 +72,12 @@ export function ProfilePage() {
     : publicUser?.username || '';
   const shareUrl = `https://haxchat.nileshbarela.site/u/${targetUsername}`;
 
+  const hydratedProfileUidRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (profile) {
+    if (!profile?.uid) return;
+    if (hydratedProfileUidRef.current !== profile.uid) {
+      hydratedProfileUidRef.current = profile.uid;
       setDisplayName(profile.displayName || '');
       setNewUsername(profile.username || '');
       setBio(profile.bio || '');

@@ -4,6 +4,7 @@ import { AppLockGate } from './components/AppLockGate';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineBanner } from './components/OfflineBanner';
+import { SeoManager } from './components/SeoManager';
 import { SessionLogoutModal } from './components/SessionLogoutModal';
 import { AppLockProvider } from './contexts/AppLockContext';
 import { AuthProvider } from './contexts/AuthContext';
@@ -66,6 +67,7 @@ export default function App() {
           <AuthProvider>
             <AppLockProvider>
               <BrowserRouter>
+              <SeoManager />
               <Routes>
                 {/* Public pages */}
                 <Route path="/" element={<LandingPage />} />

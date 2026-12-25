@@ -15,7 +15,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SmtpConfigForm, type SmtpConfigStatus } from '../../components/admin/SmtpConfigForm';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -102,6 +102,7 @@ export function AdminEmailsPage() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeCategory, setComposeCategory] = useState<'admin_test' | 'admin_custom'>('admin_test');
   const [composeTo, setComposeTo] = useState('');
+  const prefilledComposeToRef = useRef(false);
   const [composeName, setComposeName] = useState('');
   const [composeSubject, setComposeSubject] = useState('HAXCHAT Admin Test Email');
   const [composeMessage, setComposeMessage] = useState(
@@ -189,10 +190,11 @@ export function AdminEmailsPage() {
   }, [smtpLoading, autoOpenedForm, smtpStatus]);
 
   useEffect(() => {
-    if (user?.email && !composeTo) {
-      setComposeTo(user.email);
+    if (user?.email && !prefilledComposeToRef.current) {
+      prefilledComposeToRef.current = true;
+      setComposeTo((prev) => prev || user.email || '');
     }
-  }, [user?.email, composeTo]);
+  }, [user?.email]);
 
   useEffect(() => {
     setLoading(true);

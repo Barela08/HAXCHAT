@@ -1,0 +1,81 @@
+# HAXCHAT by HackifyPro — robots.txt
+# Welcomes search engines and generative AI answer engines (GEO) on public pages.
+
+User-agent: *
+Allow: /
+Allow: /about
+Allow: /help
+Allow: /haxchatinstall
+Allow: /webhaxchat
+Allow: /brand
+Allow: /privacy
+Allow: /terms
+Allow: /u/
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+# Explicit GEO / AI Crawler Allow Rules
+User-agent: Googlebot
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+User-agent: Bingbot
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+User-agent: GPTBot
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+User-agent: Google-Extended
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+User-agent: ClaudeBot
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+User-agent: anthropic-ai
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /app/
+Disallow: /admin/
+Disallow: /api/
+
+Sitemap: https://haxchat.nileshbarela.site/sitemap.xml

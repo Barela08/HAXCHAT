@@ -391,20 +391,31 @@ export function SettingsPage() {
   const hasPasswordProvider = Boolean(user?.providerData.some((p) => p.providerId === 'password'));
   const profileShareUrl = `https://haxchat.nileshbarela.site/u/${profile?.username || ''}`;
 
+  const hydratedProfileUidRef = useRef<string | null>(null);
+  const hydratedPrivateUidRef = useRef<string | null>(null);
+
   useEffect(() => {
-    setDisplayName(profile?.displayName || '');
-    setBio(profile?.bio || '');
-    setPhotoURL(profile?.photoURL || '');
-    setNewUsername(profile?.username || '');
-    setSearchable(profile?.searchable !== false);
-    if (profile?.privacySettings) setPrivacy(profile.privacySettings);
+    if (!profile?.uid) return;
+    if (hydratedProfileUidRef.current !== profile.uid) {
+      hydratedProfileUidRef.current = profile.uid;
+      setDisplayName(profile.displayName || '');
+      setBio(profile.bio || '');
+      setPhotoURL(profile.photoURL || '');
+      setNewUsername(profile.username || '');
+      setSearchable(profile.searchable !== false);
+    }
+    if (profile.privacySettings) setPrivacy(profile.privacySettings);
   }, [profile]);
 
   useEffect(() => {
-    if (privateInfo?.notificationSettings) setNotifs(privateInfo.notificationSettings);
-    setPhoneCountryCode(privateInfo?.phoneCountryCode || '+91');
-    setPhoneLocal(privateInfo?.phoneNumber || '');
-    setPhoneVisibility(privateInfo?.phoneVisibility || 'nobody');
+    if (!privateInfo?.uid) return;
+    if (privateInfo.notificationSettings) setNotifs(privateInfo.notificationSettings);
+    if (hydratedPrivateUidRef.current !== privateInfo.uid) {
+      hydratedPrivateUidRef.current = privateInfo.uid;
+      setPhoneCountryCode(privateInfo.phoneCountryCode || '+91');
+      setPhoneLocal(privateInfo.phoneNumber || '');
+      setPhoneVisibility(privateInfo.phoneVisibility || 'nobody');
+    }
   }, [privateInfo]);
 
   useEffect(() => {
