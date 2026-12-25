@@ -64,6 +64,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { ChatAttachmentMenu, VoiceRecorderModal } from '../components/ChatAttachmentMenu';
+import { ChatCameraModal } from '../components/ChatCameraModal';
 import { ChatCallTimelineCard } from '../components/ChatCallTimelineCard';
 import { LinkifiedText } from '../components/LinkifiedText';
 import {
@@ -72,7 +73,6 @@ import {
   UserUnblockedBanner,
 } from '../components/ChatEventIndicators';
 import { EmojiGifPicker } from '../components/EmojiGifPicker';
-import { GifLogoIcon } from '../components/GifLogoIcon';
 import { LocationMessageCard } from '../components/LocationMessageCard';
 import { MessageStatusIcon, type MessageDeliveryStatus } from '../components/MessageStatusIcon';
 import { UnifiedForwardSheet } from '../components/UnifiedForwardSheet';
@@ -241,6 +241,15 @@ export function ChatsPage() {
   const [pickerInitialTab, setPickerInitialTab] = useState<'emoji' | 'gif'>('emoji');
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voiceRecordSec, setVoiceRecordSec] = useState(0);
+  const inlineRecorderRef = useRef<MediaRecorder | null>(null);
+  const inlineVoiceStreamRef = useRef<MediaStream | null>(null);
+  const inlineVoiceChunksRef = useRef<Blob[]>([]);
+  const inlineVoiceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const inlineVoiceSecRef = useRef(0);
+  const inlineVoiceSendOnStopRef = useRef(false);
   const [stagedFiles, setStagedFiles] = useState<StagedAttachment[]>([]);
   const [lightboxMedia, setLightboxMedia] = useState<{ url: string; name: string } | null>(null);
   const uploadHandlesRef = useRef<Map<string, ActiveUploadHandle>>(new Map());
@@ -1387,24 +1396,298 @@ export function ChatsPage() {
   };
 
   const handleStageVoiceBlob = (blob: Blob, durationSeconds: number, mimeType: string) => {
-    const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'm4a' : 'webm';
-    const fileName = `voice_${Date.now()}.${ext}`;
-    const previewUrl = URL.createObjectURL(blob);
-    setStagedFiles((prev) => [
-      ...prev,
-      {
-        id: generateSafeId('voice'),
-        category: 'voice',
-        file: blob,
-        name: fileName,
-        mimeType: mimeType || 'audio/webm',
-        size: blob.size,
-        previewUrl,
-        durationSeconds,
-        progress: 0,
-        status: 'pending',
-      },
-    ]);
+    void sendDirectMediaItem({
+      category: 'voice',
+      file: blob,
+      fileName: `voice_${Date.now()}.${mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'm4a' : 'webm'}`,
+      mimeType: mimeType || 'audio/webm',
+      caption: '',
+      durationSeconds,
+    });
+  };
+
+  const sendDirectMediaItem = useCallback(
+    async (payload: {
+      category: 'photo' | 'video' | 'voice';
+      file: Blob;
+      fileName: string;
+      mimeType: string;
+      caption: string;
+      durationSeconds?: number;
+    }) => {
+      if (!activeConvId || !activeChat || !uid || !profile) return;
+      if (isBlocked) {
+        setComposerError('You have blocked this user. Unblock them to send messages.');
+        return;
+      }
+      if (isRequestRecipient) {
+        setComposerError('Accept the message request above before replying.');
+        return;
+      }
+      if (initiatorLimitReached) {
+        setComposerError(`Wait for @${activeChat.peerUsername} to accept your request before sending another message.`);
+        return;
+      }
+      if (isDeclined) {
+        setComposerError('This message request was declined.');
+        return;
+      }
+
+      const stageId = generateSafeId('dir');
+      const safeName = sanitizeFileName(payload.fileName);
+      const previewUrl = URL.createObjectURL(payload.file);
+      setStagedFiles((prev) => [
+        ...prev,
+        {
+          id: stageId,
+          category: payload.category,
+          file: payload.file,
+          name: safeName,
+          mimeType: payload.mimeType,
+          size: payload.file.size,
+          previewUrl,
+          durationSeconds: payload.durationSeconds,
+          progress: 0,
+          status: 'uploading',
+        },
+      ]);
+
+      const handle = uploadConversationAttachment({
+        conversationId: activeConvId,
+        messageId: generateSafeId('att'),
+        file: payload.file,
+        fileName: safeName,
+        contentType: payload.mimeType,
+        onProgress: (pct) => {
+          setStagedFiles((prev) => prev.map((f) => (f.id === stageId ? { ...f, progress: pct } : f)));
+        },
+      });
+      uploadHandlesRef.current.set(stageId, handle);
+
+      try {
+        const { downloadUrl, dataUrl, storagePath } = await handle.promise;
+        const msgId = generateSafeId('msg');
+        const msgType: MessageType = payload.category === 'photo' ? 'image' : payload.category;
+        const cleanCaption = payload.caption.trim();
+        const meta: AttachmentMeta = {
+          name: safeName,
+          mimeType: payload.category === 'photo' ? 'image/jpeg' : payload.mimeType,
+          size: payload.file.size,
+          category: payload.category,
+          ...(downloadUrl ? { downloadUrl } : {}),
+          ...(dataUrl ? { dataUrl } : {}),
+          ...(storagePath ? { storagePath } : {}),
+          ...(payload.durationSeconds ? { durationSeconds: payload.durationSeconds } : {}),
+        };
+        const shortPreview = (
+          payload.category === 'photo'
+            ? `Photo${cleanCaption ? `: ${cleanCaption}` : ''}`
+            : payload.category === 'video'
+              ? `Video${cleanCaption ? `: ${cleanCaption}` : ''}`
+              : `Voice message (${formatDurationSeconds(payload.durationSeconds)})`
+        ).slice(0, 180);
+
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'conversations', activeConvId, 'messages', msgId), {
+          messageId: msgId,
+          conversationId: activeConvId,
+          senderId: uid,
+          messageType: msgType,
+          text: cleanCaption.slice(0, MESSAGE_TEXT_MAX),
+          replyTo: replyTo || null,
+          attachment: meta,
+          reactions: {},
+          forwarded: false,
+          edited: false,
+          deleted: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        const convUpdate: Record<string, unknown> = {
+          lastMessageText: shortPreview,
+          lastMessageSenderId: uid,
+          lastMessageType: msgType,
+          updatedAt: serverTimestamp(),
+        };
+        if (isRequestInitiator) {
+          convUpdate.initiatorMessageCount = Math.min(10, (activeConv?.initiatorMessageCount ?? 0) + 1);
+        }
+        batch.update(doc(db, 'conversations', activeConvId), convUpdate);
+        batch.update(doc(db, 'users', uid, 'chats', activeConvId), {
+          lastMessageText: shortPreview,
+          lastMessageSenderId: uid,
+          lastMessageType: msgType,
+          unreadCount: 0,
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'users', activeChat.peerUid, 'chats', activeConvId), {
+          lastMessageText: shortPreview,
+          lastMessageSenderId: uid,
+          lastMessageType: msgType,
+          unreadCount: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+
+        setReplyTo(null);
+        URL.revokeObjectURL(previewUrl);
+        setStagedFiles((prev) => prev.filter((f) => f.id !== stageId));
+
+        if (user && activeChat.peerUid) {
+          void triggerWebPushNotification(user, {
+            recipientUids: [activeChat.peerUid],
+            title: profile?.displayName || (profile?.username ? `@${profile.username}` : 'HAXCHAT'),
+            body: shortPreview,
+            url: `/app/chats/${activeConvId}`,
+            tag: `chat_${activeConvId}`,
+            kind: 'message',
+            conversationId: activeConvId,
+          });
+        }
+      } catch (err) {
+        const friendly = formatStorageError(err);
+        setStagedFiles((prev) =>
+          prev.map((f) => (f.id === stageId ? { ...f, status: 'error', error: friendly } : f)),
+        );
+        setComposerError(friendly);
+        notify(friendly);
+      } finally {
+        uploadHandlesRef.current.delete(stageId);
+      }
+    },
+    [
+      activeChat,
+      activeConv?.initiatorMessageCount,
+      activeConvId,
+      initiatorLimitReached,
+      isBlocked,
+      isDeclined,
+      isRequestInitiator,
+      isRequestRecipient,
+      profile,
+      replyTo,
+      uid,
+      user,
+    ],
+  );
+
+  const cleanupInlineVoice = useCallback(() => {
+    if (inlineVoiceTimerRef.current) {
+      clearInterval(inlineVoiceTimerRef.current);
+      inlineVoiceTimerRef.current = null;
+    }
+    inlineVoiceStreamRef.current?.getTracks().forEach((t) => t.stop());
+    inlineVoiceStreamRef.current = null;
+    inlineRecorderRef.current = null;
+    inlineVoiceChunksRef.current = [];
+    inlineVoiceSecRef.current = 0;
+    inlineVoiceSendOnStopRef.current = false;
+    setVoiceRecording(false);
+    setVoiceRecordSec(0);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupInlineVoice();
+    };
+  }, [activeConvId, cleanupInlineVoice]);
+
+  const startInlineVoiceRecord = async () => {
+    if (composerLocked || voiceRecording) return;
+    setComposerError(null);
+    setShowEmojiPicker(false);
+    setShowAttachMenu(false);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceModalOpen(true);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      inlineVoiceStreamRef.current = stream;
+      const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+      const chosen = candidates.find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+      const rec = chosen ? new MediaRecorder(stream, { mimeType: chosen }) : new MediaRecorder(stream);
+      inlineRecorderRef.current = rec;
+      inlineVoiceChunksRef.current = [];
+      inlineVoiceSecRef.current = 0;
+      inlineVoiceSendOnStopRef.current = false;
+      setVoiceRecordSec(0);
+
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) inlineVoiceChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        const shouldSend = inlineVoiceSendOnStopRef.current;
+        const duration = Math.max(1, inlineVoiceSecRef.current);
+        const mime = rec.mimeType || chosen || 'audio/webm';
+        const blob = new Blob(inlineVoiceChunksRef.current, { type: mime });
+        cleanupInlineVoice();
+        if (shouldSend && blob.size > 0) {
+          const ext = mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : 'webm';
+          void sendDirectMediaItem({
+            category: 'voice',
+            file: blob,
+            fileName: `voice_${Date.now()}.${ext}`,
+            mimeType: mime,
+            caption: '',
+            durationSeconds: duration,
+          });
+        }
+      };
+
+      rec.start();
+      setVoiceRecording(true);
+      inlineVoiceTimerRef.current = setInterval(() => {
+        inlineVoiceSecRef.current += 1;
+        setVoiceRecordSec(inlineVoiceSecRef.current);
+        if (inlineVoiceSecRef.current >= 300) {
+          inlineVoiceSendOnStopRef.current = true;
+          inlineRecorderRef.current?.stop();
+        }
+      }, 1000);
+    } catch {
+      cleanupInlineVoice();
+      setComposerError('Microphone permission denied. Allow mic access to record voice messages.');
+      notify('Allow microphone permission to send voice messages.');
+    }
+  };
+
+  const cancelInlineVoiceRecord = () => {
+    inlineVoiceSendOnStopRef.current = false;
+    if (inlineRecorderRef.current && inlineRecorderRef.current.state !== 'inactive') {
+      try {
+        inlineRecorderRef.current.stop();
+      } catch {
+        cleanupInlineVoice();
+      }
+    } else {
+      cleanupInlineVoice();
+    }
+  };
+
+  const sendInlineVoiceRecord = () => {
+    inlineVoiceSendOnStopRef.current = true;
+    if (inlineRecorderRef.current && inlineRecorderRef.current.state !== 'inactive') {
+      inlineRecorderRef.current.stop();
+    } else {
+      cleanupInlineVoice();
+    }
+  };
+
+  const handleCameraCapturedSend = (payload: {
+    file: File;
+    category: 'photo' | 'video';
+    caption: string;
+    durationSeconds?: number;
+  }) => {
+    void sendDirectMediaItem({
+      category: payload.category,
+      file: payload.file,
+      fileName: payload.file.name,
+      mimeType: payload.file.type || (payload.category === 'photo' ? 'image/jpeg' : 'video/webm'),
+      caption: payload.caption,
+      durationSeconds: payload.durationSeconds,
+    });
   };
 
   const removeStagedFile = (id: string) => {
@@ -3284,13 +3567,13 @@ export function ChatsPage() {
                   } else if (cat === 'audio') audioInputRef.current?.click();
                   else if (cat === 'document') docInputRef.current?.click();
                 }}
-                onCapturePhoto={() => cameraInputRef.current?.click()}
+                onCapturePhoto={() => setCameraOpen(true)}
                 onOpenGifPicker={() => {
                   setPickerInitialTab('gif');
                   setShowEmojiPicker(true);
                   setShowAttachMenu(false);
                 }}
-                onStartVoice={() => setVoiceModalOpen(true)}
+                onStartVoice={() => void startInlineVoiceRecord()}
                 onShareLocation={() => {
                   setLocError(null);
                   setShowLocationModal(true);
@@ -3306,7 +3589,7 @@ export function ChatsPage() {
                 onSendQuickGif={(card) => void handleSendQuickGif(card)}
               />
 
-              <form onSubmit={handleSend} className="flex items-end gap-1 sm:gap-1.5">
+              <form onSubmit={handleSend} className="flex items-end gap-2">
                 <input ref={photoInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'photo'); e.target.value = ''; }} />
                 <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'photo'); e.target.value = ''; }} />
                 <input ref={videoInputRef} type="file" accept="video/*" multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'video'); e.target.value = ''; }} />
@@ -3314,103 +3597,133 @@ export function ChatsPage() {
                 <input ref={audioInputRef} type="file" accept={MEDIA_RULES.audio.accept} className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'audio'); e.target.value = ''; }} />
                 <input ref={docInputRef} type="file" accept={MEDIA_RULES.document.accept} multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'document'); e.target.value = ''; }} />
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (showEmojiPicker && pickerInitialTab === 'emoji') {
-                      setShowEmojiPicker(false);
-                    } else {
-                      setPickerInitialTab('emoji');
-                      setShowEmojiPicker(true);
-                      setShowAttachMenu(false);
-                    }
-                  }}
-                  aria-label="Toggle emoji picker"
-                  className={`flex h-10 w-8 shrink-0 items-center justify-center rounded-xl transition sm:h-11 sm:w-10 ${
-                    showEmojiPicker && pickerInitialTab === 'emoji'
-                      ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-2)]'
-                  }`}
-                >
-                  <Smile className="h-[19px] w-[19px] sm:h-5 sm:w-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (showEmojiPicker && pickerInitialTab === 'gif') {
-                      setShowEmojiPicker(false);
-                    } else {
-                      setPickerInitialTab('gif');
-                      setShowEmojiPicker(true);
-                      setShowAttachMenu(false);
-                    }
-                  }}
-                  disabled={composerLocked}
-                  aria-label="Open GIF picker"
-                  className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--surface-2)] disabled:opacity-40 sm:h-11 sm:w-10"
-                >
-                  <GifLogoIcon size={22} active={showEmojiPicker && pickerInitialTab === 'gif'} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => photoInputRef.current?.click()}
-                  disabled={composerLocked}
-                  aria-label="Open gallery"
-                  title="Gallery"
-                  className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--accent)] disabled:opacity-40 sm:h-11 sm:w-10"
-                >
-                  <ImageIcon className="h-[19px] w-[19px] sm:h-5 sm:w-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => cameraInputRef.current?.click()}
-                  disabled={composerLocked}
-                  aria-label="Open camera"
-                  title="Camera"
-                  className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--accent)] disabled:opacity-40 sm:h-11 sm:w-10"
-                >
-                  <Camera className="h-[19px] w-[19px] sm:h-5 sm:w-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setShowAttachMenu((v) => !v); setShowEmojiPicker(false); }}
-                  disabled={composerLocked}
-                  aria-label="Open attachment menu"
-                  aria-expanded={showAttachMenu}
-                  className={`flex h-10 w-8 shrink-0 items-center justify-center rounded-xl transition disabled:opacity-40 sm:h-11 sm:w-10 ${
-                    showAttachMenu ? 'bg-[var(--accent)]/15 text-[var(--accent)]' : 'text-[var(--text-muted)] hover:bg-[var(--surface-2)]'
-                  }`}
-                >
-                  <Paperclip className="h-[19px] w-[19px] sm:h-5 sm:w-5" />
-                </button>
-                <input
-                  type="text"
-                  value={draft}
-                  onChange={(e) => handleDraftChange(e.target.value)}
-                  disabled={composerLocked}
-                  placeholder={
-                    isBlocked
-                      ? 'Unblock user to message'
-                      : isRequestRecipient
-                        ? 'Accept request above to reply…'
-                        : initiatorLimitReached
-                          ? 'Waiting for request acceptance…'
-                          : isDeclined
-                            ? 'Request declined'
-                            : 'Message…'
-                  }
-                  aria-label="Message input"
-                  maxLength={MESSAGE_TEXT_MAX}
-                  className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50 sm:min-h-[44px] sm:px-3.5"
-                />
-                <button
-                  type="submit"
-                  disabled={sending || composerLocked || (!draft.trim() && stagedFiles.length === 0)}
-                  aria-label={editingMsg ? 'Save edited message' : 'Send message'}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-40 sm:h-11 sm:w-11"
-                >
-                  <Send className="h-4 w-4" aria-hidden="true" />
-                </button>
+                {voiceRecording ? (
+                  <>
+                    <div className="flex min-h-[46px] min-w-0 flex-1 items-center gap-2.5 rounded-full border border-rose-500/40 bg-[var(--surface-2)] px-3 py-1.5">
+                      <button
+                        type="button"
+                        onClick={cancelInlineVoiceRecord}
+                        aria-label="Cancel voice recording"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-rose-400 transition hover:bg-rose-500/15"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-500" aria-hidden="true" />
+                      <span className="font-mono-tabular shrink-0 text-sm font-semibold text-[var(--text)]">
+                        {formatDurationSeconds(voiceRecordSec)}
+                      </span>
+                      <span className="truncate text-xs text-[var(--text-muted)]">
+                        Recording voice… tap send
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={sendInlineVoiceRecord}
+                      aria-label="Send voice message"
+                      className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm transition hover:bg-[var(--accent-hover)] active:scale-95"
+                    >
+                      <Send className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex min-h-[46px] min-w-0 flex-1 items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 focus-within:border-[var(--accent)]/60">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (showEmojiPicker) {
+                            setShowEmojiPicker(false);
+                          } else {
+                            setPickerInitialTab('emoji');
+                            setShowEmojiPicker(true);
+                            setShowAttachMenu(false);
+                          }
+                        }}
+                        aria-label="Toggle emoji picker"
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
+                          showEmojiPicker
+                            ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                            : 'text-[var(--text-muted)] hover:bg-[var(--surface)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        <Smile className="h-[22px] w-[22px]" />
+                      </button>
+
+                      <input
+                        type="text"
+                        value={draft}
+                        onChange={(e) => handleDraftChange(e.target.value)}
+                        disabled={composerLocked}
+                        placeholder={
+                          isBlocked
+                            ? 'Unblock user to message'
+                            : isRequestRecipient
+                              ? 'Accept request above to reply…'
+                              : initiatorLimitReached
+                                ? 'Waiting for request acceptance…'
+                                : isDeclined
+                                  ? 'Request declined'
+                                  : 'Message'
+                        }
+                        aria-label="Message input"
+                        maxLength={MESSAGE_TEXT_MAX}
+                        className="min-h-[40px] min-w-0 flex-1 bg-transparent px-2 text-[15px] text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() => { setShowAttachMenu((v) => !v); setShowEmojiPicker(false); }}
+                        disabled={composerLocked}
+                        aria-label="Open attachment menu"
+                        aria-expanded={showAttachMenu}
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition disabled:opacity-40 ${
+                          showAttachMenu
+                            ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                            : 'text-[var(--text-muted)] hover:bg-[var(--surface)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        <Paperclip className="h-5 w-5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAttachMenu(false);
+                          setShowEmojiPicker(false);
+                          setCameraOpen(true);
+                        }}
+                        disabled={composerLocked}
+                        aria-label="Open camera"
+                        title="Camera"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--accent)] disabled:opacity-40"
+                      >
+                        <Camera className="h-5 w-5" />
+                      </button>
+                    </div>
+
+                    {draft.trim() || stagedFiles.length > 0 || editingMsg ? (
+                      <button
+                        type="submit"
+                        disabled={sending || composerLocked || (!draft.trim() && stagedFiles.length === 0)}
+                        aria-label={editingMsg ? 'Save edited message' : 'Send message'}
+                        className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm transition hover:bg-[var(--accent-hover)] active:scale-95 disabled:opacity-40"
+                      >
+                        <Send className="h-5 w-5" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={composerLocked}
+                        onClick={() => void startInlineVoiceRecord()}
+                        aria-label="Record voice message"
+                        title="Tap to record voice message"
+                        className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm transition hover:bg-[var(--accent-hover)] active:scale-95 disabled:opacity-40"
+                      >
+                        <Mic className="h-5 w-5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </>
+                )}
               </form>
             </div>
           </>
@@ -3616,6 +3929,14 @@ export function ChatsPage() {
         open={voiceModalOpen}
         onCancel={() => setVoiceModalOpen(false)}
         onSendVoice={handleStageVoiceBlob}
+      />
+
+      <ChatCameraModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onOpenGallery={() => photoInputRef.current?.click()}
+        onOpenSystemCamera={() => cameraInputRef.current?.click()}
+        onSendCaptured={handleCameraCapturedSend}
       />
 
       {lightboxMedia && (
