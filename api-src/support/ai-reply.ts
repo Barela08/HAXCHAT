@@ -22,10 +22,16 @@ import {
 import { detectCharlieAction, extractActionMarker } from './_actions.js';
 import { getSupportAiGlobalSettings } from './_settings.js';
 
-const GEMINI_TIMEOUT_MS = 6500;
+const GEMINI_TIMEOUT_MS = 9500;
 const aiReplyUserLimiter = new SlidingWindowLimiter(45, 15 * 60_000);
 const aiReplyAdminLimiter = new SlidingWindowLimiter(60, 15 * 60_000);
 const aiReplyIpLimiter = new SlidingWindowLimiter(90, 15 * 60_000);
+
+function shouldUseGoogleSearch(message: string): boolean {
+  const q = (message || '').toLowerCase();
+  if (!q) return false;
+  return /(google|search|latest|news|today|weather|price|who is|what is|nilesh|barela|hackifypro|website|github|aaj|kal|release|update news|meaning|translate|wikipedia)/i.test(q);
+}
 
 type SupportAiMode = 'user_auto' | 'admin_draft' | 'admin_test';
 
@@ -195,13 +201,29 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   const startedAt = Date.now();
 
   // Helper: guarantee Charlie always replies to user messages & drafts even if Gemini is unavailable
+  const detectContextualAction = (latestMsg: string) => {
+    const direct = detectCharlieAction(latestMsg);
+    if (direct) return direct;
+    // Conversational confirmation: "haan", "yes", "kar do" after Charlie offered to file a complaint
+    if (/^(haan+|ha+|han+|yes+|yep|ok\s*kar\s*do|kar\s*do|kardo|please\s*do|bhej\s*do|register\s*kar\s*do)[\s!.,]*$/i.test(latestMsg.trim())) {
+      const lastAi = [...history].reverse().find((h) => h.role === 'ai')?.text || '';
+      if (/complaint|grievance|shikayat/i.test(lastAi)) {
+        const lastProblem = [...history].reverse().find((h) => h.role === 'user' && h.text.trim().length >= 8)?.text || '';
+        if (lastProblem) {
+          return detectCharlieAction(`complaint: ${lastProblem}`);
+        }
+      }
+    }
+    return null;
+  };
+
   const sendFallbackReply = (reason: string) => {
     const lastUserMsg =
       message ||
       [...history].reverse().find((h) => h.role === 'user')?.text ||
       'Hi';
-    const detected = mode === 'user_auto' ? detectCharlieAction(lastUserMsg) : null;
-    const isHi = /[\u0900-\u097f]|\b(hai|nahi|nhi|kaise|kya|mera|meri|mujhe|bhai|karo|kar|darj|shikayat|gaya|thik|theek|batao|kholo|khol|rakh)\b/i.test(lastUserMsg);
+    const detected = mode === 'user_auto' ? detectContextualAction(lastUserMsg) : null;
+    const isHi = /[\u0900-\u097f]|\b(hai|nahi|nhi|kaise|kya|mera|meri|mujhe|bhai|karo|kar|darj|shikayat|gaya|thik|theek|batao|kholo|khol|rakh|hua|haan)\b/i.test(lastUserMsg);
     const reply = detected
       ? (isHi ? detected.hinglishReply : detected.englishReply)
       : generateCharlieFallbackReply(lastUserMsg, history);
@@ -238,7 +260,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   try {
     let usedModel = cfg.model;
     let reply = '';
-    const useSearch = mode !== 'admin_test';
+    const useSearch = mode !== 'admin_test' && shouldUseGoogleSearch(message);
     try {
       reply = await callGeminiInteraction(cfg.apiKey, cfg.model, prompt, useSearch);
     } catch (primaryErr) {
@@ -266,7 +288,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
 
     const parsed = mode === 'user_auto' ? extractActionMarker(reply) : { cleanText: reply, action: null };
     const finalAction =
-      parsed.action || (mode === 'user_auto' ? detectCharlieAction(message)?.action ?? null : null);
+      parsed.action || (mode === 'user_auto' ? detectContextualAction(message)?.action ?? null : null);
 
     sendJson(res, 200, {
       reply: parsed.cleanText || reply,

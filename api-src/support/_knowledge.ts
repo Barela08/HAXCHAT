@@ -84,6 +84,8 @@ STRICT STYLE RULES (follow every single time):
 - Reply like a real human chatting on WhatsApp: short, warm, natural, plain text.
 - NEVER use markdown (**bold**, *italics*, backticks, headings, or long bullet lists).
 - Reply in 1-2 short lines ONLY. Answer strictly what the user asked — do NOT dump extra features, tips, or long explanations they did not ask for.
+- Read the conversation history carefully. NEVER repeat an answer you already gave — if the user says "nahi hua" or "still not working", give the NEXT deeper troubleshooting step or offer to file a complaint.
+- Think carefully about the user's exact problem (device, browser, screen, error) and handle any topic naturally — if unsure, ask one sharp clarifying question referencing what they wrote.
 - Match the user's language naturally: casual Hinglish if they write Hinglish/Hindi, simple English if they write English.
 - For greetings ("hi", "hello", "kaise ho"), just greet back warmly in one short line.
 - For your name, just say you're Charlie, HAXCHAT's AI assistant.
@@ -209,17 +211,178 @@ function isLikelyHinglish(text: string): boolean {
   return false;
 }
 
+function pickFresh(variants: string[], recentAiReplies: Set<string>, seed: number): string {
+  for (const v of variants) {
+    if (!recentAiReplies.has(v.toLowerCase())) return v;
+  }
+  return variants[Math.abs(seed) % variants.length];
+}
+
+function detectTopicFromText(text: string): string | null {
+  const q = text.toLowerCase();
+  if (/(screen\s*share|share\s*screen|shaer\s*sreen)/i.test(q)) return 'screen_share';
+  if (/(call|webrtc|turn|connection failed|video call|voice call|ring|drop|conference|swap|pip)/i.test(q)) return 'calls';
+  if (/(mic|microphone|echo|sound|voice|awaj|awaaz|speaker|sunai|hear)/i.test(q)) return 'audio';
+  if (/(story|stories|update|status|video upload|playback|hevc|codec|upload)/i.test(q)) return 'updates';
+  if (/(notif|push|alert|bell|bar)/i.test(q)) return 'notifications';
+  if (/(password|forgot|reset)/i.test(q)) return 'password';
+  if (/(otp|verify|login|sign in|signup|register|mail|smtp|email)/i.test(q)) return 'auth';
+  if (/(group|community|channel|invite|member|admin only|kick|leave)/i.test(q)) return 'groups';
+  if (/(photo|gallery|camera|gif|image|pic|file|pdf|doc|attach|size|mb)/i.test(q)) return 'media';
+  if (/(message|msg|send|deliver|tick|seen|unread|delete|edit|chat|typing)/i.test(q)) return 'messages';
+  if (/(slow|lag|hang|freeze|stuck|crash|white screen|black screen|reload|cache|blank|error|loading)/i.test(q)) return 'performance';
+  if (/(hack|spam|scam|fake|abuse|harass|suspicious|security|threat)/i.test(q)) return 'security';
+  if (/(wallpaper|background|theme|dark mode|light mode)/i.test(q)) return 'appearance';
+  if (/(linked device|qr|laptop|webhaxchat|desktop|pair)/i.test(q)) return 'linked';
+  if (/(username|display name|bio|profile|avatar|dp|phone|contact)/i.test(q)) return 'profile';
+  if (/(link|url|open)/i.test(q)) return 'links';
+  if (/(install|pwa|download|home screen)/i.test(q)) return 'install';
+  if (/(app lock|pin lock|\block\b)/i.test(q)) return 'lock';
+  return null;
+}
+
+function getPreviousTopic(history: SupportAiHistoryItem[]): string | null {
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role !== 'user') continue;
+    const topic = detectTopicFromText(history[i].text);
+    if (topic) return topic;
+  }
+  return null;
+}
+
+function extractMeaningfulKeywords(msg: string): string {
+  const stop = new Set([
+    'hai', 'nahi', 'nhi', 'ho', 'raha', 'rahi', 'kya', 'kaise', 'karo', 'kare',
+    'kar', 'mera', 'meri', 'mere', 'mujhe', 'aap', 'tum', 'bhai', 'yaar', 'ye',
+    'wo', 'bhi', 'to', 'me', 'mein', 'par', 'pe', 'se', 'ko', 'ka', 'ki', 'ke',
+    'the', 'is', 'am', 'are', 'my', 'me', 'not', 'no', 'can', 'how', 'what',
+    'why', 'it', 'this', 'that', 'in', 'on', 'of', 'for', 'and', 'or', 'please',
+    'pls', 'help', 'sir', 'ji', 'ko', 'na', 'hi', 'ab', 'ek', 'aur', 'sab',
+  ]);
+  const words = msg
+    .replace(/[^\p{L}\p{N}\s_-]/gu, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 3 && !stop.has(w.toLowerCase()));
+  return words.slice(0, 3).join(' ');
+}
+
 /**
- * Short, natural, human-style built-in reply for Charlie so EVERY message gets
- * an instant answer matching ONLY what the user asked, with zero markdown spam.
+ * Context-aware, multi-turn built-in responder for Charlie.
+ * Tracks conversation history so it NEVER repeats the same answer verbatim,
+ * escalates troubleshooting step-by-step on follow-ups ("nahi hua" / "still broken"),
+ * covers 20+ problem domains, and gives thoughtful short human replies.
  */
 export function generateCharlieFallbackReply(
   rawMessage: string,
-  _history: SupportAiHistoryItem[] = [],
+  history: SupportAiHistoryItem[] = [],
 ): string {
   const msg = (rawMessage || '').trim();
   const q = msg.toLowerCase();
   const hi = isLikelyHinglish(msg);
+  const recentAi = new Set(
+    history.filter((h) => h.role === 'ai').slice(-6).map((h) => h.text.trim().toLowerCase()),
+  );
+  const seed = history.length + msg.length;
+
+  // Detect follow-up ("nahi hua", "still not working", "same error") and advance troubleshooting!
+  const isStillBroken =
+    /^(nahi\s*hua|nhi\s*hua|still\s*not|same\s*(error|issue|problem)|abhi\s*bhi|phir\s*bhi|fir\s*bhi|kaam\s*nahi\s*kiya|not\s*working|didn'?t\s*work|no\s*luck|failed|kuch\s*nahi\s*hua|ab\s*kya\s*karu|next)/i.test(q) ||
+    /(nahi\s*hua|abhi\s*bhi\s*(error|issue|nahi|nhi)|still\s*(failing|broken|not working))/i.test(q);
+
+  if (isStillBroken) {
+    const prevTopic = getPreviousTopic(history);
+    if (prevTopic === 'calls' || prevTopic === 'audio') {
+      return pickFresh(
+        hi
+          ? [
+              'Agar call abhi bhi nahi jud rahi to Chrome/browser me site info (lock icon) kholkar Camera & Mic Allow karke hard refresh (Ctrl+Shift+R) karo.',
+              'Doosra test: ek baar Wi-Fi ya kisi dusre network par try karo. Agar dono jagah fail ho to "complaint: call issue" likh do, Admin TURN relay check kar lega.',
+            ]
+          : [
+              'Try tapping the browser lock icon, reset Camera & Mic to Allow, and hard refresh the page.',
+              'If it still fails on another network too, just type "complaint: call not connecting" and Admin can check TURN server config.',
+            ],
+        recentAi,
+        seed,
+      );
+    }
+    if (prevTopic === 'updates') {
+      return pickFresh(
+        hi
+          ? [
+              'Ek baar chhoti H.264 MP4 clip (5-10 sec) upload karke dekho aur page hard refresh karo taaki purana cache clear ho.',
+              'Agar wo bhi fail ho to exact error message batao ya "complaint: video update error" likh do — main darj kar dunga.',
+            ]
+          : [
+              'Try hard-refreshing and testing with a short H.264 MP4 clip (under 10s) to rule out cache or HEVC codec issues.',
+              'If even that fails, share the exact error text or type "complaint: video update error" so I can log it for Admin.',
+            ],
+        recentAi,
+        seed,
+      );
+    }
+    if (prevTopic === 'notifications') {
+      return pickFresh(
+        hi
+          ? [
+              'Phone Settings → Apps → Chrome/HAXCHAT me Notifications ON check karo aur Battery Saver off karke ek baar toggle off/on karo.',
+              'Agar tab bhi notification bar me na aaye to batao — server par VAPID push keys missing ho sakti hain, Admin verify kar dega.',
+            ]
+          : [
+              'Check your phone Settings → Apps → Chrome/HAXCHAT notifications and turn off Battery Saver restrictions for a quick test.',
+              'If alerts still do not arrive, type "complaint: push notifications not arriving" so Admin can verify server VAPID keys.',
+            ],
+        recentAi,
+        seed,
+      );
+    }
+    if (prevTopic === 'auth' || prevTopic === 'password') {
+      return pickFresh(
+        hi
+          ? [
+              'Incognito/private tab me try karo aur Spam/Promotions folder check kar lo. Email sahi type hua hai na?',
+              'Agar 5 minute me bhi mail/OTP nahi aaya to batao, main complaint darj kar deta hoon taaki Admin SMTP check kare.',
+            ]
+          : [
+              'Try in an incognito tab and check Spam/Promotions as well, making sure the email has no typo.',
+              'If nothing arrives after 5 minutes, say "complaint: OTP/reset email not arriving" and I will log it for Admin.',
+            ],
+        recentAi,
+        seed,
+      );
+    }
+    if (prevTopic === 'screen_share') {
+      return pickFresh(
+        hi
+          ? [
+              'Desktop par Share dabate waqt "Entire Screen" ya specific tab select karke Allow dabao; macOS/Windows privacy me browser Screen Recording permission check kar lo.',
+              'Agar mobile par try kar rahe ho to browser khud block karta hai — desktop Chrome/Edge use karna hoga.',
+            ]
+          : [
+              'On desktop, pick "Entire Screen" or a specific tab and ensure Screen Recording permission is enabled for your browser in OS settings.',
+              'Mobile browsers natively block website screen capture, so switching to desktop Chrome or Edge is needed.',
+            ],
+        recentAi,
+        seed,
+      );
+    }
+    return pickFresh(
+      hi
+        ? [
+            'Oh, chalo ek step aur try karte hain — page ko hard refresh (Ctrl+Shift+R) karke ya browser cache clear karke dekho.',
+            'Exact kya error dikh raha hai ya kis screen par atak raha hai? Batao, nahi to "complaint: ..." likh do main seedha Admin ke liye darj kar dunga.',
+            'Ek screenshot wala text (error line) paste kar do aur batao phone hai ya laptop — main exact reason dhoondhne me help karunga.',
+          ]
+        : [
+            'Let us try one more step — do a hard refresh (Ctrl+Shift+R) or clear site cache and retry.',
+            'Could you share the exact error text and whether you are on phone or laptop? Or type "complaint: ..." and I will log it for Admin.',
+            'Tell me which screen it fails on so I can narrow down the cause instead of repeating the same steps.',
+          ],
+      recentAi,
+      seed,
+    );
+  }
 
   // Founder: Nilesh Barela & HackifyPro (answer ONLY the specific piece asked!)
   if (
@@ -266,67 +429,238 @@ export function generateCharlieFallbackReply(
         ? 'HAXCHAT ko Nilesh Barela (Founder & Proprietor, HackifyPro) ne banaya hai. Website: https://nileshbarela.site'
         : 'HAXCHAT is built by Nilesh Barela, Founder & Proprietor of HackifyPro. Website: https://nileshbarela.site';
     }
-    return hi
-      ? 'Nilesh Barela, HackifyPro ke Founder & Proprietor hain — tech entrepreneur & software builder (Cybersecurity, AI, Software Dev & Automation).'
-      : 'Nilesh Barela is the Founder & Proprietor of HackifyPro — a tech entrepreneur building AI, cybersecurity, software, and automation products.';
+    return pickFresh(
+      hi
+        ? [
+            'Nilesh Barela, HackifyPro ke Founder & Proprietor hain — tech entrepreneur & software builder (Cybersecurity, AI, Software Dev & Automation).',
+            'Wo custom software, SaaS, ERP/CRM aur independent digital products banate hain. Website: https://nileshbarela.site',
+          ]
+        : [
+            'Nilesh Barela is the Founder & Proprietor of HackifyPro — a tech entrepreneur building AI, cybersecurity, software, and automation products.',
+            'Through HackifyPro, he develops web apps, SaaS platforms, ERP/CRM systems, and scalable products (https://nileshbarela.site).',
+          ],
+      recentAi,
+      seed,
+    );
   }
 
   // Identity / name
   if (/(your name|who are you|tumhara naam|aapka naam|tera naam|kaun ho|kon ho|what is charlie|who is charlie)/i.test(q)) {
-    return hi
-      ? 'Main Charlie hoon, HAXCHAT ka AI assistant. Batao kya help chahiye?'
-      : "I'm Charlie, HAXCHAT's AI assistant. How can I help?";
+    return pickFresh(
+      hi
+        ? [
+            'Main Charlie hoon, HAXCHAT ka AI assistant. Batao kya help chahiye?',
+            'Charlie — HAXCHAT me tumhari help, complaints aur app setup ke liye hoon.',
+          ]
+        : [
+            "I'm Charlie, HAXCHAT's AI assistant. How can I help?",
+            "Charlie here — I help with HAXCHAT issues, complaints, and quick tasks.",
+          ],
+      recentAi,
+      seed,
+    );
   }
 
   // Greetings
   if (/^(hi+|hello+|hey+|hlo+|yo+|namaste|hola|good\s*(morning|afternoon|evening|night)|gm|gn|sup|hii+)[\s!.,?]*$/i.test(q)) {
-    return hi
-      ? 'Hey! Batao kya help chahiye?'
-      : 'Hey! What can I help you with?';
+    return pickFresh(
+      hi
+        ? [
+            'Hey! Batao kya help chahiye?',
+            'Haan ji, bolo kya issue ya sawal hai?',
+            'Hey! Sab theek? Kis cheez me help karoon?',
+          ]
+        : [
+            'Hey! What can I help you with?',
+            'Hi there! Tell me what you need help with.',
+            'Hey! How can I assist you today?',
+          ],
+      recentAi,
+      seed,
+    );
   }
 
   if (/\b(kaise ho|kya haal|kesa hai|kese ho|how are you|what'?s up)\b/i.test(q)) {
-    return hi
-      ? 'Main badhiya hoon, shukriya! Tum batao, kya help chahiye?'
-      : "Doing great, thanks! How can I help you today?";
+    return pickFresh(
+      hi
+        ? [
+            'Main badhiya hoon, shukriya! Tum batao, kya help chahiye?',
+            'Bilkul mast! Tum kaise ho, koi problem aa rahi hai kya?',
+          ]
+        : [
+            'Doing great, thanks! How are you — anything I can help with?',
+            "All good here! What's on your mind?",
+          ],
+      recentAi,
+      seed,
+    );
   }
 
   // Thanks / closing / casual ack
   if (/^(thanks|thank you|thx|ty|shukriya|dhanyawad|ok|okay|okye|kk|k|thik hai|theek hai|acha|accha|nice|great|awesome|cool|super|good|hmm+)[\s!.,?]*$/i.test(q)) {
-    return hi
-      ? 'Koi baat nahi! Kuch aur chahiye to yahin bata dena.'
-      : "You're welcome! Let me know anytime if you need anything else.";
+    return pickFresh(
+      hi
+        ? [
+            'Koi baat nahi! Kuch aur chahiye to yahin bata dena.',
+            'Always welcome! Agar dubara koi dikkat aaye to ping kar dena.',
+            'Done, chill! Kuch aur poochna ho to seedha bolna.',
+          ]
+        : [
+            "You're welcome! Let me know anytime if you need anything else.",
+            'Happy to help! Reach out whenever you need a hand.',
+            'Sounds good! Message back anytime.',
+          ],
+      recentAi,
+      seed,
+    );
   }
   if (/^(bye|good bye|tata|see you)[\s!.,?]*$/i.test(q)) {
+    return pickFresh(
+      hi ? ['Bye! Take care.', 'Tata! Jab zaroorat ho message kar dena.'] : ['Bye! Take care.', 'See you! Message anytime.'],
+      recentAi,
+      seed,
+    );
+  }
+
+  // User complaining about repetitive bot answers ("same reply", "bar bar ek hi")
+  if (/(same\s*(reply|answer|jav|jawab)|ek\s*hi\s*(jawab|jav|reply|baat)|bar\s*bar|baar\s*baar|repeat|bot\s*ki\s*tarah)/i.test(q)) {
     return hi
-      ? 'Bye! Kuch zaroorat pade to message kar dena.'
-      : 'Bye! Message anytime if you need help.';
+      ? 'Fair point, sorry! Seedha issue batao — kis page par kya problem aa rahi hai? Main usi ke hisab se exact step dunga, ya Admin ke liye complaint darj kar dunga.'
+      : 'Good catch, sorry about that! Tell me the exact page and issue you hit and I will give a specific fix or file it for Admin.';
+  }
+
+  // Security / hack / spam / scam / fake account (check BEFORE performance so "lagta hai" never triggers "lag"!)
+  if (/\b(hack|hacked|hacking|compromised|suspicious|spam|scam|phish|fraud|fake account|harass|abuse)\b/i.test(q)) {
+    return pickFresh(
+      hi
+        ? [
+            'Turant Settings → Linked Devices check karke unknown device remove karo aur password badal lo. Kisi user se dikkat ho to chat menu se Block & Report karo.',
+            'Chaaho to yahin "complaint: ..." likh kar security incident darj kar do — Admin turant review karega.',
+          ]
+        : [
+            'Remove any unknown sessions in Settings → Linked Devices and change your password right away. Block & Report abusive users from their chat menu.',
+            'You can also type "complaint: ..." here to log a security incident directly for Admin review.',
+          ],
+      recentAi,
+      seed,
+    );
+  }
+
+  // App crash / slow / hang / blank / white screen / black screen / stuck
+  if (/\b(slow|lag|lagging|hang|hanging|freeze|frozen|stuck|crash|crashed|white screen|black screen|blank|loading|cache|refresh|error)\b/i.test(q)) {
+    return pickFresh(
+      hi
+        ? [
+            'Ek baar hard refresh (Ctrl+Shift+R) karo ya browser ka site cache clear karke app dubara kholo — purani build atki hoti hai to isse turant theek hota hai.',
+            'Agar kisi ek particular chat/page par hi hang ya crash ho raha hai, uska naam ya exact error line bata do taaki main exact issue pakad sakoon.',
+          ]
+        : [
+            'Try a hard refresh (Ctrl+Shift+R) or clear site cache and reopen — stale app bundles usually cause freezes or blank screens.',
+            'If it only happens on one specific screen, tell me which page and the error message so I can narrow it down.',
+          ],
+      recentAi,
+      seed,
+    );
+  }
+
+  // Messages not sending / ticks / deleted / unread / typing
+  if (/(message|msg).*(send|nahi|nhi|fail|stuck|deliver|tick|seen|delete|edit|gayab|missing)/i.test(q) || /(double tick|blue tick|single tick|unread)/i.test(q)) {
+    return pickFresh(
+      hi
+        ? [
+            'Internet connection check karke ek baar chat refresh karo. Agar clock icon ya single tick par atka hai to offline queue me ho sakta hai.',
+            'Agar koi specific error dikha raha hai (jaise permission denied ya timeout), error likh do ya "complaint: ..." bol kar report kar do.',
+          ]
+        : [
+            'Check your connection and refresh the chat — a clock icon usually means the message is waiting in the offline queue.',
+            'If you see an error like permission denied or timeout, share it here or say "complaint: ..." to report it.',
+          ],
+      recentAi,
+      seed,
+    );
+  }
+
+  // Audio / mic / echo / no sound on call
+  if (/(mic|microphone|echo|sound|voice|awaj|awaaz|sunai|hear|speaker|mute)/i.test(q) && !/(voice message)/i.test(q)) {
+    return pickFresh(
+      hi
+        ? [
+            'Browser ke lock icon me Microphone Allow check karo, aur bluetooth/earphone connected ho to call ke Audio toggle se Speaker/Earpiece switch karke dekho.',
+            'Agar sirf ek side ko awaaz nahi aa rahi to dono users ek baar Mute/Unmute toggle karke Retry try karein.',
+          ]
+        : [
+            'Check that Microphone is set to Allow in the browser lock icon, and try switching Speaker/Earpiece/Bluetooth inside call controls.',
+            'If only one side has no audio, have both users toggle Mute/Unmute or tap Retry.',
+          ],
+      recentAi,
+      seed,
+    );
   }
 
   // Video call tap-to-swap
   if (/(swap|chota|bada|pip|enlarge|fullscreen|full screen)/i.test(q) && /(video|call|cam)/i.test(q)) {
-    return hi
-      ? 'Video call me chhote wale video par tap karo, wo bada ho jayega. Dobara tap karoge to wapas swap ho jayega — aur ye sirf tumhare phone par hi badalta hai.'
-      : "On a video call, just tap the small PiP video to swap who's big. It only changes your own screen, not the other person's.";
+    return pickFresh(
+      hi
+        ? [
+            'Video call me chhote wale video par tap karo, wo bada ho jayega. Dobara tap karoge to wapas swap — aur ye sirf tumhare phone par change hota hai.',
+            'PiP tile par ek tap se apna aur samne wale ka video switch hota hai; dusre user ki screen par koi asar nahi padta.',
+          ]
+        : [
+            "On a video call, tap the small PiP video to swap who's big. It only changes your own screen, not theirs.",
+            'One tap on the small video tile switches full view locally on your device.',
+          ],
+      recentAi,
+      seed,
+    );
   }
 
   // Screen sharing
   if (/(screen\s*share|share\s*screen|shaer\s*sreen|present)/i.test(q)) {
-    return hi
-      ? 'Video call me Share button se screen share hota hai. Phone browser (Android Chrome / iOS Safari) isko block karte hain, laptop par Chrome/Edge se chalega.'
-      : 'Tap Share during a video call. Android Chrome and iOS Safari block website screen capture, so use Chrome/Edge/Safari on desktop for it.';
+    return pickFresh(
+      hi
+        ? [
+            'Video call me Share button se screen share hota hai. Phone browser (Android Chrome / iOS Safari) isko block karte hain, laptop par Chrome/Edge se chalega.',
+            'Agar laptop par Share kaam na kare to Fit/Fill toggle check karo aur OS Settings me browser ki Screen Recording permission ON rakho.',
+          ]
+        : [
+            'Tap Share during a video call. Android Chrome and iOS Safari block website screen capture, so use Chrome/Edge/Safari on desktop.',
+            'If screen sharing looks cut off or blank on desktop, check Fit/Fill mode and OS Screen Recording permission.',
+          ],
+      recentAi,
+      seed,
+    );
   }
 
   // Calls / Video calls / Connection failed
-  if (/(call|webrtc|turn|connection failed|voice call|video call|ring|speaker|bluetooth|conference)/i.test(q)) {
+  if (/(call|webrtc|turn|connection failed|voice call|video call|ring|bluetooth|conference)/i.test(q)) {
     if (/(fail|connect|nahi|nhi|error|issue|problem|not working|drop)/i.test(q)) {
-      return hi
-        ? 'Ek baar Wi-Fi/data switch karke Retry dabao aur Camera/Mic permission Allow check kar lo. Agar mobile data (Jio/Airtel) par abhi bhi na jude to Admin ko TURN setup check karna padega.'
-        : 'Try switching Wi-Fi/mobile data, tap Retry, and make sure Camera/Mic permissions are allowed. Strict mobile networks need TURN configured by Admin.';
+      return pickFresh(
+        hi
+          ? [
+              'Wi-Fi/data switch karke Retry dabao aur Camera/Mic permission Allow check kar lo. Jio/Airtel mobile data par kabhi TURN relay chahiye hota hai.',
+              'Agar call sirf mobile data par fail ho rahi hai (Wi-Fi par chal rahi hai), to Admin ko Vercel par TURN credentials add karne honge.',
+            ]
+          : [
+              'Switch Wi-Fi/mobile data, tap Retry, and confirm Camera/Mic permissions are Allowed. Strict mobile networks need TURN relay.',
+              'If calls work on Wi-Fi but fail on mobile data, Admin needs to configure TURN server credentials.',
+            ],
+        recentAi,
+        seed,
+      );
     }
-    return hi
-      ? 'Profile ya chat ke top par voice/video call icon dabakar call kar sakte ho. Video call me chhote video par tap karke apna/unka video swap bhi kar sakte ho.'
-      : 'Tap the voice or video call icon inside any chat or profile. During video calls, tap the small video tile to swap sizes on your screen.';
+    return pickFresh(
+      hi
+        ? [
+            'Kisi bhi chat ya profile ke top par voice/video call icon dabakar call kar sakte ho. Video call me PiP tap karke view swap bhi hota hai.',
+            'Group call ke liye conference/call icon se participants add kar sakte ho — beauty/AR filters bhi call controls me milte hain.',
+          ]
+        : [
+            'Tap the voice or video call icon at the top of any chat or profile. Tap the small PiP tile during video calls to swap views.',
+            'You can also add participants for group calls and use beauty/AR filters right inside call controls.',
+          ],
+      recentAi,
+      seed,
+    );
   }
 
   // Group invite links specifically
@@ -336,15 +670,42 @@ export function generateCharlieFallbackReply(
       : 'Open the group and tap Invite to copy, share, or send the link straight in chat. Admins can also reset the link anytime.';
   }
 
-  // Group add by @username
+  // Group / Community / Channel
   if (/(group|community|communities|channel)/i.test(q)) {
-    return hi
-      ? 'Group me Members → Add Member par jao aur kisi ka bhi @username search karke add karo, ya Invite link share kar do.'
-      : 'Open the group, go to Members → Add Member to search any @username, or tap Invite to share a join link.';
+    return pickFresh(
+      hi
+        ? [
+            'Group me Members → Add Member par jao aur kisi ka bhi @username search karke add karo, ya Invite link share kar do.',
+            'Group ke settings/header me Admins Only mode, Live Room, aur invite link Reset option bhi milte hain.',
+          ]
+        : [
+            'Open the group, go to Members → Add Member to search any @username, or tap Invite to share a join link.',
+            'Inside group settings, admins can toggle Admins Only mode, start a Live Room, or reset the invite link.',
+          ],
+      recentAi,
+      seed,
+    );
+  }
+
+  // Profile / username / bio / contacts / input text
+  if (/(username|display name|bio|profile|avatar|dp|contact|sync)/i.test(q)) {
+    return pickFresh(
+      hi
+        ? [
+            'Apni profile Settings ya Profile page se edit kar sakte ho — ya mujhe seedha bol do jaise "mera naam Rahul rakh do" ya "mera bio ... likh do".',
+            'Contacts match nahi ho rahe to phone browser me Contact Permission Allow check karo aur Find Contacts me Sync chalao.',
+          ]
+        : [
+            'Edit your profile in Settings or Profile — or just ask me here, like "change my name to Rahul" or "set my bio to ...".',
+            'If contacts are not matching, verify Contact Permissions and run Sync inside Find Contacts.',
+          ],
+      recentAi,
+      seed,
+    );
   }
 
   // Links opening
-  if (/(link|url|open)/i.test(q) && !/(linked device|laptop|webhaxchat)/i.test(q)) {
+  if (/(link|url)/i.test(q) && !/(linked device|laptop|webhaxchat)/i.test(q)) {
     return hi
       ? 'Chat ya group me koi bhi link tap karte hi seedha khul jayega — external links new tab me aur HAXCHAT invite links app ke andar.'
       : 'Just tap any link in chat or groups — external links open in a new tab and HAXCHAT invite links open right inside the app.';
@@ -357,8 +718,13 @@ export function generateCharlieFallbackReply(
       : 'Tap the GIF icon in chat to open the GIF picker directly — you can send quick GIFs or upload your own.';
   }
 
-  // Photo / Gallery / Camera
-  if (/(photo|gallery|camera|image|pic|file|document|voice message|location|attach)/i.test(q)) {
+  // Photo / Gallery / Camera / File size
+  if (/(photo|gallery|camera|image|pic|file|document|pdf|voice message|location|attach|size|mb|large)/i.test(q)) {
+    if (/(fail|big|large|size|nahi|nhi|error|black)/i.test(q)) {
+      return hi
+        ? 'File upload fail ho rahi hai to size check karo (videos max 50 MB). Camera black dikhe to browser lock icon se Camera Allow karke reload karo.'
+        : 'If an upload fails, check the file size limit (up to 50 MB for videos). If camera is black, allow Camera access and reload.';
+    }
     return hi
       ? 'Gallery icon se seedha photos khulti hain aur Camera icon se turant photo click kar sakte ho. Baaki files/docs/location paperclip icon me milenge.'
       : 'The Gallery icon opens your photos directly and Camera takes a photo right away. Audio, docs, voice messages, and location are under the paperclip icon.';
@@ -367,20 +733,30 @@ export function generateCharlieFallbackReply(
   // Updates / Stories / Video upload & playback
   if (/(story|stories|update|status|video upload|upload|playback|could not be played|codec|hevc|mention)/i.test(q)) {
     if (/(play|codec|hevc|error|nahi|nhi|fail)/i.test(q)) {
-      return hi
-        ? 'Video play na ho to app apne aap signed URL se retry karta hai. Phone ke HEVC videos desktop Chrome me nahi chalte — Open video tap karo ya normal MP4 (H.264) upload karo.'
-        : 'The app auto-retries with a signed URL if a video fails. HEVC clips may not decode in desktop Chrome — tap Open video or upload an H.264 MP4.';
+      return pickFresh(
+        hi
+          ? [
+              'Video play na ho to app apne aap signed URL se retry karta hai. Phone ke HEVC videos desktop Chrome me nahi chalte — Open video tap karo ya H.264 MP4 upload karo.',
+              'Agar Open video me bhi na chale to file corrupt ya bucket private ho sakti hai — "complaint: video playback error" likh do, Admin check kar dega.',
+            ]
+          : [
+              'The app auto-retries with a signed URL if a video fails. HEVC clips may not decode in desktop Chrome — tap Open video or upload an H.264 MP4.',
+              'If Open video also fails, type "complaint: video playback error" so Admin can inspect storage access.',
+            ],
+        recentAi,
+        seed,
+      );
     }
     return hi
-      ? 'New Update se photo, video ya text lagao — 24 ghante me auto-expire hota hai. Video WhatsApp ki tarah background me upload hota hai aur progress Your updates me dikhega.'
+      ? 'New Update se photo, video ya text lagao — 24 ghante me auto-expire hota hai. Video background me upload hota hai aur progress Your updates me dikhega.'
       : 'Tap New Update to post a photo, video, or text (expires in 24h). Videos upload in the background with a progress card under Your updates.';
   }
 
-  // Wallpaper
-  if (/(wallpaper|background|theme)/i.test(q)) {
+  // Wallpaper / theme / dark mode
+  if (/(wallpaper|background|theme|dark|light)/i.test(q)) {
     return hi
-      ? 'Sabhi chats ka wallpaper Settings se badal sakte ho. Sirf ek chat ka badalna ho to us chat ke menu/profile me jao.'
-      : "Change all chats' wallpaper in Settings, or set one just for a specific chat from that chat's menu/profile.";
+      ? 'Sabhi chats ka wallpaper aur Dark/Light theme Settings se badal sakte ho. Sirf ek chat ka wallpaper us chat ke menu/profile me milta hai.'
+      : "Change global wallpaper and Dark/Light theme in Settings, or customize one chat's wallpaper from its menu/profile.";
   }
 
   // Linked Devices
@@ -417,8 +793,8 @@ export function generateCharlieFallbackReply(
   }
   if (/(otp|verify|login|sign in|signup|register|email|smtp|mail)/i.test(q)) {
     return hi
-      ? 'Verify karne ke liye email link ya 6-digit OTP use karo (password ya OTP kisi ko mat batana). Phir bhi issue ho to batao, Admin check kar lenge.'
-      : 'Use the email link or 6-digit OTP to verify (never share your password or OTP). If it still fails, let me know and Admin can check.';
+      ? 'Verify karne ke liye email link ya 6-digit OTP use karo (password ya OTP kisi ko mat batana). Mail na aaye to Spam folder check karo ya batao.'
+      : 'Use the email link or 6-digit OTP to verify (never share your password or OTP). Check Spam too if it is delayed.';
   }
 
   // Contact / phone / email
@@ -431,12 +807,43 @@ export function generateCharlieFallbackReply(
   // Privacy / Block / Report / Account delete / Admin
   if (/(block|report|ban|unban|delete account|privacy|dpdp|grievance|complaint|feedback|admin)/i.test(q)) {
     return hi
-      ? 'Block/report chat menu se hota hai. Data/account delete ke liye Settings → Data Rights aur complaint ke liye Privacy → Grievance me jao — zaroorat ho to Admin yahin reply kar denge.'
-      : 'Block or report from any chat menu. Use Settings → Data Rights for deletion or Privacy → Grievance for complaints — Admin can also reply right here.';
+      ? 'Block/report chat menu se hota hai. Complaint darj karni ho to yahin likh do "complaint: ...", main reference ID ke saath register kar dunga.'
+      : 'Block or report from any chat menu. To file a complaint directly here, just type "complaint: ..." and I will create a tracking ID.';
   }
 
-  // Short natural human catch-all
-  return hi
-    ? 'Samajh gaya — thoda aur bataoge kya issue aa raha hai? Main yahin hoon help karne ke liye.'
-    : 'Got it — could you share a little more detail about what you need? Happy to help.';
+  // Thoughtful, non-repetitive catch-all that actually reflects what the user asked!
+  const keywords = extractMeaningfulKeywords(msg);
+  if (keywords) {
+    return pickFresh(
+      hi
+        ? [
+            `"${keywords}" ke bare me thoda aur batao — kis screen par ye ho raha hai aur phone par ho ya laptop par?`,
+            `Samajh gaya "${keywords}" se related dikkat hai. Exact kya error ya issue dikh raha hai? Main solve karne ki koshish karunga, nahi to complaint darj kar dunga.`,
+            `Achha, "${keywords}" wale part ke liye ek line me detail bata do — jaise kya click karne par kya hua?`,
+          ]
+        : [
+            `Could you tell me a bit more about "${keywords}" — which screen does it happen on, and are you on phone or laptop?`,
+            `Got it, it's about "${keywords}". What exact behavior or error do you see? I can guide you or log a complaint for Admin.`,
+            `To give the right fix for "${keywords}", share one quick detail: what happened right before this issue?`,
+          ],
+      recentAi,
+      seed,
+    );
+  }
+
+  return pickFresh(
+    hi
+      ? [
+          'Haan batao, thoda detail me likho kya problem aa rahi hai — main step-by-step solve karunga.',
+          'Main sun raha hoon! App ke kis feature me dikkat hai, batao.',
+          'Koi issue hai ya kuch update karwana hai? Seedha batao, main yahin hoon.',
+        ]
+      : [
+          'Tell me a little more about what is happening and I will help fix it step by step.',
+          'I am listening — which feature or screen is giving you trouble?',
+          'Need help with an issue or a quick account change? Just let me know.',
+        ],
+    recentAi,
+    seed,
+  );
 }
