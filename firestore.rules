@@ -193,7 +193,7 @@ service cloud.firestore {
         && data.triggeredByUid == request.auth.uid
         && data.toEmail is string && data.toEmail.size() >= 3 && data.toEmail.size() <= 254
         && isOptionalString(data, 'recipientName', 80)
-        && data.category in ['otp', 'feedback_ack', 'feedback_reply', 'complaint_ack', 'complaint_update', 'support_reply', 'admin_test', 'admin_custom']
+        && data.category in ['welcome', 'otp', 'feedback_ack', 'feedback_reply', 'complaint_ack', 'complaint_update', 'support_reply', 'admin_test', 'admin_custom']
         && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 180
         && isOptionalString(data, 'bodyPreview', 1500)
         && isOptionalString(data, 'referenceId', 64)
@@ -296,14 +296,15 @@ service cloud.firestore {
 
     function isValidSupportThread(data, ownerUid) {
       return data.keys().hasAll(['ownerUid', 'username', 'displayName', 'status', 'adminUnreadCount', 'userUnreadCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerUid', 'username', 'displayName', 'photoURL', 'status', 'lastMessageText', 'lastSenderRole', 'adminUnreadCount', 'userUnreadCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'username', 'displayName', 'photoURL', 'status', 'lastMessageText', 'lastSenderRole', 'aiPaused', 'adminUnreadCount', 'userUnreadCount', 'createdAt', 'updatedAt'])
         && data.ownerUid == ownerUid
         && isValidUsername(data.username)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && isValidPhotoUrl(data, 'photoURL')
         && data.status in ['open', 'resolved']
         && isOptionalString(data, 'lastMessageText', 200)
-        && (!('lastSenderRole' in data) || data.lastSenderRole in ['user', 'admin'])
+        && (!('lastSenderRole' in data) || data.lastSenderRole in ['user', 'admin', 'ai'])
+        && (!('aiPaused' in data) || data.aiPaused is bool)
         && data.adminUnreadCount is int && data.adminUnreadCount >= 0 && data.adminUnreadCount <= 9999
         && data.userUnreadCount is int && data.userUnreadCount >= 0 && data.userUnreadCount <= 9999
         && data.createdAt is timestamp
@@ -315,7 +316,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['messageId', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt'])
         && data.messageId == messageId
         && isValidId(data.senderUid)
-        && data.senderRole in ['user', 'admin']
+        && data.senderRole in ['user', 'admin', 'ai']
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
         && data.createdAt is timestamp;
@@ -1291,7 +1292,7 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastSenderRole', 'status', 'adminUnreadCount', 'userUnreadCount', 'updatedAt']))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastSenderRole', 'status', 'aiPaused', 'adminUnreadCount', 'userUnreadCount', 'updatedAt']))
       );
 
       match /messages/{messageId} {
@@ -1302,7 +1303,7 @@ service cloud.firestore {
           && incoming().senderUid == request.auth.uid
           && incoming().createdAt == request.time
           && (
-            (isOwner(ownerUid) && isVerified() && incoming().senderRole == 'user')
+            (isOwner(ownerUid) && isVerified() && incoming().senderRole in ['user', 'ai'])
             || (isAdmin() && incoming().senderRole == 'admin')
           );
       }
@@ -1386,7 +1387,7 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            incoming().category in ['otp', 'feedback_ack', 'complaint_ack']
+            incoming().category in ['welcome', 'otp', 'feedback_ack', 'complaint_ack']
             && request.auth.token.email is string
             && incoming().toEmail == request.auth.token.email
           )

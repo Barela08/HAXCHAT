@@ -14,6 +14,8 @@ import otpStatusHandler from './otp/status.js';
 import pushConfigHandler from './push/config.js';
 import pushSendHandler from './push/send.js';
 import pushSubscribeHandler from './push/subscribe.js';
+import supportAiReplyHandler from './support/ai-reply.js';
+import supportAiStatusHandler from './support/ai-status.js';
 import webrtcIceConfigHandler from './webrtc/ice-config.js';
 import { sendJson, type NodeLikeReq, type NodeLikeRes } from './_shared.js';
 
@@ -36,6 +38,8 @@ const ROUTES: Record<string, RouteHandler> = {
   '/api/push/config': pushConfigHandler,
   '/api/push/subscribe': pushSubscribeHandler,
   '/api/push/send': pushSendHandler,
+  '/api/support/ai-status': supportAiStatusHandler,
+  '/api/support/ai-reply': supportAiReplyHandler,
   '/api/webrtc/ice-config': webrtcIceConfigHandler,
 };
 

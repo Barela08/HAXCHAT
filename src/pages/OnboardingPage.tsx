@@ -7,6 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { recordConsentEvent } from '../lib/consentService';
+import { sendAndLogEmail } from '../lib/emailService';
 import {
   SUPPORTED_COUNTRY_CODES,
   sanitizeLocalPhoneDigits,
@@ -89,6 +90,16 @@ export function OnboardingPage() {
             method: 'contacts_prompt',
           });
         }
+      }
+      if (user?.email) {
+        void sendAndLogEmail(user, {
+          category: 'welcome',
+          toEmail: user.email,
+          recipientName: displayName.trim() || username.trim() || 'there',
+          subject: 'Welcome to HAXCHAT!',
+        }).catch(() => {
+          // Best-effort welcome email; never block onboarding completion
+        });
       }
       showToast('Welcome to HAXCHAT! Your profile is ready.', 'success');
       navigate('/app/chats', { replace: true });

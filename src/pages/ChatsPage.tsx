@@ -2292,7 +2292,7 @@ export function ChatsPage() {
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-2">
                         <p className="truncate text-xs text-[var(--text-muted)]">
-                          {supportThread?.lastMessageText || 'Message HackifyPro Help & Support'}
+                          {supportThread?.lastMessageText || 'Welcome to HAXCHAT! Tap here for Help & Support.'}
                         </p>
                         <span className="flex shrink-0 items-center gap-1.5">
                           <Pin className="h-3 w-3 text-[var(--text-muted)]" aria-label="Pinned" />

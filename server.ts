@@ -45,6 +45,9 @@ import mediaUploadHandler from './api-src/media/upload.ts';
 import pushConfigHandler from './api-src/push/config.ts';
 import pushSendHandler from './api-src/push/send.ts';
 import pushSubscribeHandler from './api-src/push/subscribe.ts';
+import supportAiReplyHandler from './api-src/support/ai-reply.ts';
+import supportAiStatusHandler from './api-src/support/ai-status.ts';
+import webrtcIceConfigHandler from './api-src/webrtc/ice-config.ts';
 import { parseDeviceLabel, SlidingWindowLimiter } from './src/lib/rateLimit.ts';
 
 const execFileAsync = promisify(execFile);
@@ -238,41 +241,16 @@ async function startServer() {
   });
 
   // Authenticated WebRTC ICE server configuration (STUN + env-configured TURN relay)
-  app.get('/api/webrtc/ice-config', async (req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const decoded = await verifyBearerToken(req);
-    if (!decoded) {
-      res.status(401).json({ error: 'Authentication required to fetch ICE server config.' });
-      return;
-    }
+  app.get('/api/webrtc/ice-config', (req: Request, res: Response) => {
+    void webrtcIceConfigHandler(req, res);
+  });
 
-    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun2.l.google.com:19302' },
-    ];
-
-    const rawTurnUrls = (process.env.TURN_URLS || '').trim();
-    const turnUsername = (process.env.TURN_USERNAME || '').trim();
-    const turnCredential = (process.env.TURN_CREDENTIAL || '').trim();
-    const parsedUrls = rawTurnUrls
-      .split(',')
-      .map((u) => u.trim())
-      .filter((u) => /^turns?:\/\/.+|^turns?:.+/i.test(u));
-
-    const turnConfigured = parsedUrls.length > 0 && Boolean(turnUsername) && Boolean(turnCredential);
-    if (turnConfigured) {
-      iceServers.push({
-        urls: parsedUrls.length === 1 ? parsedUrls[0] : parsedUrls,
-        username: turnUsername,
-        credential: turnCredential,
-      });
-    }
-
-    res.json({
-      iceServers,
-      turnConfigured,
-    });
+  // Authenticated Gemini AI Support Chat status & reply routes
+  app.get('/api/support/ai-status', (req: Request, res: Response) => {
+    void supportAiStatusHandler(req, res);
+  });
+  app.post('/api/support/ai-reply', (req: Request, res: Response) => {
+    void supportAiReplyHandler(req, res);
   });
 
   // Public SMTP readiness indicator (never exposes secrets or email credentials)

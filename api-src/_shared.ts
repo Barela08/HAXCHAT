@@ -231,6 +231,7 @@ export async function readJsonBody(req: NodeLikeReq, maxBytes = 64 * 1024): Prom
 }
 
 export const ALLOWED_EMAIL_CATEGORIES = [
+  'welcome',
   'feedback_ack',
   'feedback_reply',
   'complaint_ack',
@@ -338,7 +339,21 @@ export function buildEmailPayload(params: {
     brand,
   });
 
-  if (category === 'feedback_ack') {
+  if (category === 'welcome') {
+    subject = customSubject || `Welcome to ${appName}!`;
+    built = buildBrandedEmail({
+      heading: `Welcome to ${appName}, ${recipientName}!`,
+      greeting: `Hi ${recipientName},`,
+      bodyLines: [
+        messageBody ||
+          `We are thrilled to have you on ${appName} — your private space for fast chats, HD voice & video calls, updates, and communities.`,
+        'Quick tips to get started:',
+        '• Search @username or sync your contacts to start chatting right away.\n• Open Help & Support inside Chats anytime you need our team.\n• Customize your chat wallpaper, privacy settings, and notifications from Settings.',
+      ],
+      statusLabel: statusLabel || 'Account Ready',
+      brand,
+    });
+  } else if (category === 'feedback_ack') {
     subject = `Thank you for your feedback${referenceId ? ` (${referenceId})` : ''} — ${appName}`;
     built = buildBrandedEmail({
       heading: 'Thank you for your feedback!',
@@ -450,19 +465,22 @@ export async function deliverEmailViaSmtp(params: {
     };
   }
 
-  try {
-    const safeFrom = smtp.from.replace(/[\r\n]+/g, ' ').trim();
-    const safeTo = toEmail.replace(/[\r\n]+/g, '').trim();
-    const transporter = createSmtpTransporter(smtp);
+  const safeFrom = smtp.from.replace(/[\r\n]+/g, ' ').trim();
+  const safeTo = toEmail.replace(/[\r\n]+/g, '').trim();
 
-    const info = await transporter.sendMail({
+  const trySendWithPort = async (port: number) => {
+    const transporter = createSmtpTransporter({ ...smtp, port });
+    return transporter.sendMail({
       from: safeFrom,
       to: safeTo,
       subject,
       text,
       html,
     });
+  };
 
+  try {
+    const info = await trySendWithPort(smtp.port);
     return {
       sent: true,
       status: 'sent',
@@ -473,17 +491,49 @@ export async function deliverEmailViaSmtp(params: {
       messageId: typeof info.messageId === 'string' ? info.messageId.slice(0, 200) : '',
     };
   } catch (err) {
+    if (smtp.port === 465 && isConnectionError(err)) {
+      try {
+        const info = await trySendWithPort(587);
+        return {
+          sent: true,
+          status: 'sent',
+          toEmail: safeTo,
+          subject,
+          bodyPreview,
+          smtpHost: smtp.host,
+          messageId: typeof info.messageId === 'string' ? info.messageId.slice(0, 200) : '',
+        };
+      } catch (fallbackErr) {
+        return {
+          sent: false,
+          status: 'failed',
+          toEmail: safeTo,
+          subject,
+          bodyPreview,
+          smtpHost: smtp.host,
+          errorMessage: formatSmtpError(fallbackErr, 587, 'SMTP delivery failed (ports 465 & 587)'),
+        };
+      }
+    }
     const errorMessage = formatSmtpError(err, smtp.port, 'SMTP delivery failed');
     return {
       sent: false,
       status: 'failed',
-      toEmail,
+      toEmail: safeTo,
       subject,
       bodyPreview,
       smtpHost: smtp.host,
       errorMessage,
     };
   }
+}
+
+function isConnectionError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  return code === 'ETIMEDOUT' || code === 'ESOCKET' || code === 'ECONNECTION' || code === 'ECONNREFUSED';
 }
 
 function createSmtpTransporter(smtp: SmtpConfig) {
@@ -549,6 +599,25 @@ export async function verifySmtpConnection(smtp: SmtpConfig): Promise<{
       message: `Connected successfully to ${smtp.host}:${smtp.port}.`,
     };
   } catch (err) {
+    if (smtp.port === 465 && isConnectionError(err)) {
+      try {
+        const fallbackTransporter = createSmtpTransporter({ ...smtp, port: 587 });
+        await fallbackTransporter.verify();
+        return {
+          ok: true,
+          host: smtp.host,
+          port: 587,
+          message: `Port 465 unreachable — connected successfully via ${smtp.host}:587 (STARTTLS). Recommend saving port 587.`,
+        };
+      } catch (fallbackErr) {
+        return {
+          ok: false,
+          host: smtp.host,
+          port: 587,
+          error: formatSmtpError(fallbackErr, 587, 'SMTP verification failed on ports 465 & 587'),
+        };
+      }
+    }
     return {
       ok: false,
       host: smtp.host,

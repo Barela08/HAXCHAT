@@ -25,9 +25,13 @@ export class VideoFilterPipeline {
   constructor(getState: () => VideoFilterState) {
     this.getState = getState;
     this.canvas = document.createElement('canvas');
-    this.canvas.width = 640;
-    this.canvas.height = 480;
+    this.canvas.width = 1280;
+    this.canvas.height = 720;
     this.ctx = this.canvas.getContext('2d', { alpha: false });
+    if (this.ctx) {
+      this.ctx.imageSmoothingEnabled = true;
+      this.ctx.imageSmoothingQuality = 'high';
+    }
     this.sourceVideo = document.createElement('video');
     this.sourceVideo.muted = true;
     this.sourceVideo.playsInline = true;
@@ -45,12 +49,20 @@ export class VideoFilterPipeline {
     void this.sourceVideo.play().catch(() => {});
 
     const settings = rawVideoTrack.getSettings?.() || {};
-    const targetW = Math.min(960, Math.max(320, Number(settings.width) || 640));
-    const targetH = Math.min(720, Math.max(240, Number(settings.height) || 480));
+    const targetW = Math.min(1280, Math.max(320, Number(settings.width) || 1280));
+    const targetH = Math.min(720, Math.max(240, Number(settings.height) || 720));
     this.canvas.width = targetW;
     this.canvas.height = targetH;
 
-    this.outputStream = this.canvas.captureStream(24);
+    this.outputStream = this.canvas.captureStream(30);
+    const outTrack = this.outputStream.getVideoTracks()[0] || null;
+    if (outTrack) {
+      try {
+        if ('contentHint' in outTrack) outTrack.contentHint = 'motion';
+      } catch {
+        // ignore unsupported hint
+      }
+    }
     this.running = true;
 
     const renderFrame = () => {
@@ -60,19 +72,25 @@ export class VideoFilterPipeline {
     };
     this.rafId = window.requestAnimationFrame(renderFrame);
 
-    return this.outputStream.getVideoTracks()[0] || null;
+    return outTrack;
   }
 
   private drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number) {
     const state = this.getState();
 
-    // Adapt canvas dimensions once video metadata arrives
+    // Adapt canvas dimensions once video metadata arrives while preserving aspect ratio up to 720p HD
     if (this.sourceVideo.videoWidth > 0 && this.sourceVideo.videoHeight > 0) {
-      const vw = Math.min(960, this.sourceVideo.videoWidth);
-      const vh = Math.min(720, this.sourceVideo.videoHeight);
+      const srcW = this.sourceVideo.videoWidth;
+      const srcH = this.sourceVideo.videoHeight;
+      const maxEdge = 1280;
+      const scaleDown = Math.min(1, maxEdge / Math.max(srcW, srcH));
+      const vw = Math.round((srcW * scaleDown) / 2) * 2;
+      const vh = Math.round((srcH * scaleDown) / 2) * 2;
       if (Math.abs(vw - w) > 8 || Math.abs(vh - h) > 8) {
         this.canvas.width = vw;
         this.canvas.height = vh;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         w = vw;
         h = vh;
       }

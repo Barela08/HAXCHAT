@@ -1,13 +1,18 @@
 import {
   ArrowLeft,
+  Bot,
+  BotOff,
   CheckCircle2,
   Clock,
   LifeBuoy,
   Loader2,
   MessageSquare,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
+  ShieldCheck,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
@@ -32,6 +37,9 @@ import { useToast } from '../../contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { triggerWebPushNotification } from '../../lib/pushNotifications';
 import type { SupportMessage, SupportThread, UserPublicProfile } from '../../lib/types';
+
+const DEFAULT_WELCOME_SUPPORT_MESSAGE =
+  'Welcome to HAXCHAT by HackifyPro! 🎉 Thanks for being with us. Search @username or sync your contacts to chat, call, and share updates. Reply right here anytime you need support!';
 
 function formatShortTime(ts: Timestamp | null | undefined): string {
   if (!ts) return '';
@@ -63,6 +71,21 @@ export function AdminSupportPage() {
   const [reply, setReply] = useState('');
   const [sending, setSending] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [togglingAi, setTogglingAi] = useState(false);
+  const [draftingAi, setDraftingAi] = useState(false);
+
+  const [aiStatusLoading, setAiStatusLoading] = useState(true);
+  const [aiStatus, setAiStatus] = useState<{
+    configured: boolean;
+    keyPresent?: boolean;
+    model: string;
+    defaultModel?: string;
+    isCustomModel?: boolean;
+    source?: 'env' | 'none';
+    modelWarning?: string | null;
+  } | null>(null);
+  const [aiTesting, setAiTesting] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; text: string; durationMs?: number } | null>(null);
 
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [broadcastLoading, setBroadcastLoading] = useState(false);
@@ -71,6 +94,141 @@ export function AdminSupportPage() {
   const [allUsers, setAllUsers] = useState<UserPublicProfile[]>([]);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const fetchAiStatus = async () => {
+    if (!user) return;
+    setAiStatusLoading(true);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/support/ai-status', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setAiStatus(null);
+        return;
+      }
+      const data = (await res.json()) as {
+        configured: boolean;
+        keyPresent?: boolean;
+        model: string;
+        defaultModel?: string;
+        isCustomModel?: boolean;
+        source?: 'env' | 'none';
+        modelWarning?: string | null;
+      };
+      setAiStatus(data);
+    } catch {
+      setAiStatus(null);
+    } finally {
+      setAiStatusLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void fetchAiStatus();
+  }, [user]);
+
+  const handleTestAi = async () => {
+    if (!user) return;
+    setAiTesting(true);
+    setAiTestResult(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/support/ai-reply', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ mode: 'admin_test' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        reply?: string;
+        error?: string;
+        durationMs?: number;
+      };
+      if (res.ok && data.reply) {
+        setAiTestResult({ ok: true, text: data.reply, durationMs: data.durationMs });
+        showToast('Gemini AI Support responded successfully.', 'success');
+      } else {
+        setAiTestResult({ ok: false, text: data.error || 'Gemini AI test failed.' });
+        showToast(data.error || 'Gemini AI test failed.', 'error');
+      }
+    } catch {
+      setAiTestResult({ ok: false, text: 'Could not reach the AI endpoint.' });
+      showToast('Could not reach the AI endpoint.', 'error');
+    } finally {
+      setAiTesting(false);
+    }
+  };
+
+  const handleToggleAiPaused = async () => {
+    if (!selectedThread) return;
+    const nextPaused = !selectedThread.aiPaused;
+    setTogglingAi(true);
+    try {
+      await updateDoc(doc(db, 'supportChats', selectedThread.ownerUid), {
+        aiPaused: nextPaused,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        nextPaused
+          ? 'AI paused for this chat. Only human replies will go out.'
+          : 'AI auto-reply resumed for this chat.',
+        'success',
+      );
+      void logAdminAudit(
+        'support_ai_toggle',
+        'user',
+        selectedThread.ownerUid,
+        `${nextPaused ? 'Paused' : 'Resumed'} Gemini AI auto-reply for @${selectedThread.username}.`,
+      ).catch(() => {});
+    } catch (err) {
+      showToast('Failed to toggle AI setting. Deploy updated firestore.rules if needed.', 'error');
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `supportChats/${selectedThread.ownerUid}`);
+      } catch {
+        // Handled via toast
+      }
+    } finally {
+      setTogglingAi(false);
+    }
+  };
+
+  const handleDraftWithAi = async () => {
+    if (!user || !selectedThread) return;
+    setDraftingAi(true);
+    try {
+      const token = await user.getIdToken();
+      const history = messages.slice(-10).map((m) => ({
+        role: m.senderRole,
+        text: m.text.slice(0, 800),
+      }));
+      const res = await fetch('/api/support/ai-reply', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          mode: 'admin_draft',
+          message: reply.trim(),
+          history,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string };
+      if (res.ok && data.reply) {
+        setReply(data.reply.slice(0, 2000));
+        showToast('AI draft added — edit if needed and click Send.', 'success');
+      } else {
+        showToast(data.error || 'Could not draft AI reply.', 'error');
+      }
+    } catch {
+      showToast('Could not reach Gemini AI right now.', 'error');
+    } finally {
+      setDraftingAi(false);
+    }
+  };
 
   useEffect(() => {
     const q = query(collection(db, 'supportChats'), orderBy('updatedAt', 'desc'), limit(100));
@@ -233,7 +391,10 @@ export function AdminSupportPage() {
     }
   };
 
-  const handleOpenBroadcast = async () => {
+  const handleOpenBroadcast = async (presetText?: string) => {
+    if (typeof presetText === 'string') {
+      setBroadcastText(presetText);
+    }
     setBroadcastOpen(true);
     setBroadcastLoading(true);
     try {
@@ -444,6 +605,14 @@ export function AdminSupportPage() {
           </span>
           <button
             type="button"
+            onClick={() => void handleOpenBroadcast(DEFAULT_WELCOME_SUPPORT_MESSAGE)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/12 px-3.5 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/20"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            Send Welcome to All
+          </button>
+          <button
+            type="button"
             onClick={() => void handleOpenBroadcast()}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
           >
@@ -453,7 +622,86 @@ export function AdminSupportPage() {
         </div>
       </div>
 
-      <div className="grid h-[calc(100vh-220px)] min-h-[520px] grid-cols-1 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] lg:grid-cols-12">
+      {/* Read-only Gemini AI Support Status Card (no API key input UI) */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-3">
+          <span
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+              aiStatus?.configured
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : 'bg-amber-500/15 text-amber-400'
+            }`}
+          >
+            <Bot className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-bold text-[var(--text)]">Gemini AI Auto-Reply</p>
+              {aiStatusLoading ? (
+                <span className="text-xs text-[var(--text-muted)]">Checking…</span>
+              ) : aiStatus?.configured ? (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  Configured
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                  Not Configured
+                </span>
+              )}
+              {aiStatus?.model && (
+                <span className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                  Model: {aiStatus.model}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
+              {aiStatus?.modelWarning
+                ? aiStatus.modelWarning
+                : aiStatus?.configured
+                  ? 'Active via server secret GEMINI_API_KEY (optional GEMINI_MODEL overrides default). You can still reply manually or pause AI per chat.'
+                  : 'Set GEMINI_API_KEY in Settings > Secrets (or server env). Support chats still reach you manually.'}
+            </p>
+            {aiTestResult && (
+              <p
+                className={`mt-1.5 text-xs ${
+                  aiTestResult.ok ? 'text-emerald-300' : 'text-amber-300'
+                }`}
+              >
+                {aiTestResult.ok ? 'Test OK' : 'Test failed'}
+                {aiTestResult.durationMs ? ` (${aiTestResult.durationMs}ms)` : ''}: {aiTestResult.text}
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void fetchAiStatus()}
+            disabled={aiStatusLoading}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${aiStatusLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            Refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleTestAi()}
+            disabled={aiTesting}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50"
+          >
+            {aiTesting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            Test AI
+          </button>
+        </div>
+      </div>
+
+      <div className="grid h-[calc(100vh-310px)] min-h-[500px] grid-cols-1 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] lg:grid-cols-12">
         {/* Left Thread List */}
         <section
           aria-label="Support conversations"
@@ -534,10 +782,20 @@ export function AdminSupportPage() {
                       <p className="truncate text-xs text-[var(--text-muted)]">@{t.username}</p>
                       <div className="mt-1 flex items-center justify-between gap-2">
                         <p className="truncate text-xs text-[var(--text-muted)]">
-                          {t.lastSenderRole === 'admin' ? 'You: ' : ''}
+                          {t.lastSenderRole === 'admin'
+                            ? 'You: '
+                            : t.lastSenderRole === 'ai'
+                              ? 'AI: '
+                              : ''}
                           {t.lastMessageText || 'No messages yet'}
                         </p>
                         <div className="flex shrink-0 items-center gap-1.5">
+                          {t.aiPaused && (
+                            <BotOff
+                              className="h-3.5 w-3.5 text-amber-400"
+                              aria-label="AI paused"
+                            />
+                          )}
                           {t.status === 'resolved' && (
                             <CheckCircle2
                               className="h-3.5 w-3.5 text-[var(--text-muted)]"
@@ -599,24 +857,50 @@ export function AdminSupportPage() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleToggleStatus}
-                  disabled={updatingStatus}
-                  className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] transition hover:bg-[var(--surface-2)] disabled:opacity-50"
-                >
-                  {selectedThread.status === 'open' ? (
-                    <>
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                      Mark Resolved
-                    </>
-                  ) : (
-                    <>
-                      <RotateCcw className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                      Reopen
-                    </>
-                  )}
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleAiPaused()}
+                    disabled={togglingAi}
+                    title={selectedThread.aiPaused ? 'Resume AI auto-reply for this user' : 'Pause AI so only you reply'}
+                    className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition disabled:opacity-50 ${
+                      selectedThread.aiPaused
+                        ? 'border-amber-500/40 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20'
+                        : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20'
+                    }`}
+                  >
+                    {selectedThread.aiPaused ? (
+                      <>
+                        <BotOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span className="hidden sm:inline">AI Paused</span>
+                      </>
+                    ) : (
+                      <>
+                        <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span className="hidden sm:inline">AI Active</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleStatus}
+                    disabled={updatingStatus}
+                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] transition hover:bg-[var(--surface-2)] disabled:opacity-50"
+                  >
+                    {selectedThread.status === 'open' ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                        <span className="hidden sm:inline">Mark Resolved</span>
+                      </>
+                    ) : (
+                      <>
+                        <RotateCcw className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                        <span className="hidden sm:inline">Reopen</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
@@ -631,19 +915,35 @@ export function AdminSupportPage() {
                 ) : (
                   messages.map((msg) => {
                     const isAdminMsg = msg.senderRole === 'admin';
+                    const isAiMsg = msg.senderRole === 'ai';
+                    const isRight = isAdminMsg || isAiMsg;
                     return (
                       <div
                         key={msg.messageId}
-                        className={`flex flex-col ${isAdminMsg ? 'items-end' : 'items-start'}`}
+                        className={`flex flex-col ${isRight ? 'items-end' : 'items-start'}`}
                       >
-                        <span className="mb-1 px-1 text-[11px] font-medium text-[var(--text-muted)]">
-                          {isAdminMsg ? msg.senderName || 'HackifyPro Support' : selectedThread.displayName}
+                        <span className="mb-1 inline-flex items-center gap-1 px-1 text-[11px] font-medium text-[var(--text-muted)]">
+                          {isAdminMsg ? (
+                            <>
+                              <ShieldCheck className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                              <span>{msg.senderName || 'HackifyPro Support'}</span>
+                            </>
+                          ) : isAiMsg ? (
+                            <>
+                              <Sparkles className="h-3 w-3 text-cyan-400" aria-hidden="true" />
+                              <span className="text-cyan-300">HAXCHAT AI</span>
+                            </>
+                          ) : (
+                            selectedThread.displayName
+                          )}
                         </span>
                         <div
                           className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
                             isAdminMsg
                               ? 'rounded-tr-sm bg-[var(--accent)] text-[var(--accent-fg)]'
-                              : 'rounded-tl-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
+                              : isAiMsg
+                                ? 'rounded-tr-sm border border-cyan-500/35 bg-cyan-500/10 text-[var(--text)]'
+                                : 'rounded-tl-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
                           }`}
                         >
                           <LinkifiedText text={msg.text} variant={isAdminMsg ? 'outgoing' : 'default'} showInviteCards />
@@ -665,6 +965,21 @@ export function AdminSupportPage() {
                 <label htmlFor="admin-support-reply" className="sr-only">
                   Reply as HackifyPro Support
                 </label>
+                <button
+                  type="button"
+                  onClick={() => void handleDraftWithAi()}
+                  disabled={draftingAi || sending}
+                  title="Draft reply with Gemini AI (you can edit before sending)"
+                  aria-label="Draft reply with Gemini AI"
+                  className="inline-flex h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 text-xs font-semibold text-cyan-300 transition hover:bg-cyan-500/20 disabled:opacity-50"
+                >
+                  {draftingAi ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span className="hidden sm:inline">Draft AI</span>
+                </button>
                 <input
                   id="admin-support-reply"
                   type="text"
@@ -740,9 +1055,22 @@ export function AdminSupportPage() {
               )}
             </div>
 
-            <label className="block space-y-1 text-xs">
-              <span className="font-medium text-[var(--text-muted)]">Support Message</span>
+            <div className="space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="admin-broadcast-msg" className="font-medium text-[var(--text-muted)]">
+                  Support Message
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setBroadcastText(DEFAULT_WELCOME_SUPPORT_MESSAGE)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20"
+                >
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  Use Welcome Template
+                </button>
+              </div>
               <textarea
+                id="admin-broadcast-msg"
                 rows={5}
                 required
                 maxLength={2000}
@@ -751,7 +1079,7 @@ export function AdminSupportPage() {
                 placeholder="Write the Help & Support message to send to all users…"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
-            </label>
+            </div>
 
             <div className="flex justify-end gap-2">
               <button

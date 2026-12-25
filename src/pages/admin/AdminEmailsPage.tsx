@@ -36,6 +36,7 @@ interface SmtpStatus {
 }
 
 const CATEGORY_LABELS: Record<EmailLogCategory, string> = {
+  welcome: 'Welcome Email',
   otp: 'OTP Verification',
   feedback_ack: 'Feedback Thank-You',
   feedback_reply: 'Feedback Reply',
@@ -48,6 +49,7 @@ const CATEGORY_LABELS: Record<EmailLogCategory, string> = {
 
 const CATEGORY_OPTIONS: Array<{ value: 'all' | EmailLogCategory; label: string }> = [
   { value: 'all', label: 'All Categories' },
+  { value: 'welcome', label: 'Welcome Email' },
   { value: 'otp', label: 'OTP Verification' },
   { value: 'feedback_ack', label: 'Feedback Thank-You' },
   { value: 'feedback_reply', label: 'Feedback Reply' },
@@ -922,6 +924,21 @@ export function AdminEmailsPage() {
                   )}
                 </div>
               )}
+            </div>
+
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setBroadcastSubject('Welcome to HAXCHAT!');
+                  setBroadcastMessage(
+                    'Welcome to HAXCHAT by HackifyPro!\n\nWe are excited to have you on board. Search @username or sync your contacts to start chatting, making voice & video calls, sharing updates, and joining communities.\n\nIf you ever need help, open Help & Support inside the app and message our team directly.',
+                  );
+                }}
+                className="rounded-lg border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20"
+              >
+                Use Welcome Email Template
+              </button>
             </div>
 
             <label className="block space-y-1 text-xs">

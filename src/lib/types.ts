@@ -171,6 +171,7 @@ export interface FeedbackRecord {
 }
 
 export type EmailLogCategory =
+  | 'welcome'
   | 'otp'
   | 'feedback_ack'
   | 'feedback_reply'
@@ -545,7 +546,8 @@ export interface SupportThread {
   photoURL?: string;
   status: 'open' | 'resolved';
   lastMessageText?: string;
-  lastSenderRole?: 'user' | 'admin';
+  lastSenderRole?: 'user' | 'admin' | 'ai';
+  aiPaused?: boolean;
   adminUnreadCount: number;
   userUnreadCount: number;
   createdAt: Timestamp | null;
@@ -555,7 +557,7 @@ export interface SupportThread {
 export interface SupportMessage {
   messageId: string;
   senderUid: string;
-  senderRole: 'user' | 'admin';
+  senderRole: 'user' | 'admin' | 'ai';
   senderName: string;
   text: string;
   createdAt: Timestamp | null;

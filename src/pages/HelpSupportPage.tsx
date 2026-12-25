@@ -4,11 +4,13 @@ import {
   Clock,
   Copy,
   LifeBuoy,
+  Loader2,
   Mail,
   MessageSquare,
   Phone,
   Send,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import {
   collection,
@@ -131,6 +133,9 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
   const [loadingChat, setLoadingChat] = useState(!publicMode);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [aiThinking, setAiThinking] = useState(false);
+  const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -204,10 +209,36 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
   }, [publicMode, ownerUid]);
 
   useEffect(() => {
-    if (!publicMode && messages.length > 0) {
+    if (publicMode || !user) {
+      setAiConfigured(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch('/api/support/ai-status', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { configured?: boolean };
+        if (!cancelled) {
+          setAiConfigured(Boolean(data.configured));
+        }
+      } catch {
+        // Keep unknown silently; user message always goes to human support
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [publicMode, user]);
+
+  useEffect(() => {
+    if (!publicMode && (messages.length > 0 || aiThinking)) {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [publicMode, messages.length]);
+  }, [publicMode, messages.length, aiThinking]);
 
   const handleCopy = async (value: string, label: string) => {
     try {
@@ -237,12 +268,19 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
 
     setSending(true);
     setChatError(null);
+    setAiNotice(null);
     const msgId = `smsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const threadRef = doc(db, 'supportChats', user.uid);
     const msgRef = doc(db, 'supportChats', user.uid, 'messages', msgId);
     const snippet = clean.slice(0, 200);
     const safeDisplayName = (profile.displayName || profile.username || 'User').slice(0, 60);
     const safePhoto = (profile.photoURL || '').slice(0, 120000);
+    const historyForAi = messages.slice(-10).map((m) => ({
+      role: m.senderRole,
+      text: m.text.slice(0, 800),
+    }));
+    const currentAdminUnread = thread?.adminUnreadCount || 0;
+    const shouldAskAi = aiConfigured !== false && !thread?.aiPaused;
 
     try {
       const batch = writeBatch(db);
@@ -267,7 +305,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
           status: 'open',
           lastMessageText: snippet,
           lastSenderRole: 'user',
-          adminUnreadCount: Math.min(9999, (thread.adminUnreadCount || 0) + 1),
+          adminUnreadCount: Math.min(9999, currentAdminUnread + 1),
           userUnreadCount: 0,
           updatedAt: serverTimestamp(),
         });
@@ -284,15 +322,71 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
 
       await batch.commit();
       setDraft('');
+      setSending(false);
+
+      if (shouldAskAi) {
+        setAiThinking(true);
+        try {
+          const token = await user.getIdToken();
+          const aiRes = await fetch('/api/support/ai-reply', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              mode: 'user_auto',
+              message: clean,
+              history: historyForAi,
+            }),
+          });
+          const aiData = (await aiRes.json().catch(() => ({}))) as {
+            reply?: string;
+            code?: string;
+            error?: string;
+          };
+
+          if (aiRes.ok && aiData.reply) {
+            const aiText = aiData.reply.trim().slice(0, 2000);
+            const aiMsgId = `smsg_ai_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            const aiBatch = writeBatch(db);
+            aiBatch.set(doc(db, 'supportChats', user.uid, 'messages', aiMsgId), {
+              messageId: aiMsgId,
+              senderUid: user.uid,
+              senderRole: 'ai',
+              senderName: 'HAXCHAT AI',
+              text: aiText,
+              createdAt: serverTimestamp(),
+            });
+            aiBatch.update(threadRef, {
+              lastMessageText: aiText.slice(0, 200),
+              lastSenderRole: 'ai',
+              // Keep human admin unread count intact so the support team still sees the user's message.
+              adminUnreadCount: Math.min(9999, currentAdminUnread + 1),
+              userUnreadCount: 0,
+              updatedAt: serverTimestamp(),
+            });
+            await aiBatch.commit();
+            setAiConfigured(true);
+          } else if (aiData.code === 'not_configured') {
+            setAiConfigured(false);
+          } else if (aiData.error) {
+            setAiNotice(`AI assistant couldn't reply right now — our human team will reply here soon. (${aiData.error})`);
+          }
+        } catch {
+          setAiNotice('AI assistant is temporarily unreachable — our support team received your message.');
+        } finally {
+          setAiThinking(false);
+        }
+      }
     } catch (err) {
+      setSending(false);
       setChatError('Could not send your message. Please try again.');
       try {
         handleFirestoreError(err, OperationType.WRITE, `supportChats/${user.uid}`);
       } catch {
         // Error surfaced cleanly in UI
       }
-    } finally {
-      setSending(false);
     }
   };
 
@@ -419,7 +513,11 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                 HackifyPro Support
               </h1>
               <p className="text-xs text-[var(--text-muted)]">
-                Direct live chat with the HAXCHAT support team
+                {aiConfigured && !thread?.aiPaused
+                  ? 'Instant HAXCHAT AI replies · Human team can reply anytime'
+                  : thread?.aiPaused
+                    ? 'Direct chat with the HackifyPro support team'
+                    : 'Direct live chat with the HAXCHAT support team'}
               </p>
             </div>
           </div>
@@ -487,47 +585,90 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
               <div className="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
                 Loading your support conversation…
               </div>
-            ) : messages.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center px-4 text-center">
-                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent)]/12 text-[var(--accent)]">
-                  <MessageSquare className="h-6 w-6" aria-hidden="true" />
-                </span>
-                <h2 className="mt-3 font-display text-base font-bold text-[var(--text)]">
-                  Start a chat with HackifyPro Support
-                </h2>
-                <p className="mt-1 max-w-sm text-sm text-[var(--text-muted)]">
-                  Tell us how we can help. Our team reads and replies right inside this chat thread.
-                </p>
-              </div>
             ) : (
-              messages.map((msg) => {
-                const isMine = msg.senderRole === 'user';
-                return (
-                  <div
-                    key={msg.messageId}
-                    className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-                  >
-                    <span className="mb-1 px-1 text-[11px] font-medium text-[var(--text-muted)]">
-                      {isMine ? 'You' : msg.senderName || 'HackifyPro Support'}
-                    </span>
-                    <div
-                      className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                        isMine
-                          ? 'rounded-tr-sm bg-[var(--accent)] text-[var(--accent-fg)]'
-                          : 'rounded-tl-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
-                      }`}
-                    >
-                      <LinkifiedText text={msg.text} variant={isMine ? 'outgoing' : 'default'} showInviteCards />
-                    </div>
-                    <span className="mt-1 px-1 text-[10px] text-[var(--text-muted)]">
-                      {formatMessageTime(msg.createdAt)}
-                    </span>
+              <>
+                <div className="flex flex-col items-start">
+                  <span className="mb-1 px-1 text-[11px] font-medium text-[var(--text-muted)]">
+                    HackifyPro Support
+                  </span>
+                  <div className="max-w-[88%] rounded-2xl rounded-tl-sm border border-[var(--accent)]/30 bg-[var(--accent)]/10 px-4 py-3 text-sm leading-relaxed text-[var(--text)]">
+                    <p className="font-semibold text-[var(--accent)]">Welcome to HAXCHAT!</p>
+                    <p className="mt-1 text-[var(--text-muted)]">
+                      Thanks for joining HAXCHAT by HackifyPro. Search @username or sync your contacts to start chatting, making voice &amp; video calls, and joining communities. Reply here anytime if you need help!
+                    </p>
                   </div>
-                );
-              })
+                </div>
+                {messages.length === 0 ? (
+                  <div className="pt-4 text-center">
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Have a question or issue? Send a message below and our team will reply right here.
+                    </p>
+                  </div>
+                ) : (
+                  messages.map((msg) => {
+                    const isMine = msg.senderRole === 'user';
+                    const isAi = msg.senderRole === 'ai';
+                    return (
+                      <div
+                        key={msg.messageId}
+                        className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                      >
+                        <span className="mb-1 inline-flex items-center gap-1 px-1 text-[11px] font-medium text-[var(--text-muted)]">
+                          {isMine ? (
+                            'You'
+                          ) : isAi ? (
+                            <>
+                              <Sparkles className="h-3 w-3 text-cyan-400" aria-hidden="true" />
+                              <span className="text-cyan-300">HAXCHAT AI</span>
+                              <span className="text-[10px] text-[var(--text-muted)]">· Assistant</span>
+                            </>
+                          ) : (
+                            <>
+                              <ShieldCheck className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                              <span>{msg.senderName || 'HackifyPro Support'}</span>
+                            </>
+                          )}
+                        </span>
+                        <div
+                          className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                            isMine
+                              ? 'rounded-tr-sm bg-[var(--accent)] text-[var(--accent-fg)]'
+                              : isAi
+                                ? 'rounded-tl-sm border border-cyan-500/30 bg-cyan-500/10 text-[var(--text)]'
+                                : 'rounded-tl-sm border border-[var(--accent)]/30 bg-[var(--surface-2)] text-[var(--text)]'
+                          }`}
+                        >
+                          <LinkifiedText text={msg.text} variant={isMine ? 'outgoing' : 'default'} showInviteCards />
+                        </div>
+                        <span className="mt-1 px-1 text-[10px] text-[var(--text-muted)]">
+                          {formatMessageTime(msg.createdAt)}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+                {aiThinking && (
+                  <div className="flex flex-col items-start">
+                    <span className="mb-1 inline-flex items-center gap-1 px-1 text-[11px] font-medium text-cyan-300">
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      HAXCHAT AI
+                    </span>
+                    <div className="inline-flex items-center gap-2 rounded-2xl rounded-tl-sm border border-cyan-500/30 bg-cyan-500/10 px-4 py-2.5 text-xs text-[var(--text-muted)]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" aria-hidden="true" />
+                      Thinking…
+                    </div>
+                  </div>
+                )}
+              </>
             )}
             <div ref={bottomRef} />
           </div>
+
+          {aiNotice && (
+            <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-2)] px-4 py-2 text-xs text-[var(--text-muted)]">
+              {aiNotice}
+            </div>
+          )}
 
           {chatError && (
             <div
