@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import {
   AtSign,
+  Camera,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -536,6 +537,8 @@ export function UpdatesPage() {
   const [showAuthorDrawer, setShowAuthorDrawer] = useState(false);
 
   const mediaInputRef = useRef<HTMLInputElement>(null);
+  const cameraPhotoInputRef = useRef<HTMLInputElement>(null);
+  const cameraVideoInputRef = useRef<HTMLInputElement>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const viewerVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -2477,9 +2480,34 @@ export function UpdatesPage() {
       <input
         ref={mediaInputRef}
         type="file"
-        accept="image/*,video/*,.mp4,.webm,.mov,.m4v,.3gp,.mkv"
+        accept="image/*,video/*"
         className="hidden"
-        onChange={(e) => void handleUnifiedMediaPick(e.target.files?.[0])}
+        onChange={(e) => {
+          void handleUnifiedMediaPick(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={cameraPhotoInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          void handleUnifiedMediaPick(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={cameraVideoInputRef}
+        type="file"
+        accept="video/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          void handleUnifiedMediaPick(e.target.files?.[0]);
+          e.target.value = '';
+        }}
       />
 
       <div className="mx-auto w-full max-w-5xl flex-1 space-y-6 p-4 sm:p-6">
@@ -2883,16 +2911,45 @@ export function UpdatesPage() {
               <button
                 type="button"
                 onClick={() => mediaInputRef.current?.click()}
-                className="flex min-h-[60px] w-full items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-left transition hover:border-[var(--accent)]"
+                className="flex min-h-[58px] w-full items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-left transition hover:border-[var(--accent)]"
               >
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)]/15 text-[var(--accent)]">
                   <ImageIcon className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <div>
-                  <p className="text-sm font-semibold text-[var(--text)]">Photo or Video</p>
-                  <p className="text-xs text-[var(--text-muted)]">Select from your phone or computer</p>
+                  <p className="text-sm font-semibold text-[var(--text)]">Gallery (Photo or Video)</p>
+                  <p className="text-xs text-[var(--text-muted)]">Open photos &amp; videos directly</p>
                 </div>
               </button>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => cameraPhotoInputRef.current?.click()}
+                  className="flex min-h-[56px] items-center gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-left transition hover:border-[var(--accent)]"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+                    <Camera className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-[var(--text)]">Camera</p>
+                    <p className="truncate text-[10px] text-[var(--text-muted)]">Take photo</p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cameraVideoInputRef.current?.click()}
+                  className="flex min-h-[56px] items-center gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-left transition hover:border-[var(--accent)]"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400">
+                    <Video className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-[var(--text)]">Record</p>
+                    <p className="truncate text-[10px] text-[var(--text-muted)]">Shoot video</p>
+                  </div>
+                </button>
+              </div>
 
               <button
                 type="button"
@@ -2903,7 +2960,7 @@ export function UpdatesPage() {
                   setStoryType('text');
                   setCreateStep('compose');
                 }}
-                className="flex min-h-[60px] w-full items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-left transition hover:border-[var(--accent)]"
+                className="flex min-h-[58px] w-full items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 text-left transition hover:border-[var(--accent)]"
               >
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#00C8D7]/15 text-[#00C8D7]">
                   <Type className="h-5 w-5" aria-hidden="true" />

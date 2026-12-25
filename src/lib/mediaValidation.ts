@@ -43,7 +43,7 @@ export const MEDIA_RULES: Record<MediaCategory, MediaValidationRule> = {
       'image/heif-sequence',
     ],
     allowedExtensions: ['jpg', 'jpeg', 'jfif', 'png', 'webp', 'avif', 'bmp', 'heic', 'heif'],
-    accept: 'image/*,.jpg,.jpeg,.jfif,.png,.webp,.avif,.bmp,.heic,.heif',
+    accept: 'image/*',
   },
   video: {
     category: 'video',
@@ -52,7 +52,7 @@ export const MEDIA_RULES: Record<MediaCategory, MediaValidationRule> = {
     maxBytesLabel: '25 MB',
     allowedMimeTypes: ['video/mp4', 'video/webm', 'video/quicktime'],
     allowedExtensions: ['mp4', 'webm', 'mov'],
-    accept: '.mp4,.webm,video/mp4,video/webm',
+    accept: 'video/*',
   },
   gif: {
     category: 'gif',
@@ -61,7 +61,7 @@ export const MEDIA_RULES: Record<MediaCategory, MediaValidationRule> = {
     maxBytesLabel: '15 MB',
     allowedMimeTypes: ['image/gif'],
     allowedExtensions: ['gif'],
-    accept: '.gif,image/gif',
+    accept: 'image/gif',
   },
   audio: {
     category: 'audio',

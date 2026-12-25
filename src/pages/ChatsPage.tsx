@@ -20,6 +20,7 @@ import {
   Archive,
   ArrowLeft,
   Ban,
+  Camera,
   Check,
   CheckCheck,
   Copy,
@@ -263,6 +264,7 @@ export function ChatsPage() {
   const [toast, setToast] = useState<string | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const gifInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
@@ -3146,9 +3148,17 @@ export function ChatsPage() {
                 onSelectCategory={(cat) => {
                   if (cat === 'photo') photoInputRef.current?.click();
                   else if (cat === 'video') videoInputRef.current?.click();
-                  else if (cat === 'gif') gifInputRef.current?.click();
-                  else if (cat === 'audio') audioInputRef.current?.click();
+                  else if (cat === 'gif') {
+                    setPickerInitialTab('gif');
+                    setShowEmojiPicker(true);
+                  } else if (cat === 'audio') audioInputRef.current?.click();
                   else if (cat === 'document') docInputRef.current?.click();
+                }}
+                onCapturePhoto={() => cameraInputRef.current?.click()}
+                onOpenGifPicker={() => {
+                  setPickerInitialTab('gif');
+                  setShowEmojiPicker(true);
+                  setShowAttachMenu(false);
                 }}
                 onStartVoice={() => setVoiceModalOpen(true)}
                 onShareLocation={() => {
@@ -3167,9 +3177,10 @@ export function ChatsPage() {
               />
 
               <form onSubmit={handleSend} className="flex items-end gap-1 sm:gap-1.5">
-                <input ref={photoInputRef} type="file" accept={MEDIA_RULES.photo.accept} multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'photo'); e.target.value = ''; }} />
-                <input ref={videoInputRef} type="file" accept={MEDIA_RULES.video.accept} multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'video'); e.target.value = ''; }} />
-                <input ref={gifInputRef} type="file" accept={MEDIA_RULES.gif.accept} className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'gif'); e.target.value = ''; }} />
+                <input ref={photoInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'photo'); e.target.value = ''; }} />
+                <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'photo'); e.target.value = ''; }} />
+                <input ref={videoInputRef} type="file" accept="video/*" multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'video'); e.target.value = ''; }} />
+                <input ref={gifInputRef} type="file" accept="image/gif" className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'gif'); e.target.value = ''; }} />
                 <input ref={audioInputRef} type="file" accept={MEDIA_RULES.audio.accept} className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'audio'); e.target.value = ''; }} />
                 <input ref={docInputRef} type="file" accept={MEDIA_RULES.document.accept} multiple className="hidden" onChange={(e) => { void handleFilesSelected(e.target.files, 'document'); e.target.value = ''; }} />
 
@@ -3214,11 +3225,21 @@ export function ChatsPage() {
                   type="button"
                   onClick={() => photoInputRef.current?.click()}
                   disabled={composerLocked}
-                  aria-label="Send photo"
-                  title="Send photo"
+                  aria-label="Open gallery"
+                  title="Gallery"
                   className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--accent)] disabled:opacity-40 sm:h-11 sm:w-10"
                 >
                   <ImageIcon className="h-[19px] w-[19px] sm:h-5 sm:w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  disabled={composerLocked}
+                  aria-label="Open camera"
+                  title="Camera"
+                  className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--accent)] disabled:opacity-40 sm:h-11 sm:w-10"
+                >
+                  <Camera className="h-[19px] w-[19px] sm:h-5 sm:w-5" />
                 </button>
                 <button
                   type="button"

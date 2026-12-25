@@ -2845,6 +2845,85 @@ async function handler16(req, res) {
   sendJson(res, 200, { ok: true, id });
 }
 
+// api-src/webrtc/ice-config.ts
+function cleanEnv(raw) {
+  if (!raw) return "";
+  let val = raw.trim();
+  if (val.startsWith('"') && val.endsWith('"') || val.startsWith("'") && val.endsWith("'")) {
+    val = val.slice(1, -1).trim();
+  }
+  return val.replace(/[\r\n]+/g, "");
+}
+var BASE_STUN_SERVERS = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:stun2.l.google.com:19302" },
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:global.stun.twilio.com:3478" }
+];
+async function handler17(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method !== "GET") {
+    sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+  const decoded = await verifyBearerToken(req);
+  if (!decoded) {
+    sendJson(res, 401, { error: "Authentication required to fetch ICE server config." });
+    return;
+  }
+  const iceServers = [...BASE_STUN_SERVERS];
+  let turnConfigured = false;
+  const rawTurnUrls = cleanEnv(process.env.TURN_URLS);
+  const turnUsername = cleanEnv(process.env.TURN_USERNAME);
+  const turnCredential = cleanEnv(process.env.TURN_CREDENTIAL);
+  const parsedUrls = rawTurnUrls.split(",").map((u) => u.trim()).filter((u) => /^turns?:.+/i.test(u));
+  if (parsedUrls.length > 0 && turnUsername && turnCredential) {
+    iceServers.push({
+      urls: parsedUrls.length === 1 ? parsedUrls[0] : parsedUrls,
+      username: turnUsername,
+      credential: turnCredential
+    });
+    turnConfigured = true;
+  }
+  const meteredDomain = cleanEnv(process.env.METERED_TURN_DOMAIN).replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const meteredApiKey = cleanEnv(process.env.METERED_TURN_API_KEY);
+  if (!turnConfigured && meteredDomain && meteredApiKey) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5e3);
+      try {
+        const resp = await fetch(
+          `https://${meteredDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredApiKey)}`,
+          { signal: controller.signal }
+        );
+        if (resp.ok) {
+          const list = await resp.json();
+          if (Array.isArray(list)) {
+            const validTurn = list.filter(
+              (item) => Boolean(item) && typeof item === "object" && "urls" in item && (typeof item.urls === "string" || Array.isArray(item.urls))
+            );
+            if (validTurn.length > 0) {
+              iceServers.push(...validTurn);
+              turnConfigured = validTurn.some((e) => {
+                const u = Array.isArray(e.urls) ? e.urls.join(",") : String(e.urls);
+                return /^turns?:/i.test(u) || /,turns?:/i.test(u);
+              });
+            }
+          }
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch {
+    }
+  }
+  sendJson(res, 200, {
+    iceServers,
+    turnConfigured
+  });
+}
+
 // api-src/index.ts
 var ROUTES = {
   "/api/health": handler7,
@@ -2862,7 +2941,8 @@ var ROUTES = {
   "/api/cron/cleanup-updates": handler4,
   "/api/push/config": handler14,
   "/api/push/subscribe": handler16,
-  "/api/push/send": handler15
+  "/api/push/send": handler15,
+  "/api/webrtc/ice-config": handler17
 };
 function resolveApiPath(req) {
   const rawUrl = typeof req.url === "string" && req.url.length > 0 ? req.url : "/";
@@ -2884,7 +2964,7 @@ function resolveApiPath(req) {
   const normalized = pathname.replace(/\/+$/, "");
   return normalized || "/";
 }
-async function handler17(req, res) {
+async function handler18(req, res) {
   res.setHeader("Cache-Control", "no-store");
   const routePath = resolveApiPath(req);
   const routeHandler = ROUTES[routePath];
@@ -2904,5 +2984,5 @@ async function handler17(req, res) {
   }
 }
 export {
-  handler17 as default
+  handler18 as default
 };

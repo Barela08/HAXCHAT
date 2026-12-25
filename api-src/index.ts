@@ -14,6 +14,7 @@ import otpStatusHandler from './otp/status.js';
 import pushConfigHandler from './push/config.js';
 import pushSendHandler from './push/send.js';
 import pushSubscribeHandler from './push/subscribe.js';
+import webrtcIceConfigHandler from './webrtc/ice-config.js';
 import { sendJson, type NodeLikeReq, type NodeLikeRes } from './_shared.js';
 
 type RouteHandler = (req: NodeLikeReq, res: NodeLikeRes) => void | Promise<void>;
@@ -35,6 +36,7 @@ const ROUTES: Record<string, RouteHandler> = {
   '/api/push/config': pushConfigHandler,
   '/api/push/subscribe': pushSubscribeHandler,
   '/api/push/send': pushSendHandler,
+  '/api/webrtc/ice-config': webrtcIceConfigHandler,
 };
 
 function resolveApiPath(req: NodeLikeReq): string {

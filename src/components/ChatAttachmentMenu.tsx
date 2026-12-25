@@ -1,4 +1,5 @@
 import {
+  Camera,
   FileText,
   Film,
   Image as ImageIcon,
@@ -20,12 +21,16 @@ export function ChatAttachmentMenu({
   open,
   onClose,
   onSelectCategory,
+  onCapturePhoto,
+  onOpenGifPicker,
   onStartVoice,
   onShareLocation,
 }: {
   open: boolean;
   onClose: () => void;
   onSelectCategory: (cat: Exclude<MediaCategory, 'voice'>) => void;
+  onCapturePhoto?: () => void;
+  onOpenGifPicker?: () => void;
   onStartVoice: () => void;
   onShareLocation?: () => void;
 }) {
@@ -38,26 +43,37 @@ export function ChatAttachmentMenu({
     renderIcon: () => React.ReactNode;
     onClick: () => void;
   }> = [
+    ...(onCapturePhoto
+      ? [
+          {
+            label: 'Camera',
+            hint: 'Take a photo',
+            tone: 'text-amber-400 bg-amber-500/12',
+            renderIcon: () => <Camera className="h-4 w-4" aria-hidden="true" />,
+            onClick: onCapturePhoto,
+          },
+        ]
+      : []),
     {
-      label: 'Photos',
-      hint: 'JPG, PNG, WEBP, HEIC',
+      label: 'Gallery',
+      hint: 'Photos from device',
       tone: 'text-[#39E879] bg-[#39E879]/12',
       renderIcon: () => <ImageIcon className="h-4 w-4" aria-hidden="true" />,
       onClick: () => onSelectCategory('photo'),
     },
     {
       label: 'Videos',
-      hint: 'MP4, WebM',
+      hint: 'Open video gallery',
       tone: 'text-[#00C8D7] bg-[#00C8D7]/12',
       renderIcon: () => <Film className="h-4 w-4" aria-hidden="true" />,
       onClick: () => onSelectCategory('video'),
     },
     {
       label: 'GIFs',
-      hint: 'Animated GIF',
+      hint: 'GIF picker & upload',
       tone: 'text-[#00E5F5] bg-[#00C8D7]/12',
       renderIcon: () => <GifLogoIcon size={22} />,
-      onClick: () => onSelectCategory('gif'),
+      onClick: () => (onOpenGifPicker ? onOpenGifPicker() : onSelectCategory('gif')),
     },
     {
       label: 'Audio',

@@ -90,8 +90,8 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun2.l.google.com:19302' },
-  { urls: 'stun:stun3.l.google.com:19302' },
-  { urls: 'stun:stun4.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:global.stun.twilio.com:3478' },
 ];
 
 interface ResolvedIceConfig {
@@ -275,6 +275,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const audioFallbackRef = useRef<boolean>(false);
   const iceConfigRef = useRef<ResolvedIceConfig>({ iceServers: DEFAULT_ICE_SERVERS, turnConfigured: false });
   const relayAttemptedRef = useRef<boolean>(false);
+  const iceRestartCountRef = useRef<number>(0);
+  const isCallerRef = useRef<boolean>(false);
+  const lastOfferSdpRef = useRef<string>('');
+  const lastAnswerSdpRef = useRef<string>('');
+  const [remoteFitContain, setRemoteFitContain] = useState<boolean>(false);
   const filterPipelineRef = useRef<VideoFilterPipeline | null>(null);
   const filterStateRef = useRef<VideoFilterState>({
     cssFilter: 'none',
@@ -715,6 +720,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
     remoteStreamRef.current = null;
     pendingIceRef.current = [];
     relayAttemptedRef.current = false;
+    iceRestartCountRef.current = 0;
+    isCallerRef.current = false;
+    lastOfferSdpRef.current = '';
+    lastAnswerSdpRef.current = '';
+    setRemoteFitContain(false);
     poorNetStrikesRef.current = 0;
     audioFallbackRef.current = false;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
@@ -863,9 +873,22 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       pc.ontrack = (event) => {
         if (event.streams && event.streams[0]) {
-          remoteStreamRef.current = event.streams[0];
+          // Merge any tracks already added so separate audio/video streams never overwrite each other
+          const incoming = event.streams[0];
+          if (remoteStreamRef.current && remoteStreamRef.current !== incoming) {
+            incoming.getTracks().forEach((t) => {
+              if (!remoteStream.getTracks().some((ex) => ex.id === t.id)) {
+                remoteStream.addTrack(t);
+              }
+            });
+            remoteStreamRef.current = remoteStream;
+          } else {
+            remoteStreamRef.current = incoming;
+          }
         } else if (event.track) {
-          remoteStream.addTrack(event.track);
+          if (!remoteStream.getTracks().some((ex) => ex.id === event.track.id)) {
+            remoteStream.addTrack(event.track);
+          }
           remoteStreamRef.current = remoteStream;
         }
         setHasRemoteStream(true);
@@ -873,26 +896,52 @@ export function CallProvider({ children }: { children: ReactNode }) {
         void refreshAudioOutputs();
       };
 
-      const handleIceFailure = () => {
-        if (!relayAttemptedRef.current && iceConfig.turnConfigured) {
-          relayAttemptedRef.current = true;
-          try {
+      const triggerIceRestart = async (forceRelay: boolean) => {
+        try {
+          if (forceRelay && iceConfig.turnConfigured) {
             pc.setConfiguration({
               iceServers: iceConfig.iceServers,
               iceTransportPolicy: 'relay',
             });
-            pc.restartIce?.();
-            setRelayNotice('Switching to TURN relay to bypass strict firewall/NAT…');
-            setCallError(null);
-            return;
-          } catch {
-            // Fall through to error message below
           }
+          if (isCallerRef.current && pc.signalingState === 'stable') {
+            const restartOffer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(restartOffer);
+            const sdp = restartOffer.sdp || '';
+            lastOfferSdpRef.current = sdp;
+            await updateDoc(doc(db, 'calls', callId), {
+              offer: { type: restartOffer.type, sdp },
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            pc.restartIce?.();
+          }
+        } catch {
+          // Fall through silently; error state handled below if retry fails
         }
+      };
+
+      const handleIceFailure = () => {
+        if (iceConfig.turnConfigured && !relayAttemptedRef.current) {
+          relayAttemptedRef.current = true;
+          iceRestartCountRef.current += 1;
+          setRelayNotice('Switching to TURN relay to bypass strict firewall/NAT…');
+          setCallError(null);
+          void triggerIceRestart(true);
+          return;
+        }
+        if (iceRestartCountRef.current < 1 && isCallerRef.current) {
+          iceRestartCountRef.current += 1;
+          setRelayNotice('Network changed — reconnecting call…');
+          setCallError(null);
+          void triggerIceRestart(false);
+          return;
+        }
+        setRelayNotice(null);
         setCallError(
           iceConfig.turnConfigured
-            ? 'Connection failed even through TURN relay. Please check your network connection and retry.'
-            : 'Connection failed. Strict firewall/NAT networks block direct WebRTC without a TURN relay configured (set TURN_URLS, TURN_USERNAME, TURN_CREDENTIAL in server environment).',
+            ? 'Connection failed even through TURN relay. Please check your network and tap Retry.'
+            : 'Connection failed on this mobile/NAT network. Direct WebRTC is blocked without a TURN relay (set TURN_URLS, TURN_USERNAME, TURN_CREDENTIAL or METERED_TURN_DOMAIN + METERED_TURN_API_KEY in Vercel).',
         );
       };
 
@@ -900,6 +949,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         setConnState(pc.connectionState);
         if (pc.connectionState === 'connected') {
           stopOutgoingRingback();
+          iceRestartCountRef.current = 0;
           setCallError(null);
           setRelayNotice(null);
           if (!timerRef.current) {
@@ -913,6 +963,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       };
 
       pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          iceRestartCountRef.current = 0;
+          setCallError(null);
+          setRelayNotice(null);
+        }
         if (pc.iceConnectionState === 'failed') {
           handleIceFailure();
         }
@@ -1065,11 +1120,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }, 45000);
 
       try {
+        isCallerRef.current = true;
         const offer = await pc.createOffer({
           offerToReceiveAudio: true,
           offerToReceiveVideo: callType === 'video',
         });
         await pc.setLocalDescription(offer);
+        lastOfferSdpRef.current = offer.sdp || '';
 
         await setDoc(callDocRef, {
           callId,
@@ -1112,9 +1169,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
           ...data,
           callType: prev && prev.callId === data.callId && prev.callType === 'video' ? 'video' : data.callType,
         }));
-        if (data.answer && pc.signalingState !== 'stable' && !pc.remoteDescription) {
+        const answerSdp = data.answer?.sdp || '';
+        if (
+          data.answer &&
+          answerSdp &&
+          answerSdp !== lastAnswerSdpRef.current &&
+          pc.signalingState !== 'stable'
+        ) {
           stopOutgoingRingback();
           try {
+            lastAnswerSdpRef.current = answerSdp;
             await pc.setRemoteDescription(new RTCSessionDescription(data.answer as RTCSessionDescriptionInit));
             await flushPendingIce(pc);
           } catch {
@@ -1228,11 +1292,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
         if (!fresh.offer) {
           throw new Error('Missing caller offer.');
         }
+        isCallerRef.current = false;
+        lastOfferSdpRef.current = fresh.offer.sdp || '';
         await pc.setRemoteDescription(new RTCSessionDescription(fresh.offer as RTCSessionDescriptionInit));
         await flushPendingIce(pc);
 
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
+        lastAnswerSdpRef.current = answer.sdp || '';
 
         await updateDoc(callDocRef, {
           status: 'accepted',
@@ -1245,12 +1312,37 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      unsubCallRef.current = onSnapshot(callDocRef, (snap) => {
+      unsubCallRef.current = onSnapshot(callDocRef, async (snap) => {
         if (!snap.exists()) return;
         const d = snap.data() as CallRecord;
         if (d.callType === 'video') {
           setActiveCall((prev) => (prev && prev.callId === d.callId ? { ...prev, callType: 'video' } : prev));
           setSpeakerModeOn(true);
+        }
+        // Automatically answer ICE restart offers sent by caller on network switch / NAT failure
+        const nextOfferSdp = d.offer?.sdp || '';
+        if (
+          d.offer &&
+          nextOfferSdp &&
+          nextOfferSdp !== lastOfferSdpRef.current &&
+          d.status !== 'ended' &&
+          d.status !== 'rejected' &&
+          d.status !== 'missed'
+        ) {
+          try {
+            lastOfferSdpRef.current = nextOfferSdp;
+            await pc.setRemoteDescription(new RTCSessionDescription(d.offer as RTCSessionDescriptionInit));
+            await flushPendingIce(pc);
+            const restartAnswer = await pc.createAnswer();
+            await pc.setLocalDescription(restartAnswer);
+            lastAnswerSdpRef.current = restartAnswer.sdp || '';
+            await updateDoc(callDocRef, {
+              answer: { type: restartAnswer.type, sdp: restartAnswer.sdp || '' },
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Keep call alive; failure state surfaces if ICE cannot recover
+          }
         }
         if (d.status === 'ended' || d.status === 'rejected' || d.status === 'missed') {
           playEndBuzzerOnce(d.callId);
@@ -1521,8 +1613,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
       await sender.replaceTrack(newTrack);
     }
     extraPeersRef.current.forEach((entry) => {
-      const s = entry.pc.getSenders().find((snd) => snd.track?.kind === 'video');
-      if (s) void s.replaceTrack(newTrack).catch(() => {});
+      const senders = entry.pc.getSenders();
+      const videoSender =
+        senders.find((snd) => snd.track?.kind === 'video') ||
+        senders.find((snd) => {
+          const t = entry.pc.getTransceivers?.().find((tr) => tr.sender === snd);
+          return t?.receiver?.track?.kind === 'video';
+        });
+      if (videoSender) void videoSender.replaceTrack(newTrack).catch(() => {});
     });
   }, []);
 
@@ -1601,7 +1699,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       await replaceVideoTrackEverywhere(camTrack).catch(() => {});
     }
     attachStreamsToElements();
-  }, [isScreenSharing, activeCall?.callType, facingMode, videoOff, onHold, attachStreamsToElements]);
+  }, [isScreenSharing, activeCall?.callType, facingMode, videoOff, onHold, attachStreamsToElements, replaceVideoTrackEverywhere]);
 
   const toggleScreenShare = async () => {
     if (!activeCall || !pcRef.current) return;
@@ -1614,19 +1712,47 @@ export function CallProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (typeof navigator === 'undefined' || typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
-      setCallError('Screen sharing is not supported in this browser. Try Chrome, Edge, or desktop Safari.');
+      const isMobile = /android|iphone|ipad|ipod/i.test(typeof navigator !== 'undefined' ? navigator.userAgent : '');
+      setCallError(
+        isMobile
+          ? 'This mobile browser does not allow screen sharing from websites (OS restriction). Use Chrome/Edge/Safari on desktop or a native app build.'
+          : 'Screen sharing is not supported in this browser. Try Chrome, Edge, or desktop Safari.',
+      );
       return;
     }
     setCallError(null);
     try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: { cursor: 'always' } as MediaTrackConstraints,
-        audio: false,
-      });
+      let displayStream: MediaStream;
+      try {
+        displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 24, max: 30 } },
+          audio: false,
+        });
+      } catch (firstErr) {
+        const firstName = firstErr instanceof DOMException || firstErr instanceof Error ? firstErr.name : '';
+        if (firstName === 'NotAllowedError' || firstName === 'AbortError') {
+          throw firstErr;
+        }
+        // Fallback for browsers that reject frameRate constraints on display capture
+        displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      }
+
       const screenTrack = displayStream.getVideoTracks()[0];
       if (!screenTrack) {
         displayStream.getTracks().forEach((t) => t.stop());
         return;
+      }
+      // Hints browser encoder to prioritize crisp text legibility over motion blur
+      try {
+        if ('contentHint' in screenTrack) screenTrack.contentHint = 'detail';
+      } catch {
+        // ignore unsupported hint
+      }
+      // Stop beauty filter pipeline BEFORE swapping to screen track to avoid race overwriting
+      if (filterPipelineRef.current) {
+        filterPipelineRef.current.stop();
+        filterPipelineRef.current = null;
+        setFilterSyncActive(false);
       }
       // Save existing camera track so we can restore it seamlessly on stop
       const existingCam = localStreamRef.current?.getVideoTracks()[0] || null;
@@ -1647,7 +1773,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
         // User cancelled the OS share sheet — no loud error needed
         return;
       }
-      setCallError('Could not start screen sharing. Check browser screen-capture permission.');
+      if (name === 'NotSupportedError' || name === 'TypeError') {
+        setCallError('Screen sharing is not supported on this device/browser. Try Chrome or Edge on desktop.');
+        return;
+      }
+      setCallError('Could not start screen sharing. Check browser screen-capture permission and try again.');
     }
   };
 
@@ -2076,14 +2206,48 @@ export function CallProvider({ children }: { children: ReactNode }) {
           )}
 
           {callError && (
-            <div className="mx-4 mb-2 shrink-0 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2 text-xs text-red-200 sm:mx-6">
-              {callError}
+            <div className="mx-4 mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2 text-xs text-red-200 sm:mx-6">
+              <span className="min-w-0 flex-1">{callError}</span>
+              {(connState === 'failed' || connState === 'disconnected') && pcRef.current && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pc = pcRef.current;
+                    if (!pc || !activeCall) return;
+                    setCallError(null);
+                    setRelayNotice('Retrying call connection…');
+                    iceRestartCountRef.current = 0;
+                    void (async () => {
+                      try {
+                        if (isCallerRef.current && pc.signalingState === 'stable') {
+                          const restartOffer = await pc.createOffer({ iceRestart: true });
+                          await pc.setLocalDescription(restartOffer);
+                          const sdp = restartOffer.sdp || '';
+                          lastOfferSdpRef.current = sdp;
+                          await updateDoc(doc(db, 'calls', activeCall.callId), {
+                            offer: { type: restartOffer.type, sdp },
+                            updatedAt: serverTimestamp(),
+                          });
+                        } else {
+                          pc.restartIce?.();
+                        }
+                      } catch {
+                        setRelayNotice(null);
+                        setCallError('Retry failed. End the call and try calling again.');
+                      }
+                    })();
+                  }}
+                  className="shrink-0 rounded-lg bg-[#39E879] px-3 py-1 text-[11px] font-bold text-[#080D0B] hover:bg-[#52F08B]"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
 
           {/* Main full-viewport media canvas */}
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
-            {/* Remote Video — displays exact WebRTC stream including sender's synced Canvas filter */}
+            {/* Remote Video — displays exact WebRTC stream including sender's synced Canvas filter / screen share */}
             <div
               className={`relative h-full w-full overflow-hidden rounded-2xl bg-[#0D1813] ${
                 activeCall.callType === 'video' && hasRemoteStream ? 'block' : 'hidden'
@@ -2093,8 +2257,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 ref={remoteVideoRef}
                 autoPlay
                 playsInline
-                className="h-full w-full object-cover"
+                className={`h-full w-full ${remoteFitContain ? 'object-contain bg-black' : 'object-cover'}`}
               />
+              <button
+                type="button"
+                onClick={() => setRemoteFitContain((v) => !v)}
+                aria-label={remoteFitContain ? 'Fill screen' : 'Fit full frame'}
+                className="absolute right-3 top-3 z-20 rounded-full border border-white/25 bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white backdrop-blur-md hover:bg-black/80"
+              >
+                {remoteFitContain ? 'Fill' : 'Fit'}
+              </button>
             </div>
 
             {(activeCall.callType === 'voice' || !hasRemoteStream) && (
