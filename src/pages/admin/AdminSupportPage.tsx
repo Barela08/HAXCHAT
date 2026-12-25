@@ -93,18 +93,18 @@ export function AdminSupportPage() {
       });
       showToast(
         nextPaused
-          ? 'AI paused for this chat. Only human replies will go out.'
-          : 'AI auto-reply resumed for this chat.',
+          ? 'Charlie paused for this chat. Only human Admin replies will go out.'
+          : 'Charlie auto-reply resumed for this chat.',
         'success',
       );
       void logAdminAudit(
         'support_ai_toggle',
         'user',
         selectedThread.ownerUid,
-        `${nextPaused ? 'Paused' : 'Resumed'} Gemini AI auto-reply for @${selectedThread.username}.`,
+        `${nextPaused ? 'Paused' : 'Resumed'} Charlie AI auto-reply for @${selectedThread.username}.`,
       ).catch(() => {});
     } catch (err) {
-      showToast('Failed to toggle AI setting. Deploy updated firestore.rules if needed.', 'error');
+      showToast('Failed to toggle Charlie setting. Deploy updated firestore.rules if needed.', 'error');
       try {
         handleFirestoreError(err, OperationType.UPDATE, `supportChats/${selectedThread.ownerUid}`);
       } catch {
@@ -138,18 +138,18 @@ export function AdminSupportPage() {
       });
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
-        showToast('AI reply API route is not live on this server yet. Restart or redeploy.', 'error');
+        showToast('Charlie reply API route is not live on this server yet. Restart or redeploy.', 'error');
         return;
       }
       const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string };
       if (res.ok && data.reply) {
         setReply(data.reply.slice(0, 2000));
-        showToast('AI draft added — edit if needed and click Send.', 'success');
+        showToast("Charlie's draft added — edit if needed and click Send.", 'success');
       } else {
-        showToast(data.error || `Could not draft AI reply (HTTP ${res.status}).`, 'error');
+        showToast(data.error || `Could not get a draft from Charlie (HTTP ${res.status}).`, 'error');
       }
     } catch {
-      showToast('Could not reach Gemini AI right now.', 'error');
+      showToast('Could not reach Charlie right now.', 'error');
     } finally {
       setDraftingAi(false);
     }
@@ -634,7 +634,7 @@ export function AdminSupportPage() {
                           {t.lastSenderRole === 'admin'
                             ? 'You: '
                             : t.lastSenderRole === 'ai'
-                              ? 'AI: '
+                              ? 'Charlie: '
                               : ''}
                           {t.lastMessageText || 'No messages yet'}
                         </p>
@@ -642,7 +642,7 @@ export function AdminSupportPage() {
                           {t.aiPaused && (
                             <PauseCircle
                               className="h-3.5 w-3.5 text-amber-400"
-                              aria-label="Assistant paused"
+                              aria-label="Charlie paused"
                             />
                           )}
                           {t.status === 'resolved' && (
@@ -711,7 +711,7 @@ export function AdminSupportPage() {
                     type="button"
                     onClick={() => void handleToggleAiPaused()}
                     disabled={togglingAi}
-                    title={selectedThread.aiPaused ? 'Resume auto-reply for this user' : 'Pause auto-reply so only you reply'}
+                    title={selectedThread.aiPaused ? 'Resume Charlie auto-reply for this user' : 'Pause Charlie so only Admin replies'}
                     className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition disabled:opacity-50 ${
                       selectedThread.aiPaused
                         ? 'border-amber-500/40 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20'
@@ -721,12 +721,12 @@ export function AdminSupportPage() {
                     {selectedThread.aiPaused ? (
                       <>
                         <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span className="hidden sm:inline">Assist Paused</span>
+                        <span className="hidden sm:inline">Charlie Paused</span>
                       </>
                     ) : (
                       <>
                         <HaxAssistantBadge size={16} />
-                        <span className="hidden sm:inline">Assist On</span>
+                        <span className="hidden sm:inline">Charlie On</span>
                         <PauseCircle className="hidden h-3 w-3 opacity-70 sm:inline" aria-hidden="true" />
                       </>
                     )}
@@ -781,7 +781,9 @@ export function AdminSupportPage() {
                           ) : isAiMsg ? (
                             <>
                               <HaxAssistantBadge size={16} />
-                              <span className="font-semibold text-[#1CD8AD]">HAXCHAT Assist</span>
+                              <span className="font-semibold text-[#1CD8AD]">
+                                {msg.senderName && msg.senderName !== 'HAXCHAT AI' ? msg.senderName : 'Charlie'}
+                              </span>
                             </>
                           ) : (
                             selectedThread.displayName
@@ -819,8 +821,8 @@ export function AdminSupportPage() {
                   type="button"
                   onClick={() => void handleDraftWithAi()}
                   disabled={draftingAi || sending}
-                  title="Draft a suggested reply (you can edit before sending)"
-                  aria-label="Draft reply"
+                  title="Suggest a reply with Charlie (you can edit before sending)"
+                  aria-label="Ask Charlie for a suggested reply"
                   className="inline-flex h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#1CD8AD]/40 bg-[#0F241C] px-3 text-xs font-semibold text-[#1CD8AD] transition hover:bg-[#143026] disabled:opacity-50"
                 >
                   {draftingAi ? (
@@ -828,7 +830,7 @@ export function AdminSupportPage() {
                   ) : (
                     <HaxAssistantBadge size={18} />
                   )}
-                  <span className="hidden sm:inline">Suggest</span>
+                  <span className="hidden sm:inline">Ask Charlie</span>
                 </button>
                 <input
                   id="admin-support-reply"

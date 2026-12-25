@@ -8,7 +8,7 @@ import {
   type NodeLikeReq,
   type NodeLikeRes,
 } from '../_shared.js';
-import { resolveGeminiConfig } from './_knowledge.js';
+import { resolveGeminiConfig, SUPPORT_AI_NAME } from './_knowledge.js';
 
 const aiStatusLimiter = new SlidingWindowLimiter(45, 60_000);
 
@@ -35,6 +35,8 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
 
   if (admin) {
     sendJson(res, 200, {
+      assistantName: SUPPORT_AI_NAME,
+      fallbackEnabled: true,
       configured: cfg.configured && !cfg.modelWarning,
       keyPresent: cfg.configured,
       envKeyName: cfg.envKeyName,
@@ -48,7 +50,9 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   }
 
   sendJson(res, 200, {
+    assistantName: SUPPORT_AI_NAME,
+    fallbackEnabled: true,
     configured: cfg.configured && !cfg.modelWarning,
-    model: cfg.configured ? cfg.model : null,
+    model: cfg.configured ? cfg.model : 'charlie-knowledge',
   });
 }

@@ -6,6 +6,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 
 interface AiStatusPayload {
+  assistantName?: string;
+  fallbackEnabled?: boolean;
   configured: boolean;
   keyPresent?: boolean;
   envKeyName?: string | null;
@@ -47,14 +49,14 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
       if (!contentType.includes('application/json')) {
         setStatus(null);
         setStatusError(
-          'AI status route is not live on this server yet. Restart the server or redeploy the latest build.',
+          'Charlie status route is not live on this server yet. Restart the server or redeploy the latest build.',
         );
         return;
       }
       const data = (await res.json()) as AiStatusPayload & { error?: string };
       if (!res.ok) {
         setStatus(null);
-        setStatusError(data.error || `Unable to check AI status (HTTP ${res.status}).`);
+        setStatusError(data.error || `Unable to check Charlie status (HTTP ${res.status}).`);
         return;
       }
       setStatus(data);
@@ -86,7 +88,7 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
       });
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
-        const msg = 'AI reply API route is not live on this host yet. Restart or redeploy.';
+        const msg = 'Charlie reply API route is not live on this host yet. Restart or redeploy.';
         setTestResult({ ok: false, text: msg });
         showToast(msg, 'error');
         return;
@@ -98,14 +100,14 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
       };
       if (res.ok && data.reply) {
         setTestResult({ ok: true, text: data.reply, durationMs: data.durationMs });
-        showToast('Gemini AI Support responded successfully.', 'success');
+        showToast('Charlie (Gemini AI) responded successfully.', 'success');
       } else {
-        const msg = data.error || `Gemini AI test failed (HTTP ${res.status}).`;
+        const msg = data.error || `Charlie Gemini test failed (HTTP ${res.status}).`;
         setTestResult({ ok: false, text: msg });
         showToast(msg, 'error');
       }
     } catch {
-      const msg = 'Could not reach the AI endpoint right now.';
+      const msg = 'Could not reach Charlie right now.';
       setTestResult({ ok: false, text: msg });
       showToast(msg, 'error');
     } finally {
@@ -119,11 +121,11 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
         <HaxAssistantBadge
           size={42}
           variant="tile"
-          active={Boolean(status?.configured)}
+          active={Boolean(status?.configured || status?.fallbackEnabled)}
         />
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-bold text-[var(--text)]">HAXCHAT Support Assistant</p>
+            <p className="text-sm font-bold text-[var(--text)]">Charlie — AI Support Assistant</p>
             {loading ? (
               <span className="text-xs text-[var(--text-muted)]">Checking…</span>
             ) : statusError ? (
@@ -133,11 +135,16 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
             ) : status?.configured ? (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                Live
+                Live (Gemini)
               </span>
             ) : status?.modelWarning ? (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                Model Warning
+                Built-in Active · Model Warning
+              </span>
+            ) : status?.fallbackEnabled ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-[#1CD8AD]/35 bg-[#0F241C] px-2 py-0.5 text-[11px] font-semibold text-[#1CD8AD]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#1CD8AD]" />
+                Built-in Active
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
@@ -147,7 +154,7 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
             )}
             {status?.model && (
               <span className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                {status.model}
+                {status.configured ? status.model : 'charlie-knowledge'}
               </span>
             )}
           </div>
@@ -155,10 +162,10 @@ export function GeminiAiStatusCard({ showSupportLink = false }: GeminiAiStatusCa
             {statusError
               ? statusError
               : status?.modelWarning
-                ? status.modelWarning
+                ? `${status.modelWarning} Charlie is still replying using built-in HAXCHAT knowledge.`
                 : status?.configured
-                  ? `Active via server env ${status.envKeyName || 'GEMINI_API_KEY'} (change key or GEMINI_MODEL in Vercel Environment Variables / Settings > Secrets).`
-                  : 'Add GEMINI_API_KEY (or GOOGLE_API_KEY) in Vercel Environment Variables or Settings > Secrets, then redeploy to enable auto-replies.'}
+                  ? `Charlie is active via Gemini (${status.envKeyName || 'GEMINI_API_KEY'}) with built-in HAXCHAT knowledge fallback. Admins can reply manually anytime.`
+                  : "Charlie is replying automatically to every user message using built-in HAXCHAT knowledge. Add GEMINI_API_KEY (or GOOGLE_API_KEY) in Vercel Environment Variables and redeploy for full Gemini AI replies."}
           </p>
           {testResult && (
             <p

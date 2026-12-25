@@ -12,14 +12,17 @@ import {
 import {
   buildConversationPrompt,
   createGeminiClient,
+  FALLBACK_GEMINI_MODEL,
+  generateCharlieFallbackReply,
   HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
   resolveGeminiConfig,
   sanitizeHistory,
+  SUPPORT_AI_NAME,
 } from './_knowledge.js';
 
-const aiReplyUserLimiter = new SlidingWindowLimiter(20, 15 * 60_000);
-const aiReplyAdminLimiter = new SlidingWindowLimiter(50, 15 * 60_000);
-const aiReplyIpLimiter = new SlidingWindowLimiter(40, 15 * 60_000);
+const aiReplyUserLimiter = new SlidingWindowLimiter(30, 15 * 60_000);
+const aiReplyAdminLimiter = new SlidingWindowLimiter(60, 15 * 60_000);
+const aiReplyIpLimiter = new SlidingWindowLimiter(60, 15 * 60_000);
 
 type SupportAiMode = 'user_auto' | 'admin_draft' | 'admin_test';
 
@@ -44,7 +47,7 @@ function extractErrorStatusAndMessage(err: unknown): { status: number; message: 
     return {
       status: 403,
       code: 'invalid_key',
-      message: 'Configured GEMINI_API_KEY was rejected by Google AI. Verify the key in Settings > Secrets / server env.',
+      message: 'Configured GEMINI_API_KEY was rejected by Google AI. Verify the key in server environment variables.',
     };
   }
   if (rawStatus === 404 || lower.includes('not found') || lower.includes('is not found for api version')) {
@@ -66,6 +69,17 @@ function extractErrorStatusAndMessage(err: unknown): { status: number; message: 
     code: 'upstream_error',
     message: 'Could not reach Gemini AI right now. Please try again in a moment.',
   };
+}
+
+async function callGeminiInteraction(apiKey: string, model: string, prompt: string): Promise<string> {
+  const ai = createGeminiClient(apiKey);
+  const interaction = await ai.interactions.create({
+    model,
+    system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
+    input: prompt,
+    store: false,
+  });
+  return (typeof interaction.output_text === 'string' ? interaction.output_text : '').trim().slice(0, 2000);
 }
 
 export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
@@ -128,38 +142,66 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   }
 
   const cfg = resolveGeminiConfig();
-  if (!cfg.configured) {
-    sendJson(res, 503, {
-      code: 'not_configured',
-      error: 'GEMINI_API_KEY is not configured on the server yet. Add it in Settings > Secrets or server environment variables.',
+  const startedAt = Date.now();
+
+  // Helper: guarantee Charlie always replies to user messages & drafts even if Gemini is unavailable
+  const sendFallbackReply = (reason: string) => {
+    const lastUserMsg =
+      message ||
+      [...history].reverse().find((h) => h.role === 'user')?.text ||
+      'Hi';
+    const reply = generateCharlieFallbackReply(lastUserMsg, history);
+    sendJson(res, 200, {
+      reply,
+      assistantName: SUPPORT_AI_NAME,
+      model: 'charlie-knowledge',
+      source: 'charlie_builtin',
+      fallbackReason: reason,
+      mode,
+      durationMs: Date.now() - startedAt,
     });
-    return;
-  }
-  if (cfg.modelWarning) {
-    sendJson(res, 400, {
-      code: 'invalid_model',
-      error: cfg.modelWarning,
+  };
+
+  if (!cfg.configured || cfg.modelWarning) {
+    if (mode !== 'admin_test') {
+      sendFallbackReply(cfg.modelWarning ? 'invalid_model' : 'not_configured');
+      return;
+    }
+    sendJson(res, cfg.modelWarning ? 400 : 503, {
+      code: cfg.modelWarning ? 'invalid_model' : 'not_configured',
+      assistantName: SUPPORT_AI_NAME,
+      error:
+        cfg.modelWarning ||
+        'GEMINI_API_KEY is not configured on the server yet. Charlie is replying using built-in HAXCHAT knowledge until GEMINI_API_KEY is set.',
     });
     return;
   }
 
   const prompt = buildConversationPrompt(mode, message, history);
-  const startedAt = Date.now();
 
   try {
-    const ai = createGeminiClient(cfg.apiKey);
-    const interaction = await ai.interactions.create({
-      model: cfg.model,
-      system_instruction: HAXCHAT_SUPPORT_SYSTEM_INSTRUCTION,
-      input: prompt,
-      store: false,
-    });
+    let usedModel = cfg.model;
+    let reply = '';
+    try {
+      reply = await callGeminiInteraction(cfg.apiKey, cfg.model, prompt);
+    } catch (primaryErr) {
+      const mappedPrimary = extractErrorStatusAndMessage(primaryErr);
+      if (mappedPrimary.code === 'model_not_found' && cfg.model !== FALLBACK_GEMINI_MODEL) {
+        usedModel = FALLBACK_GEMINI_MODEL;
+        reply = await callGeminiInteraction(cfg.apiKey, FALLBACK_GEMINI_MODEL, prompt);
+      } else {
+        throw primaryErr;
+      }
+    }
 
-    const rawText = typeof interaction.output_text === 'string' ? interaction.output_text : '';
-    const reply = rawText.trim().slice(0, 2000);
     if (!reply) {
+      if (mode !== 'admin_test') {
+        sendFallbackReply('empty_response');
+        return;
+      }
       sendJson(res, 502, {
         code: 'empty_response',
+        assistantName: SUPPORT_AI_NAME,
         error: 'Gemini returned an empty response. Please try again.',
       });
       return;
@@ -167,19 +209,27 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
 
     sendJson(res, 200, {
       reply,
-      model: cfg.model,
+      assistantName: SUPPORT_AI_NAME,
+      model: usedModel,
+      source: 'gemini',
       mode,
       durationMs: Date.now() - startedAt,
     });
   } catch (err) {
+    const mapped = extractErrorStatusAndMessage(err);
     console.error(
-      '[SUPPORT AI ERROR]',
+      '[SUPPORT AI CHARLIE ERROR]',
       cfg.model,
+      mapped.code,
       err instanceof Error ? err.message.slice(0, 240) : String(err).slice(0, 240),
     );
-    const mapped = extractErrorStatusAndMessage(err);
+    if (mode !== 'admin_test') {
+      sendFallbackReply(mapped.code);
+      return;
+    }
     sendJson(res, mapped.status, {
       code: mapped.code,
+      assistantName: SUPPORT_AI_NAME,
       error: mapped.message,
       model: cfg.model,
     });

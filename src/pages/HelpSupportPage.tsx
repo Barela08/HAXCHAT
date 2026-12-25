@@ -281,7 +281,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
       text: m.text.slice(0, 800),
     }));
     const currentAdminUnread = thread?.adminUnreadCount || 0;
-    const shouldAskAi = aiConfigured !== false && !thread?.aiPaused;
+    const shouldAskAi = !thread?.aiPaused;
 
     try {
       const batch = writeBatch(db);
@@ -345,12 +345,14 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
           if (!contentType.includes('application/json')) {
             setAiConfigured(false);
             setAiNotice(
-              'AI auto-reply is currently offline — our HackifyPro team received your message and will reply here shortly.',
+              'Charlie is temporarily offline — our HackifyPro Admin team received your message and will reply here shortly.',
             );
             return;
           }
           const aiData = (await aiRes.json().catch(() => ({}))) as {
             reply?: string;
+            assistantName?: string;
+            source?: string;
             code?: string;
             error?: string;
           };
@@ -363,7 +365,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
               messageId: aiMsgId,
               senderUid: user.uid,
               senderRole: 'ai',
-              senderName: 'HAXCHAT AI',
+              senderName: aiData.assistantName || 'Charlie',
               text: aiText,
               createdAt: serverTimestamp(),
             });
@@ -376,19 +378,21 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
               updatedAt: serverTimestamp(),
             });
             await aiBatch.commit();
-            setAiConfigured(true);
+            if (aiData.source === 'gemini') {
+              setAiConfigured(true);
+            }
           } else if (aiData.code === 'not_configured') {
             setAiConfigured(false);
             setAiNotice(
-              'AI auto-reply is currently offline — our HackifyPro team received your message and will reply here shortly.',
+              'Charlie is temporarily offline — our HackifyPro Admin team received your message and will reply here shortly.',
             );
           } else if (aiData.error) {
-            setAiNotice(`AI assistant couldn't reply right now — our human team will reply here soon. (${aiData.error})`);
+            setAiNotice(`Charlie couldn't reply right now — our HackifyPro Admin team received your message and will reply soon. (${aiData.error})`);
           } else {
-            setAiNotice('AI assistant could not reply right now — our HackifyPro team received your message.');
+            setAiNotice("Charlie couldn't reply right now — our HackifyPro Admin team received your message.");
           }
         } catch {
-          setAiNotice('AI assistant is temporarily unreachable — our support team received your message.');
+          setAiNotice('Charlie is temporarily unreachable — our HackifyPro Admin team received your message.');
         } finally {
           setAiThinking(false);
         }
@@ -527,13 +531,11 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                 HackifyPro Support
               </h1>
               <p className="text-xs text-[var(--text-muted)]">
-                {aiConfigured && !thread?.aiPaused
-                  ? 'Instant HAXCHAT AI replies · Human team can reply anytime'
-                  : thread?.aiPaused
-                    ? 'Direct chat with the HackifyPro support team'
-                    : aiConfigured === false
-                      ? 'Human support active · AI auto-reply is currently offline'
-                      : 'Direct live chat with the HAXCHAT support team'}
+                {thread?.aiPaused
+                  ? 'Direct chat with HackifyPro Admin (Charlie paused)'
+                  : aiConfigured
+                    ? 'Charlie (Gemini AI) replies instantly · HackifyPro Admin can reply anytime'
+                    : 'Charlie (AI) replies instantly · HackifyPro Admin can reply anytime'}
               </p>
             </div>
           </div>
@@ -617,7 +619,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                 {messages.length === 0 ? (
                   <div className="pt-4 text-center">
                     <p className="text-xs text-[var(--text-muted)]">
-                      Have a question or issue? Send a message below and our team will reply right here.
+                      Have a question or issue? Send a message below — Charlie (AI) replies instantly and HackifyPro Admin can reply right here too.
                     </p>
                   </div>
                 ) : (
@@ -635,7 +637,9 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                           ) : isAi ? (
                             <>
                               <HaxAssistantBadge size={16} />
-                              <span className="font-semibold text-[#1CD8AD]">HAXCHAT Assist</span>
+                              <span className="font-semibold text-[#1CD8AD]">
+                                {msg.senderName && msg.senderName !== 'HAXCHAT AI' ? msg.senderName : 'Charlie'}
+                              </span>
                             </>
                           ) : (
                             <>
@@ -666,11 +670,11 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                   <div className="flex flex-col items-start">
                     <span className="mb-1 inline-flex items-center gap-1.5 px-1 text-[11px] font-semibold text-[#1CD8AD]">
                       <HaxAssistantBadge size={16} />
-                      HAXCHAT Assist
+                      Charlie
                     </span>
                     <div className="inline-flex items-center gap-2 rounded-2xl rounded-tl-sm border border-[#1CD8AD]/30 bg-gradient-to-br from-[#0F241C]/90 to-[#081A1D]/90 px-4 py-2.5 text-xs text-[var(--text-muted)]">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1CD8AD]" aria-hidden="true" />
-                      Drafting reply…
+                      Charlie is typing…
                     </div>
                   </div>
                 )}
