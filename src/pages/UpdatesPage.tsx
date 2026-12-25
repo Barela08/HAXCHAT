@@ -542,8 +542,48 @@ export function UpdatesPage() {
   const viewerAudioRef = useRef<HTMLAudioElement | null>(null);
   const viewerPresetRef = useRef<PresetAudioHandle | null>(null);
   const elapsedMsRef = useRef<number>(0);
+  const advancedStoryIdRef = useRef<string | null>(null);
+  const viewerTouchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const uid = user?.uid || '';
+  const [viewedStoryIds, setViewedStoryIds] = useState<Set<string>>(new Set());
+
+  // Load persisted viewed story IDs so reopening an author resumes at the first unseen update
+  useEffect(() => {
+    if (!uid) {
+      setViewedStoryIds(new Set());
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(`haxchat_viewed_stories_v1_${uid}`);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        setViewedStoryIds(new Set(parsed.filter((id): id is string => typeof id === 'string').slice(-300)));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [uid]);
+
+  const markStoryViewed = useCallback(
+    (storyId: string) => {
+      if (!uid || !storyId) return;
+      setViewedStoryIds((prev) => {
+        if (prev.has(storyId)) return prev;
+        const next = new Set(prev);
+        next.add(storyId);
+        try {
+          const capped = Array.from(next).slice(-300);
+          window.localStorage.setItem(`haxchat_viewed_stories_v1_${uid}`, JSON.stringify(capped));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    },
+    [uid],
+  );
   const { aliases, resolveName } = useContactAliases(uid);
 
   const markMediaFailed = useCallback((storyId: string) => {
@@ -823,31 +863,99 @@ export function UpdatesPage() {
     return groupedActiveStories.slice(0, 16);
   }, [groupedActiveStories]);
 
+  const viewerGroups = useMemo(() => {
+    return activeStory && activeStoryList.some((s) => s.storyId === activeStory.storyId)
+      ? groupedActiveStories
+      : groupStoriesByAuthor(stories);
+  }, [activeStory, activeStoryList, groupedActiveStories, groupStoriesByAuthor, stories]);
+
   // Keep viewer sequence grouped by author so Next/Prev steps through ALL of a person's updates together
   const viewerList = useMemo(() => {
-    const baseGroups =
-      activeStory && activeStoryList.some((s) => s.storyId === activeStory.storyId)
-        ? groupedActiveStories
-        : groupStoriesByAuthor(stories);
-    return baseGroups.flatMap((g) => g.items);
-  }, [activeStory, activeStoryList, groupedActiveStories, groupStoriesByAuthor, stories]);
+    return viewerGroups.flatMap((g) => g.items);
+  }, [viewerGroups]);
+
+  const currentAuthorGroupIndex = useMemo(() => {
+    if (!activeStory) return -1;
+    return viewerGroups.findIndex((g) => g.authorUid === activeStory.authorUid);
+  }, [activeStory, viewerGroups]);
+
+  const currentAuthorItems = useMemo(() => {
+    if (currentAuthorGroupIndex < 0) return activeStory ? [activeStory] : [];
+    return viewerGroups[currentAuthorGroupIndex]?.items ?? (activeStory ? [activeStory] : []);
+  }, [activeStory, currentAuthorGroupIndex, viewerGroups]);
+
+  const currentAuthorItemIndex = useMemo(() => {
+    if (!activeStory) return -1;
+    return currentAuthorItems.findIndex((s) => s.storyId === activeStory.storyId);
+  }, [activeStory, currentAuthorItems]);
 
   const activeIndex = useMemo(() => {
     if (!activeStory) return -1;
     return viewerList.findIndex((s) => s.storyId === activeStory.storyId);
   }, [activeStory, viewerList]);
 
+  const getGroupStartStory = useCallback(
+    (group: { authorUid: string; items: Story[]; latest: Story }, isMine: boolean): Story => {
+      if (isMine) return group.items[0] || group.latest;
+      return group.items.find((it) => !viewedStoryIds.has(it.storyId)) || group.items[0] || group.latest;
+    },
+    [viewedStoryIds],
+  );
+
+  const jumpToStory = useCallback((story: Story | null) => {
+    elapsedMsRef.current = 0;
+    setProgress(0);
+    setActiveStory(story);
+  }, []);
+
   const goPrevStory = useCallback(() => {
-    if (activeIndex > 0) setActiveStory(viewerList[activeIndex - 1]);
-  }, [activeIndex, viewerList]);
+    if (activeIndex > 0) {
+      jumpToStory(viewerList[activeIndex - 1]);
+    } else if (activeStory) {
+      // Restart current update when tapping back on the very first clip
+      elapsedMsRef.current = 0;
+      setProgress(0);
+      if (viewerVideoRef.current) {
+        viewerVideoRef.current.currentTime = 0;
+        if (!isPaused) void viewerVideoRef.current.play().catch(() => {});
+      }
+    }
+  }, [activeIndex, activeStory, isPaused, jumpToStory, viewerList]);
 
   const goNextStory = useCallback(() => {
     if (activeIndex >= 0 && activeIndex < viewerList.length - 1) {
-      setActiveStory(viewerList[activeIndex + 1]);
+      jumpToStory(viewerList[activeIndex + 1]);
     } else {
-      setActiveStory(null);
+      jumpToStory(null);
     }
-  }, [activeIndex, viewerList]);
+  }, [activeIndex, jumpToStory, viewerList]);
+
+  const autoAdvanceStory = useCallback(
+    (storyId: string) => {
+      if (advancedStoryIdRef.current === storyId) return;
+      advancedStoryIdRef.current = storyId;
+      goNextStory();
+    },
+    [goNextStory],
+  );
+
+  const goPrevAuthor = useCallback(() => {
+    if (currentAuthorGroupIndex > 0) {
+      const prevGroup = viewerGroups[currentAuthorGroupIndex - 1];
+      jumpToStory(getGroupStartStory(prevGroup, prevGroup.authorUid === uid));
+    } else {
+      goPrevStory();
+    }
+  }, [currentAuthorGroupIndex, getGroupStartStory, goPrevStory, jumpToStory, uid, viewerGroups]);
+
+  const goNextAuthor = useCallback(() => {
+    if (currentAuthorGroupIndex >= 0 && currentAuthorGroupIndex < viewerGroups.length - 1) {
+      const nextGroup = viewerGroups[currentAuthorGroupIndex + 1];
+      jumpToStory(getGroupStartStory(nextGroup, nextGroup.authorUid === uid));
+    } else {
+      jumpToStory(null);
+    }
+  }, [currentAuthorGroupIndex, getGroupStartStory, jumpToStory, uid, viewerGroups]);
 
   // Keyboard navigation in viewer
   useEffect(() => {
@@ -870,9 +978,17 @@ export function UpdatesPage() {
   useEffect(() => {
     stopViewerMusic();
     if (!activeStory || !uid || !profile) return;
+    advancedStoryIdRef.current = null;
     setProgress(0);
     elapsedMsRef.current = 0;
     setIsPaused(false);
+    markStoryViewed(activeStory.storyId);
+    // Lightly prefetch the next image update for smoother sequential transitions
+    const nextItem = activeIndex >= 0 && activeIndex < viewerList.length - 1 ? viewerList[activeIndex + 1] : null;
+    if (nextItem?.storyType === 'image' && nextItem.imageDataUrl) {
+      const pre = new Image();
+      pre.src = nextItem.imageDataUrl;
+    }
     setViewerVideoError(false);
     setViewerSignedVideoUrl(null);
     setViewerSignedTried(false);
@@ -1014,11 +1130,11 @@ export function UpdatesPage() {
       setProgress(pct);
       if (pct >= 100) {
         clearInterval(timer);
-        goNextStory();
+        autoAdvanceStory(activeStory.storyId);
       }
     }, 80);
     return () => clearInterval(timer);
-  }, [activeStory, isPaused, goNextStory]);
+  }, [activeStory, isPaused, autoAdvanceStory]);
 
   const clearVideoSelection = () => {
     if (activeObjectUrlRef.current && activeObjectUrlRef.current.startsWith('blob:')) {
@@ -2118,8 +2234,11 @@ export function UpdatesPage() {
 
   const renderStoryGroupCard = (group: { authorUid: string; items: Story[]; latest: Story }, isMine: boolean) => {
     const s = group.latest;
-    const firstStory = group.items[0] || s;
+    const firstStory = getGroupStartStory(group, isMine);
     const count = group.items.length;
+    const allViewed = !isMine && group.items.every((item) => viewedStoryIds.has(item.storyId));
+    const firstUnviewedIdx = group.items.findIndex((item) => !viewedStoryIds.has(item.storyId));
+    const activeSegIdx = isMine || firstUnviewedIdx < 0 ? 0 : firstUnviewedIdx;
     const bgStyle =
       s.storyType === 'text' ? getStoryBackgroundStyle(s.gradient, s.backgroundColor) : '#080D0B';
     const filterCss = getStoryFilterCss(s.mediaFilter);
@@ -2136,7 +2255,9 @@ export function UpdatesPage() {
       <div
         key={`group_${group.authorUid}`}
         style={{ background: bgStyle }}
-        className="group relative aspect-[3/4] overflow-hidden rounded-2xl border border-[var(--border)] text-white transition hover:scale-[1.01] hover:border-[var(--accent)]"
+        className={`group relative aspect-[3/4] overflow-hidden rounded-2xl border text-white transition hover:scale-[1.01] hover:border-[var(--accent)] ${
+          allViewed ? 'border-[var(--border)] opacity-85' : 'border-[var(--accent)]/40'
+        }`}
       >
         {/* Top segmented progress bars when this user posted more than 1 update */}
         {count > 1 && (
@@ -2145,7 +2266,13 @@ export function UpdatesPage() {
               <span
                 key={item.storyId}
                 className={`h-[2.5px] flex-1 rounded-full ${
-                  idx === 0 ? 'bg-white/95' : 'bg-white/40'
+                  allViewed
+                    ? 'bg-white/60'
+                    : idx < activeSegIdx
+                      ? 'bg-white/95'
+                      : idx === activeSegIdx
+                        ? 'bg-[#39E879]'
+                        : 'bg-white/35'
                 }`}
               />
             ))}
@@ -2157,7 +2284,7 @@ export function UpdatesPage() {
             setIsMuted(false);
             setViewerAutoMuted(false);
             setIsPaused(false);
-            setActiveStory(firstStory);
+            jumpToStory(firstStory);
           }}
           className={`relative flex h-full w-full flex-col justify-between p-3.5 text-left ${count > 1 ? 'pt-5' : ''}`}
         >
@@ -2374,14 +2501,17 @@ export function UpdatesPage() {
 
           {ringStoryGroups.map((group) => {
             const s = group.latest;
-            const firstStory = group.items[0] || s;
-            const count = group.items.length;
             const isMineRing = group.authorUid === uid;
+            const firstStory = getGroupStartStory(group, isMineRing);
+            const count = group.items.length;
+            const allViewed = !isMineRing && group.items.every((item) => viewedStoryIds.has(item.storyId));
             const isContactRing = !isMineRing && contactUidSet.has(group.authorUid);
             const ringName = isMineRing ? 'You' : resolveName(group.authorUid, s.authorDisplayName).split(' ')[0];
-            const ringGradient = isMineRing || isContactRing
-              ? 'from-[#39E879] via-[#14D9B0] to-[#00C8D7]'
-              : 'from-slate-400 via-sky-400/80 to-cyan-400/80';
+            const ringGradient = allViewed
+              ? 'from-white/30 via-white/25 to-white/20'
+              : isMineRing || isContactRing
+                ? 'from-[#39E879] via-[#14D9B0] to-[#00C8D7]'
+                : 'from-slate-400 via-sky-400/80 to-cyan-400/80';
             return (
               <button
                 key={`ring_${group.authorUid}`}
@@ -2390,7 +2520,7 @@ export function UpdatesPage() {
                   setIsMuted(false);
                   setViewerAutoMuted(false);
                   setIsPaused(false);
-                  setActiveStory(firstStory);
+                  jumpToStory(firstStory);
                 }}
                 className="flex shrink-0 flex-col items-center gap-1.5 text-center"
               >
@@ -3255,6 +3385,22 @@ export function UpdatesPage() {
           )}
 
           <div
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (t) viewerTouchStartRef.current = { x: t.clientX, y: t.clientY };
+            }}
+            onTouchEnd={(e) => {
+              const start = viewerTouchStartRef.current;
+              viewerTouchStartRef.current = null;
+              const t = e.changedTouches[0];
+              if (!start || !t) return;
+              const dx = t.clientX - start.x;
+              const dy = t.clientY - start.y;
+              if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                if (dx < 0) goNextAuthor();
+                else goPrevAuthor();
+              }
+            }}
             style={{
               background:
                 activeStory.storyType === 'text'
@@ -3350,10 +3496,10 @@ export function UpdatesPage() {
                   setProgress(Math.min(100, (vid.currentTime / effectiveDur) * 100));
                   if (vid.currentTime >= MAX_STORY_VIDEO_SECONDS) {
                     vid.pause();
-                    goNextStory();
+                    autoAdvanceStory(activeStory.storyId);
                   }
                 }}
-                onEnded={goNextStory}
+                onEnded={() => autoAdvanceStory(activeStory.storyId)}
                 onError={(e) => {
                   const errCode = e.currentTarget.error?.code;
                   // Auto-fallback to a server-signed read URL if bucket is private or CDN cached a 404
@@ -3529,10 +3675,36 @@ export function UpdatesPage() {
 
             {/* Header: Multi-segment Progress + Author + Controls */}
             <div className="relative z-10 p-4">
-              <div className="flex gap-1">
-                <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/25">
-                  <div className="h-full bg-[#39E879] transition-[width] duration-75" style={{ width: `${progress}%` }} />
-                </div>
+              <div className="flex gap-1" role="tablist" aria-label="Updates from this person">
+                {currentAuthorItems.map((seg, idx) => {
+                  const segWidth =
+                    idx < currentAuthorItemIndex
+                      ? 100
+                      : idx === currentAuthorItemIndex
+                        ? progress
+                        : 0;
+                  return (
+                    <button
+                      key={seg.storyId}
+                      type="button"
+                      role="tab"
+                      aria-selected={idx === currentAuthorItemIndex}
+                      aria-label={`Update ${idx + 1} of ${currentAuthorItems.length}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        jumpToStory(seg);
+                      }}
+                      className="group/seg -my-1.5 flex-1 py-1.5 focus:outline-none"
+                    >
+                      <span className="block h-1 w-full overflow-hidden rounded-full bg-white/25 transition group-hover/seg:bg-white/40">
+                        <span
+                          className="block h-full rounded-full bg-[#39E879] transition-[width] duration-75"
+                          style={{ width: `${segWidth}%` }}
+                        />
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="mt-3 flex items-center justify-between gap-2 text-white">
@@ -3551,6 +3723,11 @@ export function UpdatesPage() {
                     </div>
                     <p className="truncate text-[10px] opacity-80">
                       @{activeStory.authorUsername} · {formatRelativeTime(activeStory.createdAt?.toMillis())}
+                      {currentAuthorItems.length > 1 && (
+                        <span className="ml-1 font-mono-tabular font-semibold text-[#39E879]">
+                          · {currentAuthorItemIndex + 1}/{currentAuthorItems.length}
+                        </span>
+                      )}
                     </p>
                   </div>
                 </div>
