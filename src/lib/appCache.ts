@@ -18,9 +18,10 @@ const memoryCache = new Map<string, CacheEnvelope<unknown>>();
 export function getCached<T>(key: string, maxAgeMs = 1000 * 60 * 10): T | null {
   const fullKey = `${PREFIX}${key}`;
   const now = Date.now();
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
 
   const mem = memoryCache.get(fullKey);
-  if (mem && mem.v === CACHE_VERSION && now - mem.ts <= maxAgeMs) {
+  if (mem && mem.v === CACHE_VERSION && (isOffline || now - mem.ts <= maxAgeMs)) {
     return mem.data as T;
   }
 
@@ -32,7 +33,7 @@ export function getCached<T>(key: string, maxAgeMs = 1000 * 60 * 10): T | null {
     if (!parsed || parsed.v !== CACHE_VERSION || typeof parsed.ts !== 'number') {
       return null;
     }
-    if (now - parsed.ts > maxAgeMs) {
+    if (!isOffline && now - parsed.ts > maxAgeMs) {
       localStorage.removeItem(fullKey);
       return null;
     }

@@ -133,12 +133,15 @@ export interface DirectCallPeer {
 
 interface ExtraParticipant {
   callId: string;
+  callRecord: CallRecord;
   peer: DirectCallPeer;
+  isCaller: boolean;
   status: 'ringing' | 'connecting' | 'connected' | 'failed' | 'ended';
   pc: RTCPeerConnection;
   stream: MediaStream;
   hasVideo: boolean;
   pendingIce: RTCIceCandidateInit[];
+  lastOfferSdp: string;
   lastAnswerSdp: string;
   unsubCall?: () => void;
   unsubCands?: () => void;
@@ -356,6 +359,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
     mirror: true,
   });
   const activeCallIdRef = useRef<string | null>(null);
+  const activeCallRef = useRef<CallRecord | null>(null);
+  const activeConferenceIdRef = useRef<string | null>(null);
+  const meshInitiatedUidsRef = useRef<Set<string>>(new Set());
+  const promoteNextPeerRef = useRef<((endedCall: CallRecord, departedUsername: string) => boolean) | null>(null);
+  const syncConferenceMeshRef = useRef<((conferenceId: string | undefined, peerUids: string[] | undefined) => void) | null>(null);
+  const acceptMeshCallRef = useRef<((call: CallRecord) => Promise<void>) | null>(null);
+  const noticeTimeoutRef = useRef<number | null>(null);
   const callStartedAtMsRef = useRef<number>(Date.now());
   const loggedCallIdsRef = useRef<Set<string>>(new Set());
   const extraPeersRef = useRef<Map<string, ExtraParticipant>>(new Map());
@@ -410,9 +420,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
     playCallEndBuzzer();
   }, []);
 
+  const showTemporaryNotice = useCallback((msg: string, ms = 3800) => {
+    if (noticeTimeoutRef.current !== null) {
+      window.clearTimeout(noticeTimeoutRef.current);
+      noticeTimeoutRef.current = null;
+    }
+    setRelayNotice(msg);
+    noticeTimeoutRef.current = window.setTimeout(() => {
+      setRelayNotice((prev) => (prev === msg ? null : prev));
+      noticeTimeoutRef.current = null;
+    }, ms);
+  }, []);
+
   useEffect(() => {
     activeCallIdRef.current = activeCall?.callId ?? null;
-  }, [activeCall?.callId]);
+    activeCallRef.current = activeCall;
+    if (activeCall?.conferenceId) {
+      activeConferenceIdRef.current = activeCall.conferenceId;
+    }
+  }, [activeCall]);
 
   const activePreset = useMemo(
     () => VIDEO_FILTER_PRESETS.find((f) => f.id === activeFilterId),
@@ -602,7 +628,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
     attachStreamsToElements();
     const id = window.setTimeout(attachStreamsToElements, 120);
     return () => window.clearTimeout(id);
-  }, [activeCall, hasRemoteStream, skinSmooth, isScreenSharing, attachStreamsToElements]);
+  }, [
+    activeCall,
+    hasRemoteStream,
+    skinSmooth,
+    isScreenSharing,
+    extraParticipants.length,
+    spotlightId,
+    localVideoIsMain,
+    isFullscreen,
+    attachStreamsToElements,
+  ]);
 
   // Live network speed, packet loss, transport mode & adaptive audio-only fallback
   useEffect(() => {
@@ -796,6 +832,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
     });
     extraPeersRef.current.clear();
     extraVideoElsRef.current.clear();
+    activeConferenceIdRef.current = null;
+    meshInitiatedUidsRef.current.clear();
+    if (noticeTimeoutRef.current !== null) {
+      window.clearTimeout(noticeTimeoutRef.current);
+      noticeTimeoutRef.current = null;
+    }
     if (remoteAudioContainerRef.current) {
       remoteAudioContainerRef.current.innerHTML = '';
     }
@@ -874,13 +916,23 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const unsub = onSnapshot(
       q,
       (snap) => {
+        const allDocs = snap.docs
+          .map((d) => d.data() as CallRecord)
+          .filter((c) => !handledCallIdsRef.current.has(c.callId));
         if (activeCallIdRef.current) {
+          const confId = activeConferenceIdRef.current;
+          if (confId) {
+            allDocs
+              .filter((c) => c.isMesh === true && c.conferenceId === confId && c.callerUid !== uid)
+              .forEach((meshCall) => {
+                void acceptMeshCallRef.current?.(meshCall);
+              });
+          }
           setIncomingCall(null);
           return;
         }
-        const ringingDocs = snap.docs
-          .map((d) => d.data() as CallRecord)
-          .filter((c) => !handledCallIdsRef.current.has(c.callId))
+        const ringingDocs = allDocs
+          .filter((c) => !c.isMesh)
           .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
         const newest = ringingDocs[0] ?? null;
         const prevIncomingId = prevIncomingCallIdRef.current;
@@ -1295,10 +1347,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
             setCallError('Unable to complete media handshake for this call.');
           }
         }
+        if (data.conferenceId) {
+          syncConferenceMeshRef.current?.(data.conferenceId, data.conferencePeers);
+        }
         if (data.callType === 'video') {
           setSpeakerModeOn(true);
         }
         if (data.status === 'rejected' || data.status === 'ended' || data.status === 'missed') {
+          if (promoteNextPeerRef.current?.(data, peer.username)) {
+            return;
+          }
           if (data.status === 'rejected') {
             setCallError(`@${peer.username} declined the call.`);
           }
@@ -1454,7 +1512,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
             // Keep call alive; failure state surfaces if ICE cannot recover
           }
         }
+        if (d.conferenceId) {
+          syncConferenceMeshRef.current?.(d.conferenceId, d.conferencePeers);
+        }
         if (d.status === 'ended' || d.status === 'rejected' || d.status === 'missed') {
+          if (promoteNextPeerRef.current?.(d, d.callerUsername)) {
+            return;
+          }
           playEndBuzzerOnce(d.callId);
           void logCallIntoChat(d, d.status, d.durationSeconds || 0);
           cleanupMedia();
@@ -1627,6 +1691,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
           videoSenderRef.current = pcRef.current.addTrack(camTrack, localStreamRef.current);
         }
       }
+      extraPeersRef.current.forEach((entry) => {
+        const sender = entry.pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) {
+          void sender.replaceTrack(camTrack).catch(() => {});
+        } else if (localStreamRef.current) {
+          try {
+            entry.pc.addTrack(camTrack, localStreamRef.current);
+          } catch {
+            // ignore
+          }
+        }
+      });
       currentDeviceIdRef.current = camTrack.getSettings?.().deviceId;
       camTrack.enabled = !onHold;
       setVideoOff(false);
@@ -2082,166 +2158,107 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }).catch(() => {});
   }, []);
 
-  const addParticipantToCall = async (chat: UserChatMeta) => {
-    if (!activeCall || !uid || !profile || !localStreamRef.current) return;
-    setShowAddParticipant(false);
-    const peer: DirectCallPeer = {
-      uid: chat.peerUid,
-      username: chat.peerUsername,
-      displayName: chat.peerDisplayName,
-      photoURL: chat.peerPhotoURL,
-    };
-    const extraCallId = generateSafeId('call');
-    handledCallIdsRef.current.add(extraCallId);
-    const pc = new RTCPeerConnection({ iceServers: iceConfigRef.current.iceServers });
-    const outgoingAudio = localStreamRef.current.getAudioTracks()[0] || null;
-    const outgoingVideo =
-      screenStreamRef.current?.getVideoTracks()[0] ||
-      (videoSenderRef.current?.track?.readyState === 'live' ? videoSenderRef.current.track : null) ||
-      localStreamRef.current.getVideoTracks()[0] ||
-      null;
+  const wireExtraParticipant = useCallback(
+    (entry: ExtraParticipant, isMeshLeg: boolean) => {
+      const { callId: extraCallId, peer, pc } = entry;
+      extraPeersRef.current.set(extraCallId, entry);
+      setExtraParticipants((prev) => {
+        if (prev.some((p) => p.callId === extraCallId)) return prev;
+        return [
+          ...prev,
+          {
+            callId: extraCallId,
+            peer,
+            status: entry.status,
+            stream: entry.stream,
+            hasVideo: entry.stream.getVideoTracks().some((t) => t.readyState === 'live'),
+            streamVersion: 0,
+          },
+        ];
+      });
 
-    if (outgoingAudio) {
-      pc.addTrack(outgoingAudio, localStreamRef.current);
-    }
-    if (outgoingVideo && activeCall.callType === 'video') {
-      const vSender = pc.addTrack(outgoingVideo, screenStreamRef.current || localStreamRef.current);
-      void applyVideoSenderQuality(vSender, screenStreamRef.current ? 'screen' : 'camera');
-    }
+      const syncEntryView = (bumpStream = false) => {
+        const hasVid = entry.stream.getVideoTracks().some((t) => t.readyState === 'live');
+        entry.hasVideo = hasVid;
+        setExtraParticipants((prev) =>
+          prev.map((p) =>
+            p.callId === extraCallId
+              ? {
+                  ...p,
+                  status: entry.status,
+                  stream: entry.stream,
+                  hasVideo: hasVid,
+                  streamVersion: bumpStream ? p.streamVersion + 1 : p.streamVersion,
+                }
+              : p,
+          ),
+        );
+      };
 
-    const remoteStream = new MediaStream();
-    const entry: ExtraParticipant = {
-      callId: extraCallId,
-      peer,
-      status: 'ringing',
-      pc,
-      stream: remoteStream,
-      hasVideo: false,
-      pendingIce: [],
-      lastAnswerSdp: '',
-    };
-    extraPeersRef.current.set(extraCallId, entry);
-    setExtraParticipants((prev) => [
-      ...prev,
-      { callId: extraCallId, peer, status: 'ringing', stream: remoteStream, hasVideo: false, streamVersion: 0 },
-    ]);
-
-    const syncEntryView = (bumpStream = false) => {
-      const hasVid = entry.stream.getVideoTracks().some((t) => t.readyState === 'live');
-      entry.hasVideo = hasVid;
-      setExtraParticipants((prev) =>
-        prev.map((p) =>
-          p.callId === extraCallId
-            ? {
-                ...p,
-                status: entry.status,
-                stream: entry.stream,
-                hasVideo: hasVid,
-                streamVersion: bumpStream ? p.streamVersion + 1 : p.streamVersion,
-              }
-            : p,
-        ),
-      );
-    };
-
-    const flushEntryIce = async () => {
-      const queued = [...entry.pendingIce];
-      entry.pendingIce = [];
-      for (const cand of queued) {
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(cand));
-        } catch {
-          // ignore stale candidates
-        }
-      }
-    };
-
-    pc.ontrack = (event) => {
-      if (event.streams && event.streams[0]) {
-        event.streams[0].getTracks().forEach((t) => {
-          if (!entry.stream.getTracks().some((ex) => ex.id === t.id)) {
-            entry.stream.addTrack(t);
+      const flushEntryIce = async () => {
+        const queued = [...entry.pendingIce];
+        entry.pendingIce = [];
+        for (const cand of queued) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          } catch {
+            // ignore stale candidates
           }
-        });
-      } else if (event.track) {
-        if (!entry.stream.getTracks().some((ex) => ex.id === event.track.id)) {
-          entry.stream.addTrack(event.track);
         }
-      }
-      if (event.track) {
-        event.track.onunmute = () => syncEntryView(true);
-        event.track.onended = () => syncEntryView(true);
-      }
-      const el = extraVideoElsRef.current.get(extraCallId);
-      if (el) {
-        if (el.srcObject !== entry.stream) el.srcObject = entry.stream;
-        el.muted = onHold;
-        el.volume = speakerModeOn ? 1 : 0.6;
-        void el.play().catch(() => {});
-      }
-      syncEntryView(true);
-      void refreshAudioOutputs();
-    };
+      };
 
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') {
-        entry.status = 'connected';
-        syncEntryView(false);
-      } else if (pc.connectionState === 'connecting') {
-        entry.status = 'connecting';
-        syncEntryView(false);
-      } else if (pc.connectionState === 'failed') {
-        entry.status = 'failed';
-        syncEntryView(false);
-      }
-    };
+      pc.ontrack = (event) => {
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach((t) => {
+            if (!entry.stream.getTracks().some((ex) => ex.id === t.id)) {
+              entry.stream.addTrack(t);
+            }
+          });
+        } else if (event.track) {
+          if (!entry.stream.getTracks().some((ex) => ex.id === event.track.id)) {
+            entry.stream.addTrack(event.track);
+          }
+        }
+        if (event.track) {
+          event.track.onunmute = () => syncEntryView(true);
+          event.track.onended = () => syncEntryView(true);
+        }
+        const el = extraVideoElsRef.current.get(extraCallId);
+        if (el) {
+          if (el.srcObject !== entry.stream) el.srcObject = entry.stream;
+          el.muted = onHold;
+          el.volume = speakerModeOn ? 1 : 0.6;
+          void el.play().catch(() => {});
+        }
+        syncEntryView(true);
+        void refreshAudioOutputs();
+      };
 
-    const candidatesCol = collection(db, 'calls', extraCallId, 'candidates');
-    pc.onicecandidate = (e) => {
-      if (e.candidate && uid) {
-        void addDoc(candidatesCol, {
-          senderUid: uid,
-          candidate: e.candidate.candidate,
-          sdpMid: e.candidate.sdpMid ?? '',
-          sdpMLineIndex: e.candidate.sdpMLineIndex ?? 0,
-          createdAt: serverTimestamp(),
-        }).catch(() => {});
-      }
-    };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') {
+          entry.status = 'connected';
+          syncEntryView(false);
+        } else if (pc.connectionState === 'connecting') {
+          entry.status = 'connecting';
+          syncEntryView(false);
+        } else if (pc.connectionState === 'failed') {
+          entry.status = 'failed';
+          syncEntryView(false);
+        }
+      };
 
-    try {
-      const offer = await pc.createOffer({
-        offerToReceiveAudio: true,
-        offerToReceiveVideo: activeCall.callType === 'video',
-      });
-      await pc.setLocalDescription(offer);
-      await setDoc(doc(db, 'calls', extraCallId), {
-        callId: extraCallId,
-        callerUid: uid,
-        callerUsername: profile.username,
-        callerDisplayName: profile.displayName,
-        calleeUid: peer.uid,
-        calleeUsername: peer.username,
-        calleeDisplayName: peer.displayName || peer.username,
-        callType: activeCall.callType,
-        status: 'ringing',
-        offer: { type: offer.type, sdp: offer.sdp || '' },
-        durationSeconds: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      if (user) {
-        void triggerWebPushNotification(user, {
-          recipientUids: [peer.uid],
-          title: `Group ${activeCall.callType === 'video' ? 'Video' : 'Voice'} Call`,
-          body: `${profile.displayName || `@${profile.username}`} added you to a call on HAXCHAT`,
-          url: '/app/chats',
-          tag: `incoming_call_${extraCallId}`,
-          kind: 'call',
-          callId: extraCallId,
-        });
-      }
+      const candidatesCol = collection(db, 'calls', extraCallId, 'candidates');
+      pc.onicecandidate = (e) => {
+        if (e.candidate && uid) {
+          void addDoc(candidatesCol, {
+            senderUid: uid,
+            candidate: e.candidate.candidate,
+            sdpMid: e.candidate.sdpMid ?? '',
+            sdpMLineIndex: e.candidate.sdpMLineIndex ?? 0,
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      };
 
       entry.unsubCands = onSnapshot(query(candidatesCol, limit(80)), (snap) => {
         snap.docChanges().forEach((change) => {
@@ -2269,23 +2286,57 @@ export function CallProvider({ children }: { children: ReactNode }) {
       entry.unsubCall = onSnapshot(doc(db, 'calls', extraCallId), async (snap) => {
         if (!snap.exists()) return;
         const d = snap.data() as CallRecord;
-        const answerSdp = d.answer?.sdp || '';
-        if (d.answer && answerSdp && answerSdp !== entry.lastAnswerSdp && pc.signalingState !== 'stable') {
-          entry.lastAnswerSdp = answerSdp;
-          try {
-            await pc.setRemoteDescription(new RTCSessionDescription(d.answer as RTCSessionDescriptionInit));
-            await flushEntryIce();
-          } catch {
-            entry.status = 'failed';
-            syncEntryView(false);
+        entry.callRecord = d;
+        if (d.conferenceId) {
+          syncConferenceMeshRef.current?.(d.conferenceId, d.conferencePeers);
+        }
+        if (entry.isCaller) {
+          const answerSdp = d.answer?.sdp || '';
+          if (d.answer && answerSdp && answerSdp !== entry.lastAnswerSdp && pc.signalingState !== 'stable') {
+            entry.lastAnswerSdp = answerSdp;
+            try {
+              await pc.setRemoteDescription(new RTCSessionDescription(d.answer as RTCSessionDescriptionInit));
+              await flushEntryIce();
+            } catch {
+              entry.status = 'failed';
+              syncEntryView(false);
+            }
+          }
+        } else {
+          const offerSdp = d.offer?.sdp || '';
+          if (
+            d.offer &&
+            offerSdp &&
+            offerSdp !== entry.lastOfferSdp &&
+            d.status !== 'ended' &&
+            d.status !== 'rejected' &&
+            d.status !== 'missed'
+          ) {
+            try {
+              entry.lastOfferSdp = offerSdp;
+              await pc.setRemoteDescription(new RTCSessionDescription(d.offer as RTCSessionDescriptionInit));
+              await flushEntryIce();
+              const restartAnswer = await pc.createAnswer();
+              await pc.setLocalDescription(restartAnswer);
+              entry.lastAnswerSdp = restartAnswer.sdp || '';
+              await updateDoc(doc(db, 'calls', extraCallId), {
+                answer: { type: restartAnswer.type, sdp: restartAnswer.sdp || '' },
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // ignore restart error
+            }
           }
         }
+
         if (d.status === 'accepted' && entry.status === 'ringing') {
           entry.status = 'connecting';
           syncEntryView(false);
         } else if (d.status === 'ended' || d.status === 'rejected' || d.status === 'missed') {
           if (d.status === 'rejected') {
-            setCallError(`@${peer.username} declined the group call invite.`);
+            showTemporaryNotice(`@${peer.username} declined the call invite.`);
+          } else if (!isMeshLeg || entry.status === 'connected') {
+            showTemporaryNotice(`@${peer.username} left the call.`);
           }
           entry.unsubCall?.();
           entry.unsubCands?.();
@@ -2293,11 +2344,602 @@ export function CallProvider({ children }: { children: ReactNode }) {
           stopMediaStreamTracks(entry.stream);
           extraPeersRef.current.delete(extraCallId);
           extraVideoElsRef.current.delete(extraCallId);
+          meshInitiatedUidsRef.current.delete(peer.uid);
           setExtraParticipants((prev) => prev.filter((p) => p.callId !== extraCallId));
           setSpotlightId((prev) => (prev === extraCallId ? null : prev));
         }
       });
+
+      return flushEntryIce;
+    },
+    [uid, onHold, speakerModeOn, refreshAudioOutputs, showTemporaryNotice],
+  );
+
+  const promoteNextConferencePeer = useCallback(
+    (endedCall: CallRecord, departedUsername: string): boolean => {
+      const nextEntryPair = extraPeersRef.current.entries().next();
+      if (nextEntryPair.done) return false;
+      const [nextCallId, entry] = nextEntryPair.value;
+
+      // Detach ended primary leg WITHOUT stopping local media / screen share / filter pipeline / timer
+      if (unsubCallRef.current) {
+        unsubCallRef.current();
+        unsubCallRef.current = null;
+      }
+      if (unsubCandsRef.current) {
+        unsubCandsRef.current();
+        unsubCandsRef.current = null;
+      }
+      if (pcRef.current) {
+        pcRef.current.ontrack = null;
+        pcRef.current.onicecandidate = null;
+        pcRef.current.onconnectionstatechange = null;
+        pcRef.current.oniceconnectionstatechange = null;
+        pcRef.current.close();
+      }
+      stopMediaStreamTracks(remoteStreamRef.current);
+
+      // Remove promoted peer from extra maps
+      entry.unsubCall?.();
+      entry.unsubCands?.();
+      extraPeersRef.current.delete(nextCallId);
+      extraVideoElsRef.current.delete(nextCallId);
+      setExtraParticipants((prev) => prev.filter((p) => p.callId !== nextCallId));
+
+      // Promote entry to primary call
+      const pc = entry.pc;
+      const remoteStream = entry.stream;
+      pcRef.current = pc;
+      remoteStreamRef.current = remoteStream;
+      pendingIceRef.current = [...entry.pendingIce];
+      lastAnswerSdpRef.current = entry.lastAnswerSdp;
+      lastOfferSdpRef.current = entry.lastOfferSdp;
+      isCallerRef.current = entry.isCaller;
+      videoSenderRef.current = pc.getSenders().find((s) => s.track?.kind === 'video') || null;
+      activeCallIdRef.current = nextCallId;
+
+      const promotedCall: CallRecord = {
+        ...entry.callRecord,
+        callId: nextCallId,
+        callType: activeCallRef.current?.callType || entry.callRecord.callType,
+        conferenceId: entry.callRecord.conferenceId || activeConferenceIdRef.current || undefined,
+      };
+      activeCallRef.current = promotedCall;
+      setActiveCall(promotedCall);
+      setPeerPhotoURL(entry.peer.photoURL);
+      setHasRemoteStream(
+        promotedCall.callType === 'video'
+          ? remoteStream.getVideoTracks().some((t) => t.readyState === 'live')
+          : remoteStream.getTracks().length > 0,
+      );
+      setConnState(
+        pc.connectionState === 'connected'
+          ? 'connected'
+          : entry.status === 'ringing'
+            ? 'calling'
+            : 'connecting',
+      );
+      setSpotlightId(null);
+
+      // Log the departed leg quietly without ending the active call
+      void logCallIntoChat(
+        endedCall,
+        endedCall.status === 'rejected'
+          ? 'rejected'
+          : endedCall.status === 'missed'
+            ? 'missed'
+            : 'ended',
+        endedCall.durationSeconds || 0,
+      );
+
+      // Re-wire primary callbacks on promoted PeerConnection
+      pc.ontrack = (event) => {
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach((t) => {
+            if (!remoteStream.getTracks().some((ex) => ex.id === t.id)) {
+              remoteStream.addTrack(t);
+            }
+          });
+        } else if (event.track) {
+          if (!remoteStream.getTracks().some((ex) => ex.id === event.track.id)) {
+            remoteStream.addTrack(event.track);
+          }
+        }
+        remoteStreamRef.current = remoteStream;
+        setHasRemoteStream(true);
+        attachStreamsToElements();
+        void refreshAudioOutputs();
+      };
+      pc.onconnectionstatechange = () => {
+        setConnState(pc.connectionState);
+        if (pc.connectionState === 'connected') {
+          setCallError(null);
+          if (!timerRef.current) {
+            timerRef.current = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+          }
+        }
+      };
+      const candidatesCol = collection(db, 'calls', nextCallId, 'candidates');
+      pc.onicecandidate = (e) => {
+        if (e.candidate && uid) {
+          void addDoc(candidatesCol, {
+            senderUid: uid,
+            candidate: e.candidate.candidate,
+            sdpMid: e.candidate.sdpMid ?? '',
+            sdpMLineIndex: e.candidate.sdpMLineIndex ?? 0,
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      };
+      subscribeToCandidates(candidatesCol, pc);
+
+      unsubCallRef.current = onSnapshot(doc(db, 'calls', nextCallId), async (snap) => {
+        if (!snap.exists()) return;
+        const nextData = snap.data() as CallRecord;
+        activeCallRef.current = {
+          ...nextData,
+          callType: promotedCall.callType === 'video' ? 'video' : nextData.callType,
+        };
+        setActiveCall((prev) => ({
+          ...nextData,
+          callType: prev && prev.callId === nextData.callId && prev.callType === 'video' ? 'video' : nextData.callType,
+        }));
+        if (nextData.conferenceId) {
+          syncConferenceMeshRef.current?.(nextData.conferenceId, nextData.conferencePeers);
+        }
+        if (isCallerRef.current) {
+          const answerSdp = nextData.answer?.sdp || '';
+          if (nextData.answer && answerSdp && answerSdp !== lastAnswerSdpRef.current && pc.signalingState !== 'stable') {
+            try {
+              lastAnswerSdpRef.current = answerSdp;
+              await pc.setRemoteDescription(new RTCSessionDescription(nextData.answer as RTCSessionDescriptionInit));
+              await flushPendingIce(pc);
+            } catch {
+              // ignore handshake error on already-connected leg
+            }
+          }
+        } else {
+          const offerSdp = nextData.offer?.sdp || '';
+          if (
+            nextData.offer &&
+            offerSdp &&
+            offerSdp !== lastOfferSdpRef.current &&
+            nextData.status !== 'ended' &&
+            nextData.status !== 'rejected' &&
+            nextData.status !== 'missed'
+          ) {
+            try {
+              lastOfferSdpRef.current = offerSdp;
+              await pc.setRemoteDescription(new RTCSessionDescription(nextData.offer as RTCSessionDescriptionInit));
+              await flushPendingIce(pc);
+              const restartAnswer = await pc.createAnswer();
+              await pc.setLocalDescription(restartAnswer);
+              lastAnswerSdpRef.current = restartAnswer.sdp || '';
+              await updateDoc(doc(db, 'calls', nextCallId), {
+                answer: { type: restartAnswer.type, sdp: restartAnswer.sdp || '' },
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // ignore restart error
+            }
+          }
+        }
+        if (nextData.status === 'ended' || nextData.status === 'rejected' || nextData.status === 'missed') {
+          if (promoteNextPeerRef.current?.(nextData, entry.peer.username)) {
+            return;
+          }
+          playEndBuzzerOnce(nextData.callId);
+          void logCallIntoChat(nextData, nextData.status, nextData.durationSeconds || 0);
+          cleanupMedia();
+        }
+      });
+
+      attachStreamsToElements();
+      window.setTimeout(attachStreamsToElements, 120);
+      showTemporaryNotice(`@${departedUsername} left the call — call continues.`);
+      return true;
+    },
+    [
+      uid,
+      attachStreamsToElements,
+      cleanupMedia,
+      flushPendingIce,
+      logCallIntoChat,
+      playEndBuzzerOnce,
+      refreshAudioOutputs,
+      showTemporaryNotice,
+      subscribeToCandidates,
+    ],
+  );
+
+  useEffect(() => {
+    promoteNextPeerRef.current = promoteNextConferencePeer;
+  }, [promoteNextConferencePeer]);
+
+  const initiateMeshCall = useCallback(
+    async (targetUid: string, conferenceId: string) => {
+      const currentCall = activeCallRef.current;
+      if (!currentCall || !uid || !profile || !localStreamRef.current) return;
+      if (targetUid === uid) return;
+
+      const primaryPeerUid =
+        currentCall.callerUid === uid ? currentCall.calleeUid : currentCall.callerUid;
+      if (targetUid === primaryPeerUid) return;
+      if (Array.from(extraPeersRef.current.values()).some((e) => e.peer.uid === targetUid)) {
+        return;
+      }
+
+      let peer: DirectCallPeer = { uid: targetUid, username: 'participant' };
+      try {
+        const snap = await getDoc(doc(db, 'users', targetUid));
+        if (snap.exists()) {
+          const d = snap.data() as { username?: string; displayName?: string; photoURL?: string; privacySettings?: { photoVisibility?: string } };
+          peer = {
+            uid: targetUid,
+            username: d.username || 'participant',
+            displayName: d.displayName || d.username || 'Participant',
+            photoURL: d.privacySettings?.photoVisibility === 'nobody' ? undefined : d.photoURL,
+          };
+        }
+      } catch {
+        // Proceed with fallback metadata
+      }
+
+      if (!activeCallIdRef.current || !localStreamRef.current) return;
+      if (Array.from(extraPeersRef.current.values()).some((e) => e.peer.uid === targetUid)) return;
+
+      const meshCallId = generateSafeId('call');
+      handledCallIdsRef.current.add(meshCallId);
+      const pc = new RTCPeerConnection({ iceServers: iceConfigRef.current.iceServers });
+      const outgoingAudio = localStreamRef.current.getAudioTracks()[0] || null;
+      const outgoingVideo =
+        screenStreamRef.current?.getVideoTracks()[0] ||
+        (videoSenderRef.current?.track?.readyState === 'live' ? videoSenderRef.current.track : null) ||
+        localStreamRef.current.getVideoTracks()[0] ||
+        null;
+
+      if (outgoingAudio) pc.addTrack(outgoingAudio, localStreamRef.current);
+      if (outgoingVideo && currentCall.callType === 'video') {
+        const vSender = pc.addTrack(outgoingVideo, screenStreamRef.current || localStreamRef.current);
+        void applyVideoSenderQuality(vSender, screenStreamRef.current ? 'screen' : 'camera');
+      }
+
+      const remoteStream = new MediaStream();
+      const draftMeshRecord: CallRecord = {
+        callId: meshCallId,
+        callerUid: uid,
+        callerUsername: profile.username,
+        callerDisplayName: profile.displayName,
+        calleeUid: peer.uid,
+        calleeUsername: peer.username,
+        calleeDisplayName: peer.displayName || peer.username,
+        callType: currentCall.callType,
+        status: 'ringing',
+        offer: null,
+        durationSeconds: 0,
+        conferenceId,
+        isMesh: true,
+        createdAt: null,
+        updatedAt: null,
+      };
+      const entry: ExtraParticipant = {
+        callId: meshCallId,
+        callRecord: draftMeshRecord,
+        peer,
+        isCaller: true,
+        status: 'connecting',
+        pc,
+        stream: remoteStream,
+        hasVideo: false,
+        pendingIce: [],
+        lastOfferSdp: '',
+        lastAnswerSdp: '',
+      };
+
+      wireExtraParticipant(entry, true);
+
+      try {
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: currentCall.callType === 'video',
+        });
+        await pc.setLocalDescription(offer);
+        entry.lastOfferSdp = offer.sdp || '';
+        await setDoc(doc(db, 'calls', meshCallId), {
+          callId: meshCallId,
+          callerUid: uid,
+          callerUsername: profile.username,
+          callerDisplayName: profile.displayName,
+          calleeUid: peer.uid,
+          calleeUsername: peer.username,
+          calleeDisplayName: peer.displayName || peer.username,
+          callType: currentCall.callType,
+          status: 'ringing',
+          offer: { type: offer.type, sdp: offer.sdp || '' },
+          durationSeconds: 0,
+          conferenceId,
+          isMesh: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        entry.unsubCall?.();
+        entry.unsubCands?.();
+        pc.close();
+        stopMediaStreamTracks(remoteStream);
+        extraPeersRef.current.delete(meshCallId);
+        meshInitiatedUidsRef.current.delete(targetUid);
+        setExtraParticipants((prev) => prev.filter((p) => p.callId !== meshCallId));
+      }
+    },
+    [uid, profile, wireExtraParticipant],
+  );
+
+  const acceptMeshCall = useCallback(
+    async (meshCall: CallRecord) => {
+      const currentCall = activeCallRef.current;
+      if (!currentCall || !uid || !localStreamRef.current) return;
+      if (handledCallIdsRef.current.has(meshCall.callId)) return;
+      if (!meshCall.conferenceId || meshCall.conferenceId !== activeConferenceIdRef.current) return;
+
+      const primaryPeerUid =
+        currentCall.callerUid === uid ? currentCall.calleeUid : currentCall.callerUid;
+      if (meshCall.callerUid === primaryPeerUid) return;
+      if (Array.from(extraPeersRef.current.values()).some((e) => e.peer.uid === meshCall.callerUid)) {
+        return;
+      }
+
+      handledCallIdsRef.current.add(meshCall.callId);
+
+      let callerPhoto: string | undefined;
+      try {
+        const snap = await getDoc(doc(db, 'users', meshCall.callerUid));
+        if (snap.exists()) {
+          const d = snap.data() as { photoURL?: string; privacySettings?: { photoVisibility?: string } };
+          if (d.privacySettings?.photoVisibility !== 'nobody') callerPhoto = d.photoURL;
+        }
+      } catch {
+        // ignore photo fetch failure
+      }
+
+      const peer: DirectCallPeer = {
+        uid: meshCall.callerUid,
+        username: meshCall.callerUsername,
+        displayName: meshCall.callerDisplayName || meshCall.callerUsername,
+        photoURL: callerPhoto,
+      };
+      const pc = new RTCPeerConnection({ iceServers: iceConfigRef.current.iceServers });
+      const outgoingAudio = localStreamRef.current.getAudioTracks()[0] || null;
+      const outgoingVideo =
+        screenStreamRef.current?.getVideoTracks()[0] ||
+        (videoSenderRef.current?.track?.readyState === 'live' ? videoSenderRef.current.track : null) ||
+        localStreamRef.current.getVideoTracks()[0] ||
+        null;
+
+      if (outgoingAudio) pc.addTrack(outgoingAudio, localStreamRef.current);
+      if (outgoingVideo && currentCall.callType === 'video') {
+        const vSender = pc.addTrack(outgoingVideo, screenStreamRef.current || localStreamRef.current);
+        void applyVideoSenderQuality(vSender, screenStreamRef.current ? 'screen' : 'camera');
+      }
+
+      const remoteStream = new MediaStream();
+      const entry: ExtraParticipant = {
+        callId: meshCall.callId,
+        callRecord: { ...meshCall, status: 'accepted' },
+        peer,
+        isCaller: false,
+        status: 'connecting',
+        pc,
+        stream: remoteStream,
+        hasVideo: false,
+        pendingIce: [],
+        lastOfferSdp: '',
+        lastAnswerSdp: '',
+      };
+
+      const flushEntryIce = wireExtraParticipant(entry, true);
+
+      try {
+        const freshSnap = await getDoc(doc(db, 'calls', meshCall.callId));
+        const fresh = freshSnap.exists() ? (freshSnap.data() as CallRecord) : meshCall;
+        if (!fresh.offer) throw new Error('Missing mesh offer.');
+        entry.lastOfferSdp = fresh.offer.sdp || '';
+        await pc.setRemoteDescription(new RTCSessionDescription(fresh.offer as RTCSessionDescriptionInit));
+        await flushEntryIce();
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        entry.lastAnswerSdp = answer.sdp || '';
+        await updateDoc(doc(db, 'calls', meshCall.callId), {
+          status: 'accepted',
+          answer: { type: answer.type, sdp: answer.sdp || '' },
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        entry.unsubCall?.();
+        entry.unsubCands?.();
+        pc.close();
+        stopMediaStreamTracks(remoteStream);
+        extraPeersRef.current.delete(meshCall.callId);
+        setExtraParticipants((prev) => prev.filter((p) => p.callId !== meshCall.callId));
+      }
+    },
+    [uid, wireExtraParticipant],
+  );
+
+  useEffect(() => {
+    acceptMeshCallRef.current = acceptMeshCall;
+  }, [acceptMeshCall]);
+
+  const syncConferenceMesh = useCallback(
+    (conferenceId: string | undefined, peerUids: string[] | undefined) => {
+      if (!conferenceId || !uid || !activeCallRef.current) return;
+      activeConferenceIdRef.current = conferenceId;
+      if (!Array.isArray(peerUids) || peerUids.length === 0) return;
+
+      const primaryPeerUid =
+        activeCallRef.current.callerUid === uid
+          ? activeCallRef.current.calleeUid
+          : activeCallRef.current.callerUid;
+
+      peerUids.forEach((pUid) => {
+        if (!pUid || pUid === uid || pUid === primaryPeerUid) return;
+        if (Array.from(extraPeersRef.current.values()).some((e) => e.peer.uid === pUid)) return;
+        if (meshInitiatedUidsRef.current.has(pUid)) return;
+        // Deterministic tie-breaker so only one side creates the mesh offer
+        if (uid < pUid) {
+          meshInitiatedUidsRef.current.add(pUid);
+          void initiateMeshCall(pUid, conferenceId);
+        }
+      });
+    },
+    [uid, initiateMeshCall],
+  );
+
+  useEffect(() => {
+    syncConferenceMeshRef.current = syncConferenceMesh;
+  }, [syncConferenceMesh]);
+
+  const addParticipantToCall = async (chat: UserChatMeta) => {
+    if (!activeCall || !uid || !profile || !localStreamRef.current) return;
+    setShowAddParticipant(false);
+    const peer: DirectCallPeer = {
+      uid: chat.peerUid,
+      username: chat.peerUsername,
+      displayName: chat.peerDisplayName,
+      photoURL: chat.peerPhotoURL,
+    };
+
+    const confId = activeConferenceIdRef.current || activeCall.callId;
+    activeConferenceIdRef.current = confId;
+
+    const primaryPeerUid =
+      activeCall.callerUid === uid ? activeCall.calleeUid : activeCall.callerUid;
+    const existingExtraEntries = Array.from(extraPeersRef.current.values());
+    const existingRemoteUids = Array.from(
+      new Set([primaryPeerUid, ...existingExtraEntries.map((e) => e.peer.uid)]),
+    ).filter((id) => id && id !== uid && id !== peer.uid);
+
+    const extraCallId = generateSafeId('call');
+    handledCallIdsRef.current.add(extraCallId);
+    const pc = new RTCPeerConnection({ iceServers: iceConfigRef.current.iceServers });
+    const outgoingAudio = localStreamRef.current.getAudioTracks()[0] || null;
+    const outgoingVideo =
+      screenStreamRef.current?.getVideoTracks()[0] ||
+      (videoSenderRef.current?.track?.readyState === 'live' ? videoSenderRef.current.track : null) ||
+      localStreamRef.current.getVideoTracks()[0] ||
+      null;
+
+    if (outgoingAudio) {
+      pc.addTrack(outgoingAudio, localStreamRef.current);
+    }
+    if (outgoingVideo && activeCall.callType === 'video') {
+      const vSender = pc.addTrack(outgoingVideo, screenStreamRef.current || localStreamRef.current);
+      void applyVideoSenderQuality(vSender, screenStreamRef.current ? 'screen' : 'camera');
+    }
+
+    const remoteStream = new MediaStream();
+    const draftRecord: CallRecord = {
+      callId: extraCallId,
+      callerUid: uid,
+      callerUsername: profile.username,
+      callerDisplayName: profile.displayName,
+      calleeUid: peer.uid,
+      calleeUsername: peer.username,
+      calleeDisplayName: peer.displayName || peer.username,
+      callType: activeCall.callType,
+      status: 'ringing',
+      offer: null,
+      durationSeconds: 0,
+      conferenceId: confId,
+      conferencePeers: existingRemoteUids.slice(0, 8),
+      createdAt: null,
+      updatedAt: null,
+    };
+    const entry: ExtraParticipant = {
+      callId: extraCallId,
+      callRecord: draftRecord,
+      peer,
+      isCaller: true,
+      status: 'ringing',
+      pc,
+      stream: remoteStream,
+      hasVideo: false,
+      pendingIce: [],
+      lastOfferSdp: '',
+      lastAnswerSdp: '',
+    };
+
+    wireExtraParticipant(entry, false);
+
+    try {
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: activeCall.callType === 'video',
+      });
+      await pc.setLocalDescription(offer);
+      entry.lastOfferSdp = offer.sdp || '';
+
+      await setDoc(doc(db, 'calls', extraCallId), {
+        callId: extraCallId,
+        callerUid: uid,
+        callerUsername: profile.username,
+        callerDisplayName: profile.displayName,
+        calleeUid: peer.uid,
+        calleeUsername: peer.username,
+        calleeDisplayName: peer.displayName || peer.username,
+        callType: activeCall.callType,
+        status: 'ringing',
+        offer: { type: offer.type, sdp: offer.sdp || '' },
+        durationSeconds: 0,
+        conferenceId: confId,
+        conferencePeers: existingRemoteUids.slice(0, 8),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // Notify existing connected peers so they establish a silent mesh leg with the newcomer
+      const peersForPrimary = Array.from(
+        new Set([peer.uid, ...existingExtraEntries.map((e) => e.peer.uid)]),
+      )
+        .filter((id) => id && id !== uid && id !== primaryPeerUid)
+        .slice(0, 8);
+      void updateDoc(doc(db, 'calls', activeCall.callId), {
+        conferenceId: confId,
+        conferencePeers: peersForPrimary,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+
+      existingExtraEntries.forEach((other) => {
+        const peersForOther = Array.from(
+          new Set([
+            primaryPeerUid,
+            peer.uid,
+            ...existingExtraEntries.map((e) => e.peer.uid),
+          ]),
+        )
+          .filter((id) => id && id !== uid && id !== other.peer.uid)
+          .slice(0, 8);
+        void updateDoc(doc(db, 'calls', other.callId), {
+          conferenceId: confId,
+          conferencePeers: peersForOther,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      });
+
+      if (user) {
+        void triggerWebPushNotification(user, {
+          recipientUids: [peer.uid],
+          title: `Group ${activeCall.callType === 'video' ? 'Video' : 'Voice'} Call`,
+          body: `${profile.displayName || `@${profile.username}`} added you to a call on HAXCHAT`,
+          url: '/app/chats',
+          tag: `incoming_call_${extraCallId}`,
+          kind: 'call',
+          callId: extraCallId,
+        });
+      }
     } catch {
+      entry.unsubCall?.();
+      entry.unsubCands?.();
       pc.close();
       stopMediaStreamTracks(remoteStream);
       extraPeersRef.current.delete(extraCallId);
@@ -2483,7 +3125,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           );
         };
 
-        const renderLocalTile = (mode: 'main' | 'pip' | 'grid' | 'thumb') => {
+        const renderLocalTile = (mode: 'main' | 'pip' | 'grid' | 'thumb', extraGridClass = '') => {
           const isClickable = mode === 'pip' || mode === 'grid' || mode === 'thumb';
           const handleSelect = () => {
             if (isConference) {
@@ -2498,7 +3140,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             mode === 'main'
               ? 'relative h-full w-full overflow-hidden bg-black'
               : mode === 'grid'
-                ? 'relative h-full min-h-[160px] w-full cursor-pointer overflow-hidden rounded-2xl border border-white/15 bg-[#0D1813] transition hover:border-[#39E879]/60'
+                ? `relative h-full min-h-[160px] w-full cursor-pointer overflow-hidden rounded-2xl border border-white/15 bg-[#0D1813] transition hover:border-[#39E879]/60 ${extraGridClass}`
                 : mode === 'thumb'
                   ? 'relative h-24 w-[76px] shrink-0 cursor-pointer overflow-hidden rounded-xl border-2 border-white/30 bg-black shadow-lg transition hover:border-[#39E879] sm:h-28 sm:w-24'
                   : 'absolute bottom-[106px] right-3 z-20 h-36 w-[104px] cursor-pointer overflow-hidden rounded-2xl border-2 border-white/40 bg-black shadow-2xl transition hover:scale-[1.03] active:scale-95 sm:bottom-[118px] sm:right-5 sm:h-48 sm:w-36';
@@ -2640,6 +3282,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
                           {renderExtraTile(ep, 'audio')}
                         </div>
                       ))}
+                      <div
+                        className={`flex flex-col items-center gap-2 rounded-2xl border border-[#39E879]/25 bg-white/5 p-4 text-center ${
+                          totalParticipants === 3 ? 'col-span-2 sm:col-span-1' : ''
+                        }`}
+                      >
+                        <Avatar name={profile?.displayName || 'You'} photoURL={profile?.photoURL} size="lg" />
+                        <p className="w-full truncate text-sm font-semibold">You</p>
+                        <span className="text-[11px] text-white/65">{muted ? 'Muted' : 'Speaking live'}</span>
+                      </div>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center gap-4 text-center">
@@ -2676,14 +3327,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
                   className={`grid h-full w-full gap-2 p-2 pt-20 pb-28 sm:gap-3 sm:p-4 sm:pt-22 sm:pb-32 ${
                     totalParticipants <= 2
                       ? 'grid-cols-1 sm:grid-cols-2'
-                      : totalParticipants <= 4
-                        ? 'grid-cols-2'
-                        : 'grid-cols-2 sm:grid-cols-3'
+                      : totalParticipants === 3
+                        ? 'grid-cols-2 sm:grid-cols-3'
+                        : totalParticipants <= 4
+                          ? 'grid-cols-2'
+                          : 'grid-cols-2 sm:grid-cols-3'
                   }`}
                 >
                   {renderPrimaryPeerTile('grid')}
                   {extraParticipants.map((ep) => renderExtraTile(ep, 'grid'))}
-                  {renderLocalTile('grid')}
+                  {renderLocalTile('grid', totalParticipants === 3 ? 'col-span-2 sm:col-span-1' : '')}
                 </div>
               )}
 

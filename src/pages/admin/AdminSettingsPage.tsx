@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { SmtpConfigForm, type SmtpConfigStatus } from '../../components/admin/SmtpConfigForm';
+import { GeminiAiStatusCard } from '../../components/admin/GeminiAiStatusCard';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { db } from '../../lib/firebase';
@@ -49,11 +50,19 @@ export function AdminSettingsPage() {
       const checkRes = await fetch('/api/admin/smtp-status', {
         headers: { Authorization: `Bearer ${token}` },
       });
+      const contentType = checkRes.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setSmtpError('Admin status API is not live on this host yet. Restart the server or redeploy.');
+        return;
+      }
       if (checkRes.ok) {
         const data = (await checkRes.json()) as SmtpChecklistResponse;
         setSmtpChecklist(data);
       } else if (checkRes.status === 404) {
         setSmtpError('SMTP API routes are not deployed on this host yet. Redeploy the latest build to Vercel.');
+      } else {
+        const errData = (await checkRes.json().catch(() => ({}))) as { error?: string };
+        setSmtpError(errData.error || `Unable to verify server environment (HTTP ${checkRes.status}).`);
       }
     } catch (err) {
       setSmtpError(err instanceof Error ? err.message : 'Unable to reach SMTP settings API.');
@@ -173,6 +182,9 @@ export function AdminSettingsPage() {
           {error}
         </p>
       )}
+
+      {/* Read-only Gemini AI Support Status & Live Test */}
+      <GeminiAiStatusCard showSupportLink />
 
       {/* Full Reusable SMTP Configuration Form */}
       <SmtpConfigForm onStatusChange={handleSmtpStatusChange} />

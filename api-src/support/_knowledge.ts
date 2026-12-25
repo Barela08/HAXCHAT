@@ -14,6 +14,7 @@ const DEPRECATED_MODELS = new Set([
 export interface GeminiSupportConfig {
   configured: boolean;
   apiKey: string;
+  envKeyName: string | null;
   model: string;
   defaultModel: string;
   isCustomModel: boolean;
@@ -30,8 +31,23 @@ function cleanEnvValue(raw: string | undefined): string {
   return val.replace(/[\r\n]+/g, '');
 }
 
+const KEY_ENV_CANDIDATES = [
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'GOOGLE_GENERATIVE_AI_API_KEY',
+] as const;
+
 export function resolveGeminiConfig(): GeminiSupportConfig {
-  const apiKey = cleanEnvValue(process.env.GEMINI_API_KEY);
+  let apiKey = '';
+  let envKeyName: string | null = null;
+  for (const name of KEY_ENV_CANDIDATES) {
+    const cleaned = cleanEnvValue(process.env[name]);
+    if (cleaned) {
+      apiKey = cleaned;
+      envKeyName = name;
+      break;
+    }
+  }
   const envModel = cleanEnvValue(process.env.GEMINI_MODEL);
   const model = envModel || DEFAULT_GEMINI_MODEL;
   const normalizedModel = model.replace(/^models\//i, '').toLowerCase();
@@ -44,6 +60,7 @@ export function resolveGeminiConfig(): GeminiSupportConfig {
   return {
     configured: Boolean(apiKey),
     apiKey,
+    envKeyName,
     model,
     defaultModel: DEFAULT_GEMINI_MODEL,
     isCustomModel: Boolean(envModel) && envModel !== DEFAULT_GEMINI_MODEL,

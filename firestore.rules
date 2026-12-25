@@ -466,7 +466,7 @@ service cloud.firestore {
 
     function isValidCall(data, callId) {
       return data.keys().hasAll(['callId', 'callerUid', 'callerUsername', 'calleeUid', 'calleeUsername', 'callType', 'status', 'durationSeconds', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['callId', 'callerUid', 'callerUsername', 'callerDisplayName', 'calleeUid', 'calleeUsername', 'calleeDisplayName', 'callType', 'status', 'offer', 'answer', 'durationSeconds', 'deletedBy', 'createdAt', 'updatedAt', 'endedAt'])
+        && data.keys().hasOnly(['callId', 'callerUid', 'callerUsername', 'callerDisplayName', 'calleeUid', 'calleeUsername', 'calleeDisplayName', 'callType', 'status', 'offer', 'answer', 'durationSeconds', 'conferenceId', 'conferencePeers', 'isMesh', 'deletedBy', 'createdAt', 'updatedAt', 'endedAt'])
         && data.callId == callId
         && isValidId(data.callerUid)
         && isValidUsername(data.callerUsername)
@@ -480,6 +480,9 @@ service cloud.firestore {
         && isOptionalMap(data, 'offer')
         && isOptionalMap(data, 'answer')
         && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && isOptionalString(data, 'conferenceId', 128)
+        && (!('isMesh' in data) || data.isMesh is bool)
+        && (!('conferencePeers' in data) || (data.conferencePeers is list && data.conferencePeers.size() <= 8))
         && (!( 'deletedBy' in data) || (data.deletedBy is list && data.deletedBy.size() <= 2))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
@@ -1057,8 +1060,8 @@ service cloud.firestore {
           (
             !(existing().status in ['ended', 'rejected', 'missed'])
             && (
-              (existing().calleeUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'durationSeconds', 'endedAt', 'updatedAt'])) ||
-              (existing().callerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offer', 'durationSeconds', 'endedAt', 'updatedAt']))
+              (existing().calleeUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'durationSeconds', 'conferenceId', 'conferencePeers', 'endedAt', 'updatedAt'])) ||
+              (existing().callerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offer', 'durationSeconds', 'conferenceId', 'conferencePeers', 'endedAt', 'updatedAt']))
             )
           ) || (
             incoming().diff(existing()).affectedKeys().hasOnly(['deletedBy', 'updatedAt'])

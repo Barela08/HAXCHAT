@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { GeminiAiStatusCard } from '../../components/admin/GeminiAiStatusCard';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { db } from '../../lib/firebase';
@@ -381,6 +382,9 @@ export function AdminDashboardPage() {
           <p className="mt-1 text-xs text-[var(--text-muted)]">{extraStats.emailsSent} delivered →</p>
         </Link>
       </section>
+
+      {/* Gemini AI Support Live Status */}
+      <GeminiAiStatusCard showSupportLink />
 
       {/* Secondary Row: Bar Chart + Communities/PWA */}
       <div className="grid gap-6 lg:grid-cols-12">

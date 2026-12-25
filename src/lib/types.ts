@@ -384,6 +384,9 @@ export interface CallRecord {
   offer?: { type: string; sdp: string } | null;
   answer?: { type: string; sdp: string } | null;
   durationSeconds: number;
+  conferenceId?: string;
+  conferencePeers?: string[];
+  isMesh?: boolean;
   deletedBy?: string[];
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;

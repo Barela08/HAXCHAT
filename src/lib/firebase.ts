@@ -9,14 +9,42 @@ import {
   inMemoryPersistence,
   type Auth,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  CACHE_SIZE_UNLIMITED,
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
 // CRITICAL: explicitly pass firestoreDatabaseId provisioned for this applet.
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Persistent IndexedDB cache keeps chats, messages, communities, profiles, and support threads
+// readable offline even after closing and reopening the app.
+function createResilientFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+          cacheSizeBytes: CACHE_SIZE_UNLIMITED,
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId,
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createResilientFirestore();
 
 // Firebase JS SDK v13.5+ enforces a strict 2.5s IndexedDB DB_TIMEOUT that frequently fails on mobile Chrome.
 // Using localStorage persistence first (with session/memory fallbacks) avoids IndexedDB hangs while keeping sessions persistent.
@@ -93,12 +121,15 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Firestore client is offline. Please verify your Firebase configuration for haxchat-855fb.');
+      console.warn('Firestore client is currently offline — serving cached data.');
     }
     return false;
   }

@@ -10,7 +10,6 @@ import {
   Phone,
   Send,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import {
   collection,
@@ -25,6 +24,7 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { HaxAssistantBadge } from '../components/HaxAssistantBadge';
 import { LinkifiedText } from '../components/LinkifiedText';
 import { Link } from 'react-router-dom';
 import { PublicLayout } from '../components/PublicLayout';
@@ -220,7 +220,8 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
         const res = await fetch('/api/support/ai-status', {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (!res.ok) return;
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) return;
         const data = (await res.json()) as { configured?: boolean };
         if (!cancelled) {
           setAiConfigured(Boolean(data.configured));
@@ -340,6 +341,14 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
               history: historyForAi,
             }),
           });
+          const contentType = aiRes.headers.get('content-type') || '';
+          if (!contentType.includes('application/json')) {
+            setAiConfigured(false);
+            setAiNotice(
+              'AI auto-reply is currently offline — our HackifyPro team received your message and will reply here shortly.',
+            );
+            return;
+          }
           const aiData = (await aiRes.json().catch(() => ({}))) as {
             reply?: string;
             code?: string;
@@ -370,8 +379,13 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
             setAiConfigured(true);
           } else if (aiData.code === 'not_configured') {
             setAiConfigured(false);
+            setAiNotice(
+              'AI auto-reply is currently offline — our HackifyPro team received your message and will reply here shortly.',
+            );
           } else if (aiData.error) {
             setAiNotice(`AI assistant couldn't reply right now — our human team will reply here soon. (${aiData.error})`);
+          } else {
+            setAiNotice('AI assistant could not reply right now — our HackifyPro team received your message.');
           }
         } catch {
           setAiNotice('AI assistant is temporarily unreachable — our support team received your message.');
@@ -517,7 +531,9 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                   ? 'Instant HAXCHAT AI replies · Human team can reply anytime'
                   : thread?.aiPaused
                     ? 'Direct chat with the HackifyPro support team'
-                    : 'Direct live chat with the HAXCHAT support team'}
+                    : aiConfigured === false
+                      ? 'Human support active · AI auto-reply is currently offline'
+                      : 'Direct live chat with the HAXCHAT support team'}
               </p>
             </div>
           </div>
@@ -618,9 +634,8 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                             'You'
                           ) : isAi ? (
                             <>
-                              <Sparkles className="h-3 w-3 text-cyan-400" aria-hidden="true" />
-                              <span className="text-cyan-300">HAXCHAT AI</span>
-                              <span className="text-[10px] text-[var(--text-muted)]">· Assistant</span>
+                              <HaxAssistantBadge size={16} />
+                              <span className="font-semibold text-[#1CD8AD]">HAXCHAT Assist</span>
                             </>
                           ) : (
                             <>
@@ -634,7 +649,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                             isMine
                               ? 'rounded-tr-sm bg-[var(--accent)] text-[var(--accent-fg)]'
                               : isAi
-                                ? 'rounded-tl-sm border border-cyan-500/30 bg-cyan-500/10 text-[var(--text)]'
+                                ? 'rounded-tl-sm border border-[#1CD8AD]/30 bg-gradient-to-br from-[#0F241C]/90 to-[#081A1D]/90 text-[var(--text)]'
                                 : 'rounded-tl-sm border border-[var(--accent)]/30 bg-[var(--surface-2)] text-[var(--text)]'
                           }`}
                         >
@@ -649,13 +664,13 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                 )}
                 {aiThinking && (
                   <div className="flex flex-col items-start">
-                    <span className="mb-1 inline-flex items-center gap-1 px-1 text-[11px] font-medium text-cyan-300">
-                      <Sparkles className="h-3 w-3" aria-hidden="true" />
-                      HAXCHAT AI
+                    <span className="mb-1 inline-flex items-center gap-1.5 px-1 text-[11px] font-semibold text-[#1CD8AD]">
+                      <HaxAssistantBadge size={16} />
+                      HAXCHAT Assist
                     </span>
-                    <div className="inline-flex items-center gap-2 rounded-2xl rounded-tl-sm border border-cyan-500/30 bg-cyan-500/10 px-4 py-2.5 text-xs text-[var(--text-muted)]">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" aria-hidden="true" />
-                      Thinking…
+                    <div className="inline-flex items-center gap-2 rounded-2xl rounded-tl-sm border border-[#1CD8AD]/30 bg-gradient-to-br from-[#0F241C]/90 to-[#081A1D]/90 px-4 py-2.5 text-xs text-[var(--text-muted)]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1CD8AD]" aria-hidden="true" />
+                      Drafting reply…
                     </div>
                   </div>
                 )}

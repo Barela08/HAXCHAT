@@ -1,18 +1,16 @@
 import {
   ArrowLeft,
-  Bot,
-  BotOff,
   CheckCircle2,
   Clock,
   LifeBuoy,
   Loader2,
   MessageSquare,
-  RefreshCw,
+  PauseCircle,
+  PlayCircle,
   RotateCcw,
   Search,
   Send,
   ShieldCheck,
-  Sparkles,
   Users,
   X,
 } from 'lucide-react';
@@ -32,6 +30,8 @@ import {
 import { LinkifiedText } from '../../components/LinkifiedText';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Avatar } from '../../components/Avatar';
+import { HaxAssistantBadge } from '../../components/HaxAssistantBadge';
+import { GeminiAiStatusCard } from '../../components/admin/GeminiAiStatusCard';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
@@ -74,19 +74,6 @@ export function AdminSupportPage() {
   const [togglingAi, setTogglingAi] = useState(false);
   const [draftingAi, setDraftingAi] = useState(false);
 
-  const [aiStatusLoading, setAiStatusLoading] = useState(true);
-  const [aiStatus, setAiStatus] = useState<{
-    configured: boolean;
-    keyPresent?: boolean;
-    model: string;
-    defaultModel?: string;
-    isCustomModel?: boolean;
-    source?: 'env' | 'none';
-    modelWarning?: string | null;
-  } | null>(null);
-  const [aiTesting, setAiTesting] = useState(false);
-  const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; text: string; durationMs?: number } | null>(null);
-
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [broadcastLoading, setBroadcastLoading] = useState(false);
   const [broadcastSending, setBroadcastSending] = useState(false);
@@ -94,73 +81,6 @@ export function AdminSupportPage() {
   const [allUsers, setAllUsers] = useState<UserPublicProfile[]>([]);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
-
-  const fetchAiStatus = async () => {
-    if (!user) return;
-    setAiStatusLoading(true);
-    try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/support/ai-status', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) {
-        setAiStatus(null);
-        return;
-      }
-      const data = (await res.json()) as {
-        configured: boolean;
-        keyPresent?: boolean;
-        model: string;
-        defaultModel?: string;
-        isCustomModel?: boolean;
-        source?: 'env' | 'none';
-        modelWarning?: string | null;
-      };
-      setAiStatus(data);
-    } catch {
-      setAiStatus(null);
-    } finally {
-      setAiStatusLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    void fetchAiStatus();
-  }, [user]);
-
-  const handleTestAi = async () => {
-    if (!user) return;
-    setAiTesting(true);
-    setAiTestResult(null);
-    try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/support/ai-reply', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ mode: 'admin_test' }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        reply?: string;
-        error?: string;
-        durationMs?: number;
-      };
-      if (res.ok && data.reply) {
-        setAiTestResult({ ok: true, text: data.reply, durationMs: data.durationMs });
-        showToast('Gemini AI Support responded successfully.', 'success');
-      } else {
-        setAiTestResult({ ok: false, text: data.error || 'Gemini AI test failed.' });
-        showToast(data.error || 'Gemini AI test failed.', 'error');
-      }
-    } catch {
-      setAiTestResult({ ok: false, text: 'Could not reach the AI endpoint.' });
-      showToast('Could not reach the AI endpoint.', 'error');
-    } finally {
-      setAiTesting(false);
-    }
-  };
 
   const handleToggleAiPaused = async () => {
     if (!selectedThread) return;
@@ -216,12 +136,17 @@ export function AdminSupportPage() {
           history,
         }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        showToast('AI reply API route is not live on this server yet. Restart or redeploy.', 'error');
+        return;
+      }
       const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string };
       if (res.ok && data.reply) {
         setReply(data.reply.slice(0, 2000));
         showToast('AI draft added — edit if needed and click Send.', 'success');
       } else {
-        showToast(data.error || 'Could not draft AI reply.', 'error');
+        showToast(data.error || `Could not draft AI reply (HTTP ${res.status}).`, 'error');
       }
     } catch {
       showToast('Could not reach Gemini AI right now.', 'error');
@@ -608,7 +533,7 @@ export function AdminSupportPage() {
             onClick={() => void handleOpenBroadcast(DEFAULT_WELCOME_SUPPORT_MESSAGE)}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/12 px-3.5 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/20"
           >
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
             Send Welcome to All
           </button>
           <button
@@ -623,85 +548,9 @@ export function AdminSupportPage() {
       </div>
 
       {/* Read-only Gemini AI Support Status Card (no API key input UI) */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-3">
-          <span
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-              aiStatus?.configured
-                ? 'bg-emerald-500/15 text-emerald-400'
-                : 'bg-amber-500/15 text-amber-400'
-            }`}
-          >
-            <Bot className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm font-bold text-[var(--text)]">Gemini AI Auto-Reply</p>
-              {aiStatusLoading ? (
-                <span className="text-xs text-[var(--text-muted)]">Checking…</span>
-              ) : aiStatus?.configured ? (
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  Configured
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                  Not Configured
-                </span>
-              )}
-              {aiStatus?.model && (
-                <span className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                  Model: {aiStatus.model}
-                </span>
-              )}
-            </div>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              {aiStatus?.modelWarning
-                ? aiStatus.modelWarning
-                : aiStatus?.configured
-                  ? 'Active via server secret GEMINI_API_KEY (optional GEMINI_MODEL overrides default). You can still reply manually or pause AI per chat.'
-                  : 'Set GEMINI_API_KEY in Settings > Secrets (or server env). Support chats still reach you manually.'}
-            </p>
-            {aiTestResult && (
-              <p
-                className={`mt-1.5 text-xs ${
-                  aiTestResult.ok ? 'text-emerald-300' : 'text-amber-300'
-                }`}
-              >
-                {aiTestResult.ok ? 'Test OK' : 'Test failed'}
-                {aiTestResult.durationMs ? ` (${aiTestResult.durationMs}ms)` : ''}: {aiTestResult.text}
-              </p>
-            )}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void fetchAiStatus()}
-            disabled={aiStatusLoading}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${aiStatusLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            Refresh
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleTestAi()}
-            disabled={aiTesting}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50"
-          >
-            {aiTesting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            Test AI
-          </button>
-        </div>
-      </div>
+      <GeminiAiStatusCard />
 
-      <div className="grid h-[calc(100vh-310px)] min-h-[500px] grid-cols-1 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] lg:grid-cols-12">
+      <div className="grid min-h-[500px] grid-cols-1 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] lg:h-[calc(100vh-280px)] lg:grid-cols-12">
         {/* Left Thread List */}
         <section
           aria-label="Support conversations"
@@ -791,9 +640,9 @@ export function AdminSupportPage() {
                         </p>
                         <div className="flex shrink-0 items-center gap-1.5">
                           {t.aiPaused && (
-                            <BotOff
+                            <PauseCircle
                               className="h-3.5 w-3.5 text-amber-400"
-                              aria-label="AI paused"
+                              aria-label="Assistant paused"
                             />
                           )}
                           {t.status === 'resolved' && (
@@ -862,22 +711,23 @@ export function AdminSupportPage() {
                     type="button"
                     onClick={() => void handleToggleAiPaused()}
                     disabled={togglingAi}
-                    title={selectedThread.aiPaused ? 'Resume AI auto-reply for this user' : 'Pause AI so only you reply'}
+                    title={selectedThread.aiPaused ? 'Resume auto-reply for this user' : 'Pause auto-reply so only you reply'}
                     className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition disabled:opacity-50 ${
                       selectedThread.aiPaused
                         ? 'border-amber-500/40 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20'
-                        : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20'
+                        : 'border-[#1CD8AD]/40 bg-[#0F241C] text-[#1CD8AD] hover:bg-[#143026]'
                     }`}
                   >
                     {selectedThread.aiPaused ? (
                       <>
-                        <BotOff className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span className="hidden sm:inline">AI Paused</span>
+                        <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span className="hidden sm:inline">Assist Paused</span>
                       </>
                     ) : (
                       <>
-                        <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span className="hidden sm:inline">AI Active</span>
+                        <HaxAssistantBadge size={16} />
+                        <span className="hidden sm:inline">Assist On</span>
+                        <PauseCircle className="hidden h-3 w-3 opacity-70 sm:inline" aria-hidden="true" />
                       </>
                     )}
                   </button>
@@ -930,8 +780,8 @@ export function AdminSupportPage() {
                             </>
                           ) : isAiMsg ? (
                             <>
-                              <Sparkles className="h-3 w-3 text-cyan-400" aria-hidden="true" />
-                              <span className="text-cyan-300">HAXCHAT AI</span>
+                              <HaxAssistantBadge size={16} />
+                              <span className="font-semibold text-[#1CD8AD]">HAXCHAT Assist</span>
                             </>
                           ) : (
                             selectedThread.displayName
@@ -942,7 +792,7 @@ export function AdminSupportPage() {
                             isAdminMsg
                               ? 'rounded-tr-sm bg-[var(--accent)] text-[var(--accent-fg)]'
                               : isAiMsg
-                                ? 'rounded-tr-sm border border-cyan-500/35 bg-cyan-500/10 text-[var(--text)]'
+                                ? 'rounded-tr-sm border border-[#1CD8AD]/35 bg-gradient-to-br from-[#0F241C]/90 to-[#081A1D]/90 text-[var(--text)]'
                                 : 'rounded-tl-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
                           }`}
                         >
@@ -969,16 +819,16 @@ export function AdminSupportPage() {
                   type="button"
                   onClick={() => void handleDraftWithAi()}
                   disabled={draftingAi || sending}
-                  title="Draft reply with Gemini AI (you can edit before sending)"
-                  aria-label="Draft reply with Gemini AI"
-                  className="inline-flex h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 text-xs font-semibold text-cyan-300 transition hover:bg-cyan-500/20 disabled:opacity-50"
+                  title="Draft a suggested reply (you can edit before sending)"
+                  aria-label="Draft reply"
+                  className="inline-flex h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#1CD8AD]/40 bg-[#0F241C] px-3 text-xs font-semibold text-[#1CD8AD] transition hover:bg-[#143026] disabled:opacity-50"
                 >
                   {draftingAi ? (
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   ) : (
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
+                    <HaxAssistantBadge size={18} />
                   )}
-                  <span className="hidden sm:inline">Draft AI</span>
+                  <span className="hidden sm:inline">Suggest</span>
                 </button>
                 <input
                   id="admin-support-reply"
@@ -1065,7 +915,7 @@ export function AdminSupportPage() {
                   onClick={() => setBroadcastText(DEFAULT_WELCOME_SUPPORT_MESSAGE)}
                   className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20"
                 >
-                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  <MessageSquare className="h-3 w-3" aria-hidden="true" />
                   Use Welcome Template
                 </button>
               </div>

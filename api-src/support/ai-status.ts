@@ -37,6 +37,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     sendJson(res, 200, {
       configured: cfg.configured && !cfg.modelWarning,
       keyPresent: cfg.configured,
+      envKeyName: cfg.envKeyName,
       model: cfg.model,
       defaultModel: cfg.defaultModel,
       isCustomModel: cfg.isCustomModel,

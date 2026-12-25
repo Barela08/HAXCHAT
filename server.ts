@@ -697,8 +697,7 @@ async function startServer() {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const email = (decoded.email || '').toLowerCase();
-    if (!decoded.email_verified || !ADMIN_BOOTSTRAP_EMAILS.includes(email)) {
+    if (!isCallerAdmin(decoded)) {
       res.status(403).json({ error: 'Administrator access with verified email is required.' });
       return;
     }
@@ -714,6 +713,12 @@ async function startServer() {
         SMTP_APP_PASSWORD: Boolean(smtp.pass),
         EMAIL_FROM: Boolean(smtp.from),
         OTP_HMAC_SECRET: Boolean(process.env.OTP_HMAC_SECRET?.trim()),
+        GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        GEMINI_MODEL: Boolean(process.env.GEMINI_MODEL?.trim()),
+        TURN_URLS: Boolean(process.env.TURN_URLS?.trim()),
+        TURN_USERNAME: Boolean(process.env.TURN_USERNAME?.trim()),
+        TURN_CREDENTIAL: Boolean(process.env.TURN_CREDENTIAL?.trim()),
+        VAPID_PUBLIC_KEY: Boolean(process.env.VAPID_PUBLIC_KEY?.trim()),
       },
       storageMode: smtp.source === 'database' ? 'encrypted-db' : 'ephemeral-memory',
       adminBootstrapEmails: ADMIN_BOOTSTRAP_EMAILS,

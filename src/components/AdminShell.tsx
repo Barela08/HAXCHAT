@@ -16,9 +16,11 @@ import {
   UsersRound,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { db } from '../lib/firebase';
 import { HaxchatLogo } from './HaxchatLogo';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -42,9 +44,32 @@ export function AdminShell() {
   const { user, authReady, isAdmin, adminChecking, logout, resendVerificationEmail, refreshUser } = useAuth();
   const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [supportUnread, setSupportUnread] = useState(0);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
   const [verifyErr, setVerifyErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user?.emailVerified || !isAdmin) {
+      setSupportUnread(0);
+      return;
+    }
+    const unsub = onSnapshot(
+      collection(db, 'supportChats'),
+      (snap) => {
+        let total = 0;
+        snap.docs.forEach((d) => {
+          const data = d.data() as { adminUnreadCount?: number };
+          if (typeof data.adminUnreadCount === 'number' && data.adminUnreadCount > 0) {
+            total += data.adminUnreadCount;
+          }
+        });
+        setSupportUnread(total);
+      },
+      () => {},
+    );
+    return unsub;
+  }, [user?.emailVerified, isAdmin]);
 
   if (!authReady || (user && adminChecking)) {
     return (
@@ -194,7 +219,12 @@ export function AdminShell() {
               }
             >
               <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{label}</span>
+              <span className="flex-1 truncate">{label}</span>
+              {to === '/admin/support' && supportUnread > 0 && (
+                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-md bg-[var(--accent)] px-1.5 text-[10px] font-bold text-[var(--accent-fg)]">
+                  {supportUnread > 99 ? '99+' : supportUnread}
+                </span>
+              )}
             </NavLink>
           ))}
         </nav>
