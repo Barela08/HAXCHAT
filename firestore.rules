@@ -983,6 +983,28 @@ service cloud.firestore {
           && incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 500
           && incoming().createdAt == request.time;
       }
+
+      match /mentions/{recipientUid} {
+        allow get: if isSignedIn() && isValidId(storyId) && isValidId(recipientUid)
+          && (get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid
+            || isOwner(recipientUid));
+        allow list: if isSignedIn() && isValidId(storyId)
+          && get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid;
+        allow create, update: if isVerified() && isValidId(storyId) && isValidId(recipientUid)
+          && exists(/databases/$(database)/documents/stories/$(storyId))
+          && get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid
+          && recipientUid != request.auth.uid
+          && incoming().keys().hasAll(['storyId', 'authorUid', 'authorUsername', 'recipientUid', 'mentionedUsername', 'createdAt'])
+          && incoming().keys().hasOnly(['storyId', 'authorUid', 'authorUsername', 'recipientUid', 'mentionedUsername', 'createdAt'])
+          && incoming().storyId == storyId
+          && incoming().authorUid == request.auth.uid
+          && isValidUsername(incoming().authorUsername)
+          && incoming().recipientUid == recipientUid
+          && isValidUsername(incoming().mentionedUsername)
+          && incoming().createdAt == request.time;
+        allow delete: if isVerified() && isValidId(storyId) && isValidId(recipientUid)
+          && get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid;
+      }
     }
 
     // ---------- WebRTC Calls & Signalling ----------

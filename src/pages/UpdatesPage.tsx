@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -11,8 +12,10 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
+  AtSign,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -24,6 +27,7 @@ import {
   Pause,
   Play,
   Plus,
+  Repeat2,
   Scissors,
   Send,
   Shield,
@@ -42,6 +46,11 @@ import { useLocation, useParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { LinkifiedText } from '../components/LinkifiedText';
 import {
+  MAX_STORY_MENTIONS,
+  StoryMentionModal,
+  type StoryMentionSelection,
+} from '../components/StoryMentionModal';
+import {
   StoryPrivacyModal,
   type StoryAudienceContact,
   type StoryPrivacySelection,
@@ -56,6 +65,7 @@ import {
   validateStoryVideoFile,
   verifyFileMagicBytes,
 } from '../lib/mediaValidation';
+import { dispatchNotification } from '../lib/notifications';
 import { checkClientRateLimit } from '../lib/rateLimit';
 import {
   getStoryBackgroundStyle,
@@ -68,11 +78,12 @@ import {
   type PresetAudioHandle,
 } from '../lib/storyStudio';
 import { mirrorRecordToSupabase } from '../lib/supabaseMirror';
-import type { Story, StoryAudience, StoryReply, StoryView, UserChatMeta } from '../lib/types';
+import type { Story, StoryAudience, StoryMentionDoc, StoryReply, StoryView, UserChatMeta } from '../lib/types';
 import { formatRelativeTime, generateSafeId, STORY_TEXT_MAX } from '../lib/validation';
 
 const MAX_STORY_VIDEO_SECONDS = 30;
 const STORY_PRIVACY_STORAGE_PREFIX = 'haxchat_story_privacy_v1:';
+const EMPTY_MENTIONS: StoryMentionSelection = { uids: [], usernames: [] };
 
 type FeedFilter = 'all' | 'contacts' | 'others' | 'image' | 'video' | 'text';
 
@@ -447,6 +458,12 @@ export function UpdatesPage() {
     videoDurationSec: number;
     localPreviewUrl: string | null;
     privacy: StoryPrivacySelection;
+    mentions: StoryMentionSelection;
+    mentionBackFrom?: {
+      authorUid: string;
+      authorUsername: string;
+      authorDisplayName: string;
+    } | null;
     status: 'uploading' | 'error';
     progress: number;
     statusLabel: string;
@@ -479,6 +496,20 @@ export function UpdatesPage() {
   const [privacyModalTarget, setPrivacyModalTarget] = useState<
     null | { mode: 'default' } | { mode: 'compose' } | { mode: 'story'; story: Story }
   >(null);
+
+  // Private Mentions state (full list is stored in stories/{storyId}/mentions/{recipientUid} — author + recipient only)
+  const [composeMentions, setComposeMentions] = useState<StoryMentionSelection>(EMPTY_MENTIONS);
+  const [mentionBackContext, setMentionBackContext] = useState<{
+    authorUid: string;
+    authorUsername: string;
+    authorDisplayName: string;
+  } | null>(null);
+  const [mentionModalTarget, setMentionModalTarget] = useState<
+    null | { mode: 'compose' } | { mode: 'story'; story: Story }
+  >(null);
+  const [authorMentionsByStoryId, setAuthorMentionsByStoryId] = useState<Record<string, StoryMentionSelection>>({});
+  const [myMentionedStoryIds, setMyMentionedStoryIds] = useState<Set<string>>(new Set());
+  const [activeStoryIsMentionedMe, setActiveStoryIsMentionedMe] = useState(false);
 
   // Viewer state
   const [activeStory, setActiveStory] = useState<Story | null>(null);
@@ -591,6 +622,30 @@ export function UpdatesPage() {
     );
     return unsubContacts;
   }, [uid, profile?.privacySettings?.storyAudience, profile?.privacySettings?.storyAllowedUids, profile?.privacySettings?.storyExcludedUids]);
+
+  // Listen to my own story_mention notifications so cards can privately show "@ You" without exposing who else was mentioned
+  useEffect(() => {
+    if (!uid) return;
+    const mentionNotifQ = query(
+      collection(db, 'users', uid, 'notifications'),
+      where('eventType', '==', 'story_mention'),
+      limit(100),
+    );
+    return onSnapshot(
+      mentionNotifQ,
+      (snap) => {
+        const ids = new Set<string>();
+        snap.docs.forEach((d) => {
+          const targetId = (d.data() as { targetId?: unknown }).targetId;
+          if (typeof targetId === 'string' && targetId.trim()) {
+            ids.add(targetId.trim());
+          }
+        });
+        setMyMentionedStoryIds(ids);
+      },
+      () => {},
+    );
+  }, [uid]);
 
   // Subscribe to visible stories (public everyone + shared with me + user's own stories).
   // Omit composite orderBy so queries never fail silently if a manual Firestore index is missing; sort client-side instead.
@@ -795,6 +850,7 @@ export function UpdatesPage() {
     setReactionToast(null);
     setViews([]);
     setReplies([]);
+    setActiveStoryIsMentionedMe(false);
 
     if (activeStory.authorUid !== uid) {
       void setDoc(doc(db, 'stories', activeStory.storyId, 'views', uid), {
@@ -803,13 +859,50 @@ export function UpdatesPage() {
         viewerDisplayName: profile.displayName,
         viewedAt: serverTimestamp(),
       }).catch(() => {});
+      // Confirm mention privately via single-doc read allowed only for recipientUid == auth.uid
+      const viewedStoryId = activeStory.storyId;
+      void getDoc(doc(db, 'stories', viewedStoryId, 'mentions', uid))
+        .then((snap) => {
+          if (snap.exists()) {
+            setActiveStoryIsMentionedMe(true);
+            setMyMentionedStoryIds((prev) => {
+              if (prev.has(viewedStoryId)) return prev;
+              const next = new Set(prev);
+              next.add(viewedStoryId);
+              return next;
+            });
+          } else {
+            setActiveStoryIsMentionedMe(false);
+          }
+        })
+        .catch(() => {
+          setActiveStoryIsMentionedMe(false);
+        });
     } else {
-      void getDocs(query(collection(db, 'stories', activeStory.storyId, 'views'), limit(50))).then((snap) => {
+      const ownStoryId = activeStory.storyId;
+      void getDocs(query(collection(db, 'stories', ownStoryId, 'views'), limit(50))).then((snap) => {
         setViews(snap.docs.map((d) => d.data() as StoryView));
       });
-      void getDocs(query(collection(db, 'stories', activeStory.storyId, 'replies'), limit(50))).then((snap) => {
+      void getDocs(query(collection(db, 'stories', ownStoryId, 'replies'), limit(50))).then((snap) => {
         setReplies(snap.docs.map((d) => d.data() as StoryReply));
       });
+      void getDocs(collection(db, 'stories', ownStoryId, 'mentions'))
+        .then((snap) => {
+          const uids: string[] = [];
+          const usernames: string[] = [];
+          snap.docs.forEach((d) => {
+            const m = d.data() as StoryMentionDoc;
+            if (m.recipientUid && /^[a-zA-Z0-9_]{3,24}$/.test(m.mentionedUsername || '')) {
+              uids.push(m.recipientUid);
+              usernames.push(m.mentionedUsername);
+            }
+          });
+          setAuthorMentionsByStoryId((prev) => ({
+            ...prev,
+            [ownStoryId]: { uids, usernames },
+          }));
+        })
+        .catch(() => {});
     }
 
     if (activeStory.audioUrl && isPresetAudioUrl(activeStory.audioUrl)) {
@@ -1010,6 +1103,201 @@ export function UpdatesPage() {
     );
   };
 
+  const sanitizeMentionSelection = useCallback(
+    (raw: StoryMentionSelection): StoryMentionSelection => {
+      const seen = new Set<string>();
+      const uids: string[] = [];
+      const usernames: string[] = [];
+      raw.uids.forEach((targetUid, idx) => {
+        const username = (raw.usernames[idx] || '').trim();
+        if (
+          targetUid &&
+          targetUid !== uid &&
+          !seen.has(targetUid) &&
+          /^[a-zA-Z0-9_]{3,24}$/.test(username) &&
+          uids.length < MAX_STORY_MENTIONS
+        ) {
+          seen.add(targetUid);
+          uids.push(targetUid);
+          usernames.push(username);
+        }
+      });
+      return { uids, usernames };
+    },
+    [uid],
+  );
+
+  const mergeMentionsIntoPrivacy = useCallback(
+    (selection: StoryPrivacySelection, mentionUids: string[]): StoryPrivacySelection => {
+      if (mentionUids.length === 0) return selection;
+      if (selection.audience === 'only') {
+        return {
+          ...selection,
+          allowedUids: Array.from(new Set([...selection.allowedUids, ...mentionUids])).slice(0, 100),
+        };
+      }
+      if (selection.audience === 'except') {
+        const mentionSet = new Set(mentionUids);
+        return {
+          ...selection,
+          excludedUids: selection.excludedUids.filter((id) => !mentionSet.has(id)),
+          allowedUids: Array.from(new Set([...selection.allowedUids, ...mentionUids])).slice(0, 100),
+        };
+      }
+      return selection;
+    },
+    [],
+  );
+
+  const saveMentionsSubcollection = useCallback(
+    async (
+      storyId: string,
+      prevSelection: StoryMentionSelection,
+      nextSelection: StoryMentionSelection,
+    ) => {
+      if (!uid || !profile) return;
+      const batch = writeBatch(db);
+      const nextUidSet = new Set(nextSelection.uids);
+      const prevUidSet = new Set(prevSelection.uids);
+
+      prevSelection.uids.forEach((oldUid) => {
+        if (oldUid && !nextUidSet.has(oldUid)) {
+          batch.delete(doc(db, 'stories', storyId, 'mentions', oldUid));
+        }
+      });
+
+      nextSelection.uids.forEach((recipientUid, idx) => {
+        if (!prevUidSet.has(recipientUid)) {
+          batch.set(doc(db, 'stories', storyId, 'mentions', recipientUid), {
+            storyId,
+            authorUid: uid,
+            authorUsername: profile.username,
+            recipientUid,
+            mentionedUsername: nextSelection.usernames[idx],
+            createdAt: serverTimestamp(),
+          });
+        }
+      });
+
+      await batch.commit();
+    },
+    [uid, profile],
+  );
+
+  const dispatchMentionNotifications = useCallback(
+    async (
+      storyId: string,
+      recipientUids: string[],
+      mentionBackFromUid?: string | null,
+    ) => {
+      if (!uid || !profile || recipientUids.length === 0) return;
+      await Promise.all(
+        recipientUids.map((recipientUid) => {
+          const isMentionBack = Boolean(mentionBackFromUid && recipientUid === mentionBackFromUid);
+          return dispatchNotification({
+            recipientUid,
+            actorUid: uid,
+            actorUsername: profile.username,
+            type: 'story',
+            eventType: 'story_mention',
+            title: isMentionBack
+              ? `${profile.displayName} mentioned you back`
+              : `${profile.displayName} mentioned you`,
+            body: isMentionBack
+              ? `@${profile.username} mentioned you back in their update.`
+              : `@${profile.username} mentioned you in an update.`,
+            targetType: 'story',
+            targetId: storyId,
+            link: `/app/updates/${storyId}`,
+            eventId: `story_mention_${storyId}_${recipientUid}`,
+          }).catch(() => {});
+        }),
+      );
+    },
+    [uid, profile],
+  );
+
+  const openMentionsForStory = useCallback(
+    async (story: Story) => {
+      if (!uid || story.authorUid !== uid) return;
+      // Load the latest private mention docs for this story so the modal is always accurate
+      try {
+        const snap = await getDocs(collection(db, 'stories', story.storyId, 'mentions'));
+        const uids: string[] = [];
+        const usernames: string[] = [];
+        snap.docs.forEach((d) => {
+          const m = d.data() as StoryMentionDoc;
+          if (m.recipientUid && /^[a-zA-Z0-9_]{3,24}$/.test(m.mentionedUsername || '')) {
+            uids.push(m.recipientUid);
+            usernames.push(m.mentionedUsername);
+          }
+        });
+        setAuthorMentionsByStoryId((prev) => ({
+          ...prev,
+          [story.storyId]: { uids, usernames },
+        }));
+      } catch {
+        // Keep cached selection if offline
+      }
+      setMentionModalTarget({ mode: 'story', story });
+    },
+    [uid],
+  );
+
+  const handleSaveMentionModal = async (next: StoryMentionSelection) => {
+    if (!mentionModalTarget || !uid || !profile) return;
+    const cleanNext = sanitizeMentionSelection(next);
+    if (mentionModalTarget.mode === 'compose') {
+      setComposeMentions(cleanNext);
+      return;
+    }
+
+    const story = mentionModalTarget.story;
+    const cachedPrev = authorMentionsByStoryId[story.storyId];
+    const prevSelection: StoryMentionSelection = cachedPrev ?? {
+      uids: story.mentionedUids || [],
+      usernames: story.mentionedUsernames || [],
+    };
+    const prevSet = new Set(prevSelection.uids);
+    const newlyAddedUids = cleanNext.uids.filter((id) => !prevSet.has(id));
+
+    await saveMentionsSubcollection(story.storyId, prevSelection, cleanNext);
+
+    // Ensure newly mentioned people can actually view restricted updates (never write mention lists to public story doc)
+    if (cleanNext.uids.length > 0 && (story.audience === 'only' || story.audience === 'except')) {
+      const nextAllowed = Array.from(new Set([...(story.allowedUids || []), ...cleanNext.uids])).slice(0, 100);
+      const nextExcluded =
+        story.audience === 'except'
+          ? (story.excludedUids || []).filter((id) => !cleanNext.uids.includes(id))
+          : story.excludedUids || [];
+      await updateDoc(doc(db, 'stories', story.storyId), {
+        allowedUids: nextAllowed,
+        excludedUids: nextExcluded,
+      });
+      setActiveStory((cur) =>
+        cur && cur.storyId === story.storyId
+          ? { ...cur, allowedUids: nextAllowed, excludedUids: nextExcluded }
+          : cur,
+      );
+    }
+
+    setAuthorMentionsByStoryId((prev) => ({
+      ...prev,
+      [story.storyId]: cleanNext,
+    }));
+
+    if (story.audience !== 'private' && newlyAddedUids.length > 0) {
+      void dispatchMentionNotifications(story.storyId, newlyAddedUids);
+    }
+
+    setReactionToast(
+      cleanNext.uids.length > 0
+        ? `Mentioned ${cleanNext.uids.length} (private)`
+        : 'Mentions cleared',
+    );
+    window.setTimeout(() => setReactionToast(null), 2000);
+  };
+
   const resetCreateForm = () => {
     setCreateStep('choose');
     setStoryType('text');
@@ -1017,6 +1305,8 @@ export function UpdatesPage() {
     setImageDataUrl(null);
     clearVideoSelection();
     setComposePrivacy(defaultPrivacy);
+    setComposeMentions(EMPTY_MENTIONS);
+    setMentionBackContext(null);
     setUploadPct(0);
     setUploadStatusLabel('');
     setCreateError(null);
@@ -1025,6 +1315,26 @@ export function UpdatesPage() {
 
   const openCreateChooser = () => {
     resetCreateForm();
+    setCreateStep('choose');
+    setShowCreate(true);
+  };
+
+  const handleStartMentionBack = (story: Story) => {
+    if (!uid || story.authorUid === uid) return;
+    setActiveStory(null);
+    resetCreateForm();
+    if (/^[a-zA-Z0-9_]{3,24}$/.test(story.authorUsername)) {
+      setComposeMentions({
+        uids: [story.authorUid],
+        usernames: [story.authorUsername],
+      });
+      setMentionBackContext({
+        authorUid: story.authorUid,
+        authorUsername: story.authorUsername,
+        authorDisplayName: story.authorDisplayName,
+      });
+      setText(`@${story.authorUsername} `);
+    }
     setCreateStep('choose');
     setShowCreate(true);
   };
@@ -1247,7 +1557,17 @@ export function UpdatesPage() {
 
   const runBackgroundUpload = async (job: PendingStoryUpload) => {
     if (!uid || !profile) return;
-    const { storyId, storyType: jType, text: jText, imageDataUrl: jImage, videoFile: jVideo, videoDurationSec: jDuration, privacy: jPrivacy } = job;
+    const {
+      storyId,
+      storyType: jType,
+      text: jText,
+      imageDataUrl: jImage,
+      videoFile: jVideo,
+      videoDurationSec: jDuration,
+      privacy: jPrivacy,
+      mentions: jMentions,
+      mentionBackFrom: jMentionBackFrom,
+    } = job;
     const expiresAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
     const bgPreset = STORY_BACKGROUNDS[0];
 
@@ -1261,7 +1581,9 @@ export function UpdatesPage() {
     };
 
     try {
-      const audienceFields = await buildAudienceFields(jPrivacy);
+      const cleanMentions = sanitizeMentionSelection(jMentions);
+      const effectivePrivacy = mergeMentionsIntoPrivacy(jPrivacy, cleanMentions.uids);
+      const audienceFields = await buildAudienceFields(effectivePrivacy);
       const effectiveDuration =
         jType === 'video' && jDuration > 0
           ? Math.max(3, Math.min(MAX_STORY_VIDEO_SECONDS, Math.round(jDuration)))
@@ -1422,6 +1744,26 @@ export function UpdatesPage() {
       reportProgress(99, 'Publishing…');
       await setDoc(doc(db, 'stories', storyId), payload);
 
+      // Write private mentions strictly to stories/{storyId}/mentions/{recipientUid} so nobody else can see who was tagged
+      if (cleanMentions.uids.length > 0) {
+        try {
+          await saveMentionsSubcollection(storyId, EMPTY_MENTIONS, cleanMentions);
+          setAuthorMentionsByStoryId((prev) => ({
+            ...prev,
+            [storyId]: cleanMentions,
+          }));
+          if (audienceFields.audience !== 'private') {
+            void dispatchMentionNotifications(
+              storyId,
+              cleanMentions.uids,
+              jMentionBackFrom?.authorUid || null,
+            );
+          }
+        } catch {
+          // Story is already published; author can still manage mentions from the @ button
+        }
+      }
+
       const nowIso = new Date().toISOString();
       const expIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
       void mirrorRecordToSupabase('updates', {
@@ -1535,6 +1877,8 @@ export function UpdatesPage() {
       videoDurationSec,
       localPreviewUrl,
       privacy: composePrivacy,
+      mentions: composeMentions,
+      mentionBackFrom: mentionBackContext,
       status: 'uploading',
       progress: 6,
       statusLabel: storyType === 'video' ? 'Uploading video…' : storyType === 'image' ? 'Uploading photo…' : 'Publishing…',
@@ -1562,6 +1906,12 @@ export function UpdatesPage() {
         void hardDeleteMedia(story.audioStoragePath);
       }
       setOptimisticStories((prev) => prev.filter((s) => s.storyId !== story.storyId));
+      setAuthorMentionsByStoryId((prev) => {
+        if (!(story.storyId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[story.storyId];
+        return copy;
+      });
       setActiveStory(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `stories/${story.storyId}`);
@@ -1618,127 +1968,161 @@ export function UpdatesPage() {
     const displayName = isMine ? 'Your update' : resolveName(s.authorUid, s.authorDisplayName);
     const isContact = !isMine && contactUidSet.has(s.authorUid);
     const mediaFailed = failedMediaIds.has(s.storyId);
+    const authorMentionCount = isMine
+      ? (authorMentionsByStoryId[s.storyId]?.uids.length ?? s.mentionedUids?.length ?? 0)
+      : 0;
+    const isMentionedMeCard = !isMine && myMentionedStoryIds.has(s.storyId);
 
     return (
-      <button
+      <div
         key={s.storyId}
-        type="button"
-        onClick={() => {
-          setIsMuted(false);
-          setViewerAutoMuted(false);
-          setIsPaused(false);
-          setActiveStory(s);
-        }}
         style={{ background: bgStyle }}
-        className="group relative flex aspect-[3/4] flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border)] p-3.5 text-left text-white transition hover:scale-[1.01] hover:border-[var(--accent)]"
+        className="group relative aspect-[3/4] overflow-hidden rounded-2xl border border-[var(--border)] text-white transition hover:scale-[1.01] hover:border-[var(--accent)]"
       >
-        {s.storyType === 'image' && s.imageDataUrl && !mediaFailed && (
-          <img
-            src={s.imageDataUrl}
-            alt={isMine ? 'Your update' : `${displayName}'s update`}
-            loading="eager"
-            style={{ filter: filterCss }}
-            onError={() => markMediaFailed(s.storyId)}
-            className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-105"
-          />
-        )}
-        {s.storyType === 'image' && (!s.imageDataUrl || mediaFailed) && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0C1510] px-3 text-center text-white/65">
-            <ImageIcon className="h-7 w-7 text-[var(--accent)]/80" aria-hidden="true" />
-            <span className="text-[11px] font-medium">Tap to view photo</span>
-          </div>
-        )}
-        {s.storyType === 'video' && s.videoUrl && !mediaFailed && (
-          <video
-            ref={(el) => {
-              if (el) {
-                el.defaultMuted = true;
-                el.muted = true;
-              }
-            }}
-            src={s.videoUrl}
-            autoPlay
-            loop
-            muted
-            playsInline
-            preload="auto"
-            onCanPlay={(e) => {
-              const vid = e.currentTarget;
-              vid.defaultMuted = true;
-              vid.muted = true;
-              if (vid.paused) {
-                void vid.play().catch(() => {});
-              }
-            }}
-            onError={() => markMediaFailed(s.storyId)}
-            style={{ filter: filterCss }}
-            className="absolute inset-0 h-full w-full object-cover"
-          />
-        )}
-        {s.storyType === 'video' && (!s.videoUrl || mediaFailed) && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0C1510] px-3 text-center text-white/70">
-            <Video className="h-7 w-7 text-[var(--accent)]/85" aria-hidden="true" />
-            <span className="text-[11px] font-medium">Tap to play video</span>
-          </div>
-        )}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30" />
-
-        <div className="relative z-10 flex items-center justify-between gap-2">
-          {isMine ? (
-            <span className="inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-sm">
-              {getAudienceSummary(s.audience, s.allowedUids?.length || 0, s.excludedUids?.length || 0)}
-            </span>
-          ) : (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <Avatar name={displayName} photoURL={s.authorPhotoURL} size="xs" />
-              <span className="truncate text-xs font-semibold drop-shadow">{displayName}</span>
+        <button
+          type="button"
+          onClick={() => {
+            setIsMuted(false);
+            setViewerAutoMuted(false);
+            setIsPaused(false);
+            setActiveStory(s);
+          }}
+          className="relative flex h-full w-full flex-col justify-between p-3.5 text-left"
+        >
+          {s.storyType === 'image' && s.imageDataUrl && !mediaFailed && (
+            <img
+              src={s.imageDataUrl}
+              alt={isMine ? 'Your update' : `${displayName}'s update`}
+              loading="eager"
+              style={{ filter: filterCss }}
+              onError={() => markMediaFailed(s.storyId)}
+              className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-105"
+            />
+          )}
+          {s.storyType === 'image' && (!s.imageDataUrl || mediaFailed) && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0C1510] px-3 text-center text-white/65">
+              <ImageIcon className="h-7 w-7 text-[var(--accent)]/80" aria-hidden="true" />
+              <span className="text-[11px] font-medium">Tap to view photo</span>
             </div>
           )}
-          <div className="flex shrink-0 items-center gap-1">
-            {isContact && (feedFilter === 'all' || feedFilter === 'image' || feedFilter === 'video' || feedFilter === 'text') && (
-              <span
-                className="inline-flex h-5 items-center rounded-md bg-[#39E879]/20 px-1.5 text-[9px] font-bold uppercase tracking-wide text-[#39E879] backdrop-blur-sm"
-                title="In your contacts"
-              >
-                Contact
-              </span>
-            )}
-            {s.audioUrl && (
-              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-[#00C8D7] backdrop-blur-sm" title={s.audioTitle || 'Music'}>
-                <Music className="h-3 w-3" aria-hidden="true" />
-              </span>
-            )}
-            {s.storyType === 'video' && (
-              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-[#39E879] backdrop-blur-sm">
-                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-              </span>
-            )}
-          </div>
-        </div>
+          {s.storyType === 'video' && s.videoUrl && !mediaFailed && (
+            <video
+              ref={(el) => {
+                if (el) {
+                  el.defaultMuted = true;
+                  el.muted = true;
+                }
+              }}
+              src={s.videoUrl}
+              autoPlay
+              loop
+              muted
+              playsInline
+              preload="auto"
+              onCanPlay={(e) => {
+                const vid = e.currentTarget;
+                vid.defaultMuted = true;
+                vid.muted = true;
+                if (vid.paused) {
+                  void vid.play().catch(() => {});
+                }
+              }}
+              onError={() => markMediaFailed(s.storyId)}
+              style={{ filter: filterCss }}
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+          )}
+          {s.storyType === 'video' && (!s.videoUrl || mediaFailed) && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0C1510] px-3 text-center text-white/70">
+              <Video className="h-7 w-7 text-[var(--accent)]/85" aria-hidden="true" />
+              <span className="text-[11px] font-medium">Tap to play video</span>
+            </div>
+          )}
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30" />
 
-        {s.sticker && (
-          <div className="pointer-events-none relative z-10 self-end text-2xl drop-shadow-md">
-            {s.sticker}
+          <div className={`relative z-10 flex items-center justify-between gap-2 ${isMine ? 'pr-9' : ''}`}>
+            {isMine ? (
+              <span className="inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-sm">
+                {getAudienceSummary(s.audience, s.allowedUids?.length || 0, s.excludedUids?.length || 0)}
+              </span>
+            ) : (
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Avatar name={displayName} photoURL={s.authorPhotoURL} size="xs" />
+                <span className="truncate text-xs font-semibold drop-shadow">{displayName}</span>
+              </div>
+            )}
+            <div className="flex shrink-0 items-center gap-1">
+              {isContact && (feedFilter === 'all' || feedFilter === 'image' || feedFilter === 'video' || feedFilter === 'text') && (
+                <span
+                  className="inline-flex h-5 items-center rounded-md bg-[#39E879]/20 px-1.5 text-[9px] font-bold uppercase tracking-wide text-[#39E879] backdrop-blur-sm"
+                  title="In your contacts"
+                >
+                  Contact
+                </span>
+              )}
+              {s.audioUrl && (
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-[#00C8D7] backdrop-blur-sm" title={s.audioTitle || 'Music'}>
+                  <Music className="h-3 w-3" aria-hidden="true" />
+                </span>
+              )}
+              {s.storyType === 'video' && (
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-[#39E879] backdrop-blur-sm">
+                  <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                </span>
+              )}
+            </div>
           </div>
+
+          {s.sticker && (
+            <div className="pointer-events-none relative z-10 self-end text-2xl drop-shadow-md">
+              {s.sticker}
+            </div>
+          )}
+
+          <div className="relative z-10 space-y-1">
+            {isMentionedMeCard && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#39E879]/25 px-2 py-0.5 text-[10px] font-bold text-[#39E879] backdrop-blur-sm">
+                <AtSign className="h-2.5 w-2.5" aria-hidden="true" />
+                Mentioned you
+              </span>
+            )}
+            {s.text && (
+              <p className={`line-clamp-3 text-sm leading-snug drop-shadow ${s.storyType === 'text' ? fontCls : 'font-medium'}`}>
+                {s.text}
+              </p>
+            )}
+            {s.audioTitle && (
+              <p className="inline-flex max-w-full items-center gap-1 rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-medium text-[#7AEFF8] backdrop-blur-sm">
+                <Music className="h-2.5 w-2.5 shrink-0" />
+                <span className="truncate">{s.audioTitle}</span>
+              </p>
+            )}
+            <p className="font-mono-tabular text-[10px] opacity-85">
+              {formatRelativeTime(s.createdAt?.toMillis())}
+            </p>
+          </div>
+        </button>
+
+        {isMine && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void openMentionsForStory(s);
+            }}
+            aria-label="Mention people in this update"
+            title="Mention people (private — only you see who)"
+            className={`absolute right-2.5 top-2.5 z-20 inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-bold backdrop-blur-md transition ${
+              authorMentionCount > 0
+                ? 'border-[#39E879]/60 bg-[#39E879]/25 text-[#39E879]'
+                : 'border-white/25 bg-black/60 text-white hover:border-[#39E879] hover:text-[#39E879]'
+            }`}
+          >
+            <AtSign className="h-3 w-3" aria-hidden="true" />
+            {authorMentionCount > 0 && <span>{authorMentionCount}</span>}
+          </button>
         )}
-
-        <div className="relative z-10 space-y-1">
-          {s.text && (
-            <p className={`line-clamp-3 text-sm leading-snug drop-shadow ${s.storyType === 'text' ? fontCls : 'font-medium'}`}>
-              {s.text}
-            </p>
-          )}
-          {s.audioTitle && (
-            <p className="inline-flex max-w-full items-center gap-1 rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-medium text-[#7AEFF8] backdrop-blur-sm">
-              <Music className="h-2.5 w-2.5 shrink-0" />
-              <span className="truncate">{s.audioTitle}</span>
-            </p>
-          )}
-          <p className="font-mono-tabular text-[10px] opacity-85">
-            {formatRelativeTime(s.createdAt?.toMillis())}
-          </p>
-        </div>
-      </button>
+      </div>
     );
   };
 
@@ -2146,7 +2530,9 @@ export function UpdatesPage() {
             className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl"
           >
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold">Add Update</h2>
+              <h2 className="font-display text-lg font-bold">
+                {mentionBackContext ? 'Mention Back' : 'Add Update'}
+              </h2>
               <button
                 type="button"
                 onClick={() => {
@@ -2159,6 +2545,15 @@ export function UpdatesPage() {
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {mentionBackContext && (
+              <div className="mb-3 flex items-center gap-2 rounded-xl border border-[#39E879]/35 bg-[#39E879]/10 px-3 py-2 text-xs text-[#39E879]">
+                <Repeat2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  Tagging <strong>@{mentionBackContext.authorUsername}</strong> back (private)
+                </span>
+              </div>
+            )}
 
             <div className="space-y-2.5">
               <button
@@ -2513,29 +2908,76 @@ export function UpdatesPage() {
                 />
               )}
 
-              <div className="flex items-center justify-between gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setPrivacyModalTarget({ mode: 'compose' })}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-white/25 bg-black/55 px-4 text-xs font-semibold text-white backdrop-blur-md transition hover:border-[#39E879]"
-                >
-                  {(() => {
-                    const Icon = getAudienceIcon(composePrivacy.audience);
-                    return <Icon className="h-4 w-4 text-[#39E879]" aria-hidden="true" />;
-                  })()}
-                  <span>
-                    {getAudienceSummary(
-                      composePrivacy.audience,
-                      composePrivacy.allowedUids.length,
-                      composePrivacy.excludedUids.length,
-                    )}
+              {composeMentions.usernames.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {mentionBackContext && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white/85 backdrop-blur-md">
+                      <Repeat2 className="h-2.5 w-2.5 text-[#39E879]" aria-hidden="true" />
+                      Mention back
+                    </span>
+                  )}
+                  {composeMentions.usernames.slice(0, 6).map((uname) => (
+                    <button
+                      key={uname}
+                      type="button"
+                      onClick={() => setMentionModalTarget({ mode: 'compose' })}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#39E879]/50 bg-[#39E879]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#39E879] backdrop-blur-md"
+                    >
+                      @{uname}
+                    </button>
+                  ))}
+                  {composeMentions.usernames.length > 6 && (
+                    <span className="rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-semibold text-white/80">
+                      +{composeMentions.usernames.length - 6} more
+                    </span>
+                  )}
+                  <span className="ml-auto inline-flex items-center gap-1 text-[10px] text-white/70">
+                    <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                    Private
                   </span>
-                </button>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPrivacyModalTarget({ mode: 'compose' })}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/25 bg-black/55 px-3.5 text-xs font-semibold text-white backdrop-blur-md transition hover:border-[#39E879]"
+                  >
+                    {(() => {
+                      const Icon = getAudienceIcon(composePrivacy.audience);
+                      return <Icon className="h-4 w-4 text-[#39E879]" aria-hidden="true" />;
+                    })()}
+                    <span>
+                      {getAudienceSummary(
+                        composePrivacy.audience,
+                        composePrivacy.allowedUids.length,
+                        composePrivacy.excludedUids.length,
+                      )}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMentionModalTarget({ mode: 'compose' })}
+                    aria-label="Mention people"
+                    title="Mention people (only you see who)"
+                    className={`inline-flex min-h-[44px] items-center gap-1 rounded-full border px-3 text-xs font-semibold backdrop-blur-md transition ${
+                      composeMentions.uids.length > 0
+                        ? 'border-[#39E879]/60 bg-[#39E879]/20 text-[#39E879]'
+                        : 'border-white/25 bg-black/55 text-white hover:border-[#39E879]'
+                    }`}
+                  >
+                    <AtSign className="h-4 w-4" aria-hidden="true" />
+                    <span>{composeMentions.uids.length > 0 ? composeMentions.uids.length : 'Mention'}</span>
+                  </button>
+                </div>
 
                 <button
                   type="submit"
                   disabled={creating || videoTranscoding}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-[#39E879] px-6 text-sm font-bold text-[#080D0B] shadow-lg transition hover:bg-[#2DD66B] disabled:opacity-60"
+                  className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-full bg-[#39E879] px-5 text-sm font-bold text-[#080D0B] shadow-lg transition hover:bg-[#2DD66B] disabled:opacity-60"
                 >
                   <span>{creating ? 'Sending…' : videoTranscoding ? 'Preparing…' : 'Publish'}</span>
                   <Send className="h-4 w-4" aria-hidden="true" />
@@ -2902,6 +3344,21 @@ export function UpdatesPage() {
                     <>
                       <button
                         type="button"
+                        onClick={() => void openMentionsForStory(activeStory)}
+                        aria-label="Mention people"
+                        title="Mention people (private)"
+                        className={`rounded-lg p-2 hover:bg-white/15 ${
+                          (authorMentionsByStoryId[activeStory.storyId]?.uids.length ??
+                            activeStory.mentionedUids?.length ??
+                            0) > 0
+                            ? 'text-[#39E879]'
+                            : ''
+                        }`}
+                      >
+                        <AtSign className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setPrivacyModalTarget({ mode: 'story', story: activeStory })}
                         aria-label="Edit update privacy"
                         title="Who can see"
@@ -2957,6 +3414,32 @@ export function UpdatesPage() {
                   <LinkifiedText text={activeStory.text} variant="story" />
                 </p>
               )}
+              {activeStory.authorUid === uid && (() => {
+                const ownMentions =
+                  authorMentionsByStoryId[activeStory.storyId]?.usernames ??
+                  activeStory.mentionedUsernames ??
+                  [];
+                if (ownMentions.length === 0) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => void openMentionsForStory(activeStory)}
+                    className="pointer-events-auto mt-3 inline-flex max-w-full items-center gap-1.5 rounded-full border border-[#39E879]/45 bg-black/60 px-3 py-1 text-[11px] font-semibold text-[#39E879] backdrop-blur-sm transition hover:bg-black/80"
+                    title="Only you can see who you mentioned"
+                  >
+                    <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {ownMentions.map((u) => `@${u}`).join(', ')}
+                    </span>
+                  </button>
+                );
+              })()}
+              {activeStory.authorUid !== uid && activeStoryIsMentionedMe && (
+                <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[#39E879]/45 bg-black/65 px-3 py-1 text-[11px] font-semibold text-[#39E879] backdrop-blur-sm">
+                  <AtSign className="h-3 w-3" aria-hidden="true" />
+                  <span>Mentioned you</span>
+                </div>
+              )}
               {reactionToast && (
                 <div className="mt-4 rounded-full bg-[#39E879] px-3 py-1 text-xs font-bold text-[#080D0B] shadow-lg">
                   {reactionToast}
@@ -2976,24 +3459,57 @@ export function UpdatesPage() {
                     <Eye className="h-4 w-4" />
                     {views.length} views · {replies.length} replies &amp; reactions
                   </button>
-                  {showAuthorDrawer && (
-                    <div className="mt-2 max-h-40 overflow-y-auto rounded-xl bg-black/85 p-3 text-xs text-white">
-                      {views.map((v) => (
-                        <p key={v.viewerUid} className="py-1">Viewed by @{v.viewerUsername}</p>
-                      ))}
-                      {replies.map((r) => (
-                        <p key={r.replyId} className="py-1 text-[#39E879]">
-                          @{r.senderUsername}: {r.text}
-                        </p>
-                      ))}
-                      {views.length === 0 && replies.length === 0 && (
-                        <p className="text-white/60">No views or replies yet.</p>
-                      )}
-                    </div>
-                  )}
+                  {showAuthorDrawer && (() => {
+                    const ownMentions =
+                      authorMentionsByStoryId[activeStory.storyId]?.usernames ??
+                      activeStory.mentionedUsernames ??
+                      [];
+                    return (
+                      <div className="mt-2 max-h-44 overflow-y-auto rounded-xl bg-black/85 p-3 text-xs text-white">
+                        <div className="mb-2 flex items-center justify-between gap-2 border-b border-white/15 pb-2">
+                          <span className="inline-flex min-w-0 items-center gap-1 truncate text-[#39E879]">
+                            <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span className="truncate">
+                              {ownMentions.length > 0
+                                ? `Private mentions: ${ownMentions.map((u) => `@${u}`).join(', ')}`
+                                : 'No mentions yet (private)'}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void openMentionsForStory(activeStory)}
+                            className="shrink-0 rounded-md border border-[#39E879]/40 px-2 py-0.5 text-[10px] font-bold text-[#39E879] hover:bg-[#39E879]/15"
+                          >
+                            {ownMentions.length > 0 ? 'Edit' : 'Mention'}
+                          </button>
+                        </div>
+                        {views.map((v) => (
+                          <p key={v.viewerUid} className="py-1">Viewed by @{v.viewerUsername}</p>
+                        ))}
+                        {replies.map((r) => (
+                          <p key={r.replyId} className="py-1 text-[#39E879]">
+                            @{r.senderUsername}: {r.text}
+                          </p>
+                        ))}
+                        {views.length === 0 && replies.length === 0 && (
+                          <p className="text-white/60">No views or replies yet.</p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 <>
+                  {activeStoryIsMentionedMe && (
+                    <button
+                      type="button"
+                      onClick={() => handleStartMentionBack(activeStory)}
+                      className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#39E879]/55 bg-[#39E879]/20 px-4 text-xs font-bold text-[#39E879] backdrop-blur-md transition hover:bg-[#39E879]/30"
+                    >
+                      <Repeat2 className="h-4 w-4" aria-hidden="true" />
+                      Mention @{activeStory.authorUsername} back
+                    </button>
+                  )}
                   <div className="flex items-center justify-between gap-1 rounded-full bg-black/45 px-2.5 py-1.5 backdrop-blur-sm">
                     {STORY_QUICK_REACTIONS.map((emoji) => (
                       <button
@@ -3065,6 +3581,29 @@ export function UpdatesPage() {
         }
         onClose={() => setPrivacyModalTarget(null)}
         onSave={handleSavePrivacyModal}
+      />
+
+      <StoryMentionModal
+        open={mentionModalTarget !== null}
+        ownerUid={uid}
+        title={mentionModalTarget?.mode === 'story' ? 'Manage Mentions' : 'Mention People'}
+        subtitle="Only you can see who you mention. Tagged people can mention you back."
+        audience={
+          mentionModalTarget?.mode === 'story'
+            ? mentionModalTarget.story.audience
+            : composePrivacy.audience
+        }
+        contacts={contacts}
+        value={
+          mentionModalTarget?.mode === 'story'
+            ? (authorMentionsByStoryId[mentionModalTarget.story.storyId] ?? {
+                uids: mentionModalTarget.story.mentionedUids || [],
+                usernames: mentionModalTarget.story.mentionedUsernames || [],
+              })
+            : composeMentions
+        }
+        onClose={() => setMentionModalTarget(null)}
+        onSave={handleSaveMentionModal}
       />
     </div>
   );

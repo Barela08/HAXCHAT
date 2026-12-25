@@ -30,7 +30,7 @@ export function StoryMentionModal({
   open,
   ownerUid,
   title = 'Mention People',
-  subtitle = 'Tagged people receive a notification about this update.',
+  subtitle = 'Only you can see who you mention. Tagged people can mention you back.',
   audience,
   contacts,
   value,

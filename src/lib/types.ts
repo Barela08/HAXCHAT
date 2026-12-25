@@ -353,6 +353,15 @@ export interface StoryReply {
   createdAt: Timestamp | null;
 }
 
+export interface StoryMentionDoc {
+  storyId: string;
+  authorUid: string;
+  authorUsername: string;
+  recipientUid: string;
+  mentionedUsername: string;
+  createdAt: Timestamp | null;
+}
+
 export type CallType = 'voice' | 'video';
 export type CallStatus = 'ringing' | 'accepted' | 'rejected' | 'ended' | 'missed';
 

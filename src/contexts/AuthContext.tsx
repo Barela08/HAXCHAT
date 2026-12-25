@@ -557,8 +557,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const loginWithEmail = useCallback(
     async (email: string, password: string, options?: { asLinkedDevice?: boolean }) => {
+      const trimmedEmail = email.trim();
+      const attemptSignIn = async () => signInWithEmailAndPassword(auth, trimmedEmail, password);
       try {
-        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        let cred;
+        try {
+          cred = await attemptSignIn();
+        } catch (firstErr) {
+          const code =
+            typeof firstErr === 'object' && firstErr !== null && 'code' in firstErr
+              ? String((firstErr as { code: unknown }).code)
+              : '';
+          const msg = firstErr instanceof Error ? firstErr.message : '';
+          const isTransientTimeout =
+            code === 'auth/timeout' ||
+            (code === 'auth/internal-error' && /db_timeout|timeout/i.test(msg)) ||
+            /db_timeout/i.test(msg);
+          if (!isTransientTimeout) throw firstErr;
+          await new Promise((resolve) => window.setTimeout(resolve, 900));
+          cred = await attemptSignIn();
+        }
         await claimPrimarySession(cred.user.uid, Boolean(options?.asLinkedDevice));
       } catch (err) {
         throw new Error(mapAuthError(err));

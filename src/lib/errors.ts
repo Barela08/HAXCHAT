@@ -31,8 +31,20 @@ export function mapAuthError(error: unknown): string {
       return 'Email/Password sign-in is currently unavailable. Please try Continue with Google or contact support.';
     case 'auth/requires-recent-login':
       return 'For your security, please sign out and sign in again before completing this sensitive action.';
+    case 'auth/timeout':
+      return 'Authentication server timed out. Please check your connection and try again.';
+    case 'auth/internal-error': {
+      const msg = error instanceof Error ? error.message : '';
+      if (/db_timeout|timeout/i.test(msg)) {
+        return 'Authentication server timed out temporarily. Please wait a moment and try again.';
+      }
+      return 'Authentication service hit a temporary error. Please try again in a few seconds.';
+    }
     default:
       if (error instanceof Error && error.message) {
+        if (/db_timeout/i.test(error.message)) {
+          return 'Authentication server timed out temporarily. Please wait a moment and try again.';
+        }
         return error.message.length < 180 ? error.message : 'Something went wrong. Please try again.';
       }
       return 'Authentication failed. Please try again.';

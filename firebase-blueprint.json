@@ -179,6 +179,20 @@
       },
       "required": ["storyId", "authorUid", "authorUsername", "authorDisplayName", "storyType", "audience", "expiresAt", "createdAt"]
     },
+    "StoryMention": {
+      "title": "StoryMention",
+      "description": "Private per-recipient mention record readable only by the story author and the single mentioned recipient.",
+      "type": "object",
+      "properties": {
+        "storyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mentionedUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storyId", "authorUid", "authorUsername", "recipientUid", "mentionedUsername", "createdAt"]
+    },
     "CallRecord": {
       "title": "CallRecord",
       "description": "Authenticated WebRTC signalling record and call history entry.",
@@ -535,6 +549,7 @@
     "/conversations/{conversationId}/participants/{uid}": { "schema": { "$ref": "#/entities/ConversationParticipantState" }, "description": "Typing and receipt state" },
     "/conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Conversation messages" },
     "/stories/{storyId}": { "schema": { "$ref": "#/entities/Story" }, "description": "24-hour updates" },
+    "/stories/{storyId}/mentions/{recipientUid}": { "schema": { "$ref": "#/entities/StoryMention" }, "description": "Private per-recipient mentions (author + recipient only)" },
     "/calls/{callId}": { "schema": { "$ref": "#/entities/CallRecord" }, "description": "WebRTC calls" },
     "/communities/{communityId}": { "schema": { "$ref": "#/entities/Community" }, "description": "Community header" },
     "/communities/{communityId}/members/{uid}": { "schema": { "$ref": "#/entities/CommunityMember" }, "description": "Community roles" },
