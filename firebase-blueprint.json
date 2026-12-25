@@ -172,6 +172,8 @@
         "audience": { "type": "string", "enum": ["everyone", "except", "only", "private"] },
         "allowedUids": { "type": "array", "description": "UIDs permitted to view this update (max 100)" },
         "excludedUids": { "type": "array", "description": "UIDs excluded from viewing this update (max 100)" },
+        "mentionedUids": { "type": "array", "description": "UIDs mentioned in this update (max 20)" },
+        "mentionedUsernames": { "type": "array", "description": "Usernames mentioned in this update (max 20)" },
         "expiresAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },

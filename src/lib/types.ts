@@ -331,6 +331,8 @@ export interface Story {
   audience: StoryAudience;
   allowedUids?: string[];
   excludedUids?: string[];
+  mentionedUids?: string[];
+  mentionedUsernames?: string[];
   expiresAt: Timestamp | null;
   createdAt: Timestamp | null;
 }
