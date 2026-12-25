@@ -464,6 +464,7 @@ export function UpdatesPage() {
       authorUsername: string;
       authorDisplayName: string;
     } | null;
+    reshareSource?: Story | null;
     status: 'uploading' | 'error';
     progress: number;
     statusLabel: string;
@@ -504,6 +505,8 @@ export function UpdatesPage() {
     authorUsername: string;
     authorDisplayName: string;
   } | null>(null);
+  const [reshareSource, setReshareSource] = useState<Story | null>(null);
+  const [composerToast, setComposerToast] = useState<string | null>(null);
   const [mentionModalTarget, setMentionModalTarget] = useState<
     null | { mode: 'compose' } | { mode: 'story'; story: Story }
   >(null);
@@ -1189,6 +1192,7 @@ export function UpdatesPage() {
       storyId: string,
       recipientUids: string[],
       mentionBackFromUid?: string | null,
+      isReshare = false,
     ) => {
       if (!uid || !profile || recipientUids.length === 0) return;
       await Promise.all(
@@ -1201,10 +1205,14 @@ export function UpdatesPage() {
             type: 'story',
             eventType: 'story_mention',
             title: isMentionBack
-              ? `${profile.displayName} mentioned you back`
+              ? isReshare
+                ? `${profile.displayName} added your update`
+                : `${profile.displayName} mentioned you back`
               : `${profile.displayName} mentioned you`,
             body: isMentionBack
-              ? `@${profile.username} mentioned you back in their update.`
+              ? isReshare
+                ? `@${profile.username} added your update to theirs and mentioned you back.`
+                : `@${profile.username} mentioned you back in their update.`
               : `@${profile.username} mentioned you in an update.`,
             targetType: 'story',
             targetId: storyId,
@@ -1307,6 +1315,8 @@ export function UpdatesPage() {
     setComposePrivacy(defaultPrivacy);
     setComposeMentions(EMPTY_MENTIONS);
     setMentionBackContext(null);
+    setReshareSource(null);
+    setComposerToast(null);
     setUploadPct(0);
     setUploadStatusLabel('');
     setCreateError(null);
@@ -1321,6 +1331,7 @@ export function UpdatesPage() {
 
   const handleStartMentionBack = (story: Story) => {
     if (!uid || story.authorUid === uid) return;
+    const directVideoUrl = viewerSignedVideoUrl || story.videoUrl || null;
     setActiveStory(null);
     resetCreateForm();
     if (/^[a-zA-Z0-9_]{3,24}$/.test(story.authorUsername)) {
@@ -1333,10 +1344,67 @@ export function UpdatesPage() {
         authorUsername: story.authorUsername,
         authorDisplayName: story.authorDisplayName,
       });
-      setText(`@${story.authorUsername} `);
     }
-    setCreateStep('choose');
+    // Instagram-style "Add this to your update": load the original video/photo/text straight into the composer with zero re-upload
+    setReshareSource(story);
+    setStoryType(story.storyType);
+    if (story.storyType === 'image' && story.imageDataUrl) {
+      setImageDataUrl(story.imageDataUrl);
+    } else if (story.storyType === 'video' && directVideoUrl) {
+      setVideoPreviewUrl(directVideoUrl);
+      setVideoDurationSec(story.durationSec || 0);
+      setVideoPreviewError(false);
+      setVideoTranscoding(false);
+      setPreviewMuted(false);
+      setPreviewAutoMuted(false);
+      setPreviewPaused(false);
+    }
+    setText('');
+    setCreateStep('compose');
     setShowCreate(true);
+  };
+
+  // Live Instagram-style @mention autocomplete while typing in composer
+  const inlineMentionMatch = useMemo(() => {
+    if (!showCreate || createStep !== 'compose') return null;
+    const match = text.match(/(?:^|\s)@([a-zA-Z0-9_]{0,24})$/);
+    if (!match) return null;
+    return match[1].toLowerCase();
+  }, [showCreate, createStep, text]);
+
+  const inlineMentionSuggestions = useMemo(() => {
+    if (inlineMentionMatch === null) return [];
+    const selectedSet = new Set(composeMentions.uids);
+    return contacts
+      .filter((c) => {
+        if (!c.uid || c.uid === uid || selectedSet.has(c.uid)) return false;
+        if (!/^[a-zA-Z0-9_]{3,24}$/.test(c.username)) return false;
+        if (!inlineMentionMatch) return true;
+        const resolved = resolveName(c.uid, c.displayName).toLowerCase();
+        return (
+          c.username.toLowerCase().includes(inlineMentionMatch) ||
+          resolved.includes(inlineMentionMatch)
+        );
+      })
+      .slice(0, 5);
+  }, [inlineMentionMatch, contacts, uid, composeMentions.uids, resolveName]);
+
+  const handlePickInlineMention = (person: StoryAudienceContact) => {
+    if (composeMentions.uids.length >= MAX_STORY_MENTIONS) {
+      setComposerToast(`Max ${MAX_STORY_MENTIONS} mentions per update`);
+      window.setTimeout(() => setComposerToast(null), 2000);
+      return;
+    }
+    if (!composeMentions.uids.includes(person.uid)) {
+      setComposeMentions((prev) => ({
+        uids: [...prev.uids, person.uid],
+        usernames: [...prev.usernames, person.username],
+      }));
+    }
+    // Strip the typed @token from public caption so other viewers never see who was tagged
+    setText((prev) => prev.replace(/(^|\s)@[a-zA-Z0-9_]{0,24}$/, '$1').replace(/\s{2,}/g, ' '));
+    setComposerToast(`Tagged @${person.username} privately`);
+    window.setTimeout(() => setComposerToast(null), 1800);
   };
 
   const handleImagePick = async (file: File | undefined) => {
@@ -1348,6 +1416,7 @@ export function UpdatesPage() {
         throw new Error('This photo is still too large after compression. Please pick a smaller photo.');
       }
       clearVideoSelection();
+      setReshareSource(null);
       setStoryType('image');
       setImageDataUrl(dataUrl);
       setCreateStep('compose');
@@ -1392,6 +1461,7 @@ export function UpdatesPage() {
     activeObjectUrlRef.current = directUrl;
 
     setImageDataUrl(null);
+    setReshareSource(null);
     setStoryType('video');
     setVideoFile(file);
     setVideoPreviewUrl(directUrl);
@@ -1567,6 +1637,7 @@ export function UpdatesPage() {
       privacy: jPrivacy,
       mentions: jMentions,
       mentionBackFrom: jMentionBackFrom,
+      reshareSource: jReshare,
     } = job;
     const expiresAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
     const bgPreset = STORY_BACKGROUNDS[0];
@@ -1584,9 +1655,10 @@ export function UpdatesPage() {
       const cleanMentions = sanitizeMentionSelection(jMentions);
       const effectivePrivacy = mergeMentionsIntoPrivacy(jPrivacy, cleanMentions.uids);
       const audienceFields = await buildAudienceFields(effectivePrivacy);
+      const isDirectReshare = Boolean(jReshare && !jVideo && jReshare.storyType === jType);
       const effectiveDuration =
-        jType === 'video' && jDuration > 0
-          ? Math.max(3, Math.min(MAX_STORY_VIDEO_SECONDS, Math.round(jDuration)))
+        jType === 'video' && (jDuration > 0 || jReshare?.durationSec)
+          ? Math.max(3, Math.min(MAX_STORY_VIDEO_SECONDS, Math.round(jDuration || jReshare?.durationSec || 7)))
           : 7;
 
       const payload: Record<string, unknown> = {
@@ -1597,10 +1669,10 @@ export function UpdatesPage() {
         authorPhotoURL: profile.photoURL || '',
         storyType: jType,
         text: jText.trim().slice(0, STORY_TEXT_MAX),
-        backgroundColor: bgPreset.solidColor,
-        gradient: bgPreset.id,
-        fontStyle: 'display',
-        mediaFilter: 'none',
+        backgroundColor: (isDirectReshare && jReshare?.backgroundColor) || bgPreset.solidColor,
+        gradient: (isDirectReshare && jReshare?.gradient) || bgPreset.id,
+        fontStyle: (isDirectReshare && jReshare?.fontStyle) || 'display',
+        mediaFilter: (isDirectReshare && jReshare?.mediaFilter) || 'none',
         textPosition: jType === 'text' ? 'center' : 'bottom',
         durationSec: effectiveDuration,
         audience: audienceFields.audience,
@@ -1610,9 +1682,34 @@ export function UpdatesPage() {
       if (audienceFields.allowedUids) payload.allowedUids = audienceFields.allowedUids;
       if (audienceFields.excludedUids) payload.excludedUids = audienceFields.excludedUids;
 
+      if (isDirectReshare && jReshare) {
+        payload.resharedFromStoryId = jReshare.storyId;
+        payload.resharedFromAuthorUid = jReshare.authorUid;
+        if (/^[a-zA-Z0-9_]{3,24}$/.test(jReshare.authorUsername)) {
+          payload.resharedFromAuthorUsername = jReshare.authorUsername;
+        }
+        payload.resharedFromAuthorDisplayName = (jReshare.authorDisplayName || jReshare.authorUsername).slice(0, 60);
+        if (jType === 'text') {
+          const origText = (jReshare.resharedText || jReshare.text || '').trim().slice(0, STORY_TEXT_MAX);
+          if (origText) payload.resharedText = origText;
+        }
+        if (jReshare.audioUrl) payload.audioUrl = jReshare.audioUrl;
+        if (jReshare.audioTitle) payload.audioTitle = jReshare.audioTitle;
+        if (jReshare.audioArtist) payload.audioArtist = jReshare.audioArtist;
+        if (typeof jReshare.audioStartSec === 'number') payload.audioStartSec = jReshare.audioStartSec;
+      }
+
       if (jType === 'image' && jImage) {
-        reportProgress(40, 'Publishing photo…');
+        reportProgress(40, isDirectReshare ? 'Sharing photo…' : 'Publishing photo…');
         payload.imageDataUrl = jImage;
+      }
+
+      if (jType === 'video' && isDirectReshare && jReshare?.videoUrl) {
+        reportProgress(70, 'Sharing video…');
+        payload.videoUrl = jReshare.videoUrl;
+        if (jReshare.mediaMimeType) payload.mediaMimeType = jReshare.mediaMimeType;
+        if (jReshare.storagePath) payload.storagePath = jReshare.storagePath;
+        if (jReshare.durationSec) payload.durationSec = jReshare.durationSec;
       }
 
       if (jType === 'video' && jVideo) {
@@ -1757,6 +1854,7 @@ export function UpdatesPage() {
               storyId,
               cleanMentions.uids,
               jMentionBackFrom?.authorUid || null,
+              isDirectReshare,
             );
           }
         } catch {
@@ -1851,17 +1949,23 @@ export function UpdatesPage() {
     if (!rl.allowed) {
       return setCreateError(rl.message || 'Too many updates posted recently. Please wait.');
     }
-    if (storyType === 'text' && !text.trim()) {
+    if (storyType === 'text' && !text.trim() && !reshareSource) {
       return setCreateError('Enter text for your update.');
     }
-    if (storyType === 'image' && !imageDataUrl) {
+    if (storyType === 'image' && !imageDataUrl && !reshareSource?.imageDataUrl) {
       return setCreateError('Select a photo to upload.');
     }
-    if (storyType === 'video' && !videoFile) {
+    if (storyType === 'video' && !videoFile && !reshareSource?.videoUrl) {
       return setCreateError('Select a video (MP4, WebM, or MOV) to upload.');
     }
 
     const storyId = generateSafeId('sty');
+    const activeReshare =
+      reshareSource &&
+      reshareSource.storyType === storyType &&
+      !(storyType === 'video' && videoFile)
+        ? reshareSource
+        : null;
     const localPreviewUrl =
       storyType === 'video' && videoFile ? URL.createObjectURL(videoFile) : null;
     if (localPreviewUrl) {
@@ -1872,16 +1976,23 @@ export function UpdatesPage() {
       storyId,
       storyType,
       text,
-      imageDataUrl,
+      imageDataUrl: imageDataUrl || activeReshare?.imageDataUrl || null,
       videoFile,
-      videoDurationSec,
+      videoDurationSec: videoDurationSec || activeReshare?.durationSec || 0,
       localPreviewUrl,
       privacy: composePrivacy,
       mentions: composeMentions,
       mentionBackFrom: mentionBackContext,
+      reshareSource: activeReshare,
       status: 'uploading',
-      progress: 6,
-      statusLabel: storyType === 'video' ? 'Uploading video…' : storyType === 'image' ? 'Uploading photo…' : 'Publishing…',
+      progress: activeReshare ? 65 : 6,
+      statusLabel: activeReshare
+        ? 'Adding to your update…'
+        : storyType === 'video'
+          ? 'Uploading video…'
+          : storyType === 'image'
+            ? 'Uploading photo…'
+            : 'Publishing…',
       createdAtMs: Date.now(),
     };
 
@@ -1897,12 +2008,14 @@ export function UpdatesPage() {
     if (story.authorUid !== uid) return;
     try {
       await deleteDoc(doc(db, 'stories', story.storyId));
-      // Hard delete from Firebase RTDB, Supabase PostgreSQL, and Supabase Storage (`haxchat-media`)
+      // Hard delete from Firebase RTDB, Supabase PostgreSQL, and Supabase Storage (`haxchat-media`).
+      // Never delete the original author's storage file when deleting a reshared update.
+      const isReshare = Boolean(story.resharedFromStoryId);
       void hardDeleteUpdate({
         updateId: story.storyId,
-        mediaPath: story.storagePath,
+        mediaPath: isReshare ? undefined : story.storagePath,
       });
-      if (story.audioStoragePath) {
+      if (!isReshare && story.audioStoragePath) {
         void hardDeleteMedia(story.audioStoragePath);
       }
       setOptimisticStories((prev) => prev.filter((s) => s.storyId !== story.storyId));
@@ -2086,9 +2199,15 @@ export function UpdatesPage() {
                 Mentioned you
               </span>
             )}
-            {s.text && (
+            {s.resharedFromAuthorUsername && (
+              <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-semibold text-white/90 backdrop-blur-sm">
+                <Repeat2 className="h-2.5 w-2.5 shrink-0 text-[#39E879]" aria-hidden="true" />
+                <span className="truncate">From @{s.resharedFromAuthorUsername}</span>
+              </span>
+            )}
+            {(s.text || s.resharedText) && (
               <p className={`line-clamp-3 text-sm leading-snug drop-shadow ${s.storyType === 'text' ? fontCls : 'font-medium'}`}>
-                {s.text}
+                {s.text || s.resharedText}
               </p>
             )}
             {s.audioTitle && (
@@ -2603,7 +2722,11 @@ export function UpdatesPage() {
             aria-label={storyType === 'image' ? 'Photo Update Preview' : storyType === 'video' ? 'Video Update Preview' : 'Text Update'}
             style={
               storyType === 'text'
-                ? { background: STORY_BACKGROUNDS[0].backgroundCss }
+                ? {
+                    background: reshareSource
+                      ? getStoryBackgroundStyle(reshareSource.gradient, reshareSource.backgroundColor)
+                      : STORY_BACKGROUNDS[0].backgroundCss,
+                  }
                 : undefined
             }
             className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-black text-white sm:h-[90dvh] sm:max-h-[760px] sm:max-w-[420px] sm:rounded-3xl sm:border sm:border-white/15 sm:shadow-2xl"
@@ -2787,9 +2910,21 @@ export function UpdatesPage() {
                 </button>
                 <div className="min-w-0">
                   <p className="truncate font-display text-sm font-bold leading-tight text-white drop-shadow">
-                    {storyType === 'image' ? 'Photo Update' : storyType === 'video' ? 'Video Update' : 'Text Update'}
+                    {reshareSource
+                      ? 'Add to Your Update'
+                      : storyType === 'image'
+                        ? 'Photo Update'
+                        : storyType === 'video'
+                          ? 'Video Update'
+                          : 'Text Update'}
                   </p>
-                  {storyType === 'video' && videoFile && (
+                  {reshareSource && (
+                    <p className="flex items-center gap-1 truncate text-[11px] font-semibold text-[#39E879] drop-shadow">
+                      <Repeat2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">From @{reshareSource.authorUsername}</span>
+                    </p>
+                  )}
+                  {!reshareSource && storyType === 'video' && videoFile && (
                     <p className="flex items-center gap-1.5 truncate font-mono-tabular text-[11px] text-white/80 drop-shadow">
                       <span>{formatFileSize(videoFile.size)}</span>
                       {videoDurationSec > 0 && <span>· {formatClipDuration(videoDurationSec)}</span>}
@@ -2853,13 +2988,30 @@ export function UpdatesPage() {
               </div>
             </div>
 
-            {/* Center Area: Text composer OR live caption preview floating on media */}
+            {/* Center Area: Text composer, Instagram-style reshared card, OR live caption preview floating on media */}
             <div className="relative z-10 flex flex-1 flex-col justify-center px-6">
-              {storyType === 'text' ? (
+              {reshareSource && storyType === 'text' ? (
+                <div className="space-y-4 text-center">
+                  <div className="mx-auto max-w-xs rounded-2xl border border-white/25 bg-black/35 p-4 backdrop-blur-md">
+                    <p className="mb-2 inline-flex items-center gap-1 text-[11px] font-bold text-[#39E879]">
+                      <Repeat2 className="h-3 w-3" aria-hidden="true" />
+                      @{reshareSource.authorUsername}
+                    </p>
+                    <p className={`${getStoryFontClass(reshareSource.fontStyle)} text-xl leading-snug text-white`}>
+                      {reshareSource.resharedText || reshareSource.text}
+                    </p>
+                  </div>
+                  {text.trim() && (
+                    <p className="inline-block max-w-full rounded-xl bg-black/55 px-4 py-2 text-sm font-medium leading-snug text-white backdrop-blur-sm">
+                      {text}
+                    </p>
+                  )}
+                </div>
+              ) : storyType === 'text' ? (
                 <textarea
                   value={text}
                   onChange={(e) => setText(e.target.value)}
-                  placeholder="Type your update…"
+                  placeholder="Type your update… (type @ to mention privately)"
                   maxLength={STORY_TEXT_MAX}
                   rows={5}
                   autoFocus
@@ -2876,6 +3028,31 @@ export function UpdatesPage() {
 
             {/* Floating Bottom Controls (WhatsApp / Instagram Status style) */}
             <div className="relative z-10 space-y-2.5 px-3.5 pb-safe pb-4 sm:px-4">
+              {composerToast && (
+                <div className="mx-auto w-fit rounded-full bg-[#39E879] px-3 py-1 text-[11px] font-bold text-[#080D0B] shadow-lg">
+                  {composerToast}
+                </div>
+              )}
+
+              {inlineMentionSuggestions.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-white/20 bg-black/80 p-2 backdrop-blur-md">
+                  <span className="shrink-0 pl-1 text-[10px] font-semibold uppercase tracking-wide text-white/60">
+                    Tag privately:
+                  </span>
+                  {inlineMentionSuggestions.map((person) => (
+                    <button
+                      key={person.uid}
+                      type="button"
+                      onClick={() => handlePickInlineMention(person)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#39E879]/40 bg-[#39E879]/15 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-[#39E879]/30"
+                    >
+                      <Avatar name={resolveName(person.uid, person.displayName)} photoURL={person.photoURL} size="xs" />
+                      <span>@{person.username}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {createError && (
                 <p role="alert" className="rounded-xl border border-rose-400/35 bg-rose-950/85 px-3.5 py-2.5 text-xs leading-relaxed text-rose-100 backdrop-blur-md">
                   {createError}
@@ -2897,12 +3074,12 @@ export function UpdatesPage() {
                 </div>
               )}
 
-              {storyType !== 'text' && (
+              {(storyType !== 'text' || reshareSource) && (
                 <input
                   type="text"
                   value={text}
                   onChange={(e) => setText(e.target.value)}
-                  placeholder="Add a caption…"
+                  placeholder={reshareSource ? 'Add a reply note… (optional, @ to tag)' : 'Add a caption… (@ to tag privately)'}
                   maxLength={STORY_TEXT_MAX}
                   className="min-h-[46px] w-full rounded-full border border-white/25 bg-black/55 px-4 text-sm text-white placeholder:text-white/65 backdrop-blur-md focus:border-[#39E879] focus:outline-none"
                 />
@@ -3387,6 +3564,12 @@ export function UpdatesPage() {
                 </div>
               </div>
 
+              {activeStory.resharedFromAuthorUsername && (
+                <div className="mt-2.5 inline-flex max-w-full items-center gap-1.5 rounded-full border border-white/20 bg-black/55 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-md">
+                  <Repeat2 className="h-3 w-3 shrink-0 text-[#39E879]" aria-hidden="true" />
+                  <span className="truncate">From @{activeStory.resharedFromAuthorUsername}</span>
+                </div>
+              )}
               {activeStory.audioUrl && (
                 <div className="mt-2.5 inline-flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-black/45 px-3 py-1 text-[11px] text-white backdrop-blur-md">
                   <Music className="h-3 w-3 shrink-0 text-[#39E879]" />
@@ -3398,15 +3581,28 @@ export function UpdatesPage() {
               )}
             </div>
 
-            {/* Body: Sticker + Styled Text Overlay */}
+            {/* Body: Sticker + Reshared Text Card + Styled Text Overlay */}
             <div className={`pointer-events-none relative z-10 flex flex-1 flex-col items-center px-6 text-center text-white ${viewerTextAlignClass}`}>
               {activeStory.sticker && (
                 <span className="mb-3 text-5xl drop-shadow-lg">{activeStory.sticker}</span>
               )}
+              {activeStory.storyType === 'text' && activeStory.resharedText && (
+                <div className="mb-3 w-full max-w-xs rounded-2xl border border-white/25 bg-black/35 p-4 backdrop-blur-md">
+                  {activeStory.resharedFromAuthorUsername && (
+                    <p className="mb-1.5 inline-flex items-center gap-1 text-[11px] font-bold text-[#39E879]">
+                      <Repeat2 className="h-3 w-3" aria-hidden="true" />
+                      @{activeStory.resharedFromAuthorUsername}
+                    </p>
+                  )}
+                  <p className={`${getStoryFontClass(activeStory.fontStyle)} text-xl leading-snug text-white`}>
+                    <LinkifiedText text={activeStory.resharedText} variant="story" />
+                  </p>
+                </div>
+              )}
               {activeStory.text && (
                 <p
                   className={`${getStoryFontClass(activeStory.fontStyle)} ${
-                    activeStory.storyType === 'text'
+                    activeStory.storyType === 'text' && !activeStory.resharedText
                       ? 'text-2xl leading-snug drop-shadow'
                       : 'rounded-xl bg-black/55 px-3.5 py-2 text-sm backdrop-blur-sm'
                   }`}
@@ -3504,10 +3700,10 @@ export function UpdatesPage() {
                     <button
                       type="button"
                       onClick={() => handleStartMentionBack(activeStory)}
-                      className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#39E879]/55 bg-[#39E879]/20 px-4 text-xs font-bold text-[#39E879] backdrop-blur-md transition hover:bg-[#39E879]/30"
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#39E879]/65 bg-[#39E879]/25 px-4 text-xs font-bold text-[#39E879] shadow-lg backdrop-blur-md transition hover:bg-[#39E879]/35"
                     >
                       <Repeat2 className="h-4 w-4" aria-hidden="true" />
-                      Mention @{activeStory.authorUsername} back
+                      Add this to your update
                     </button>
                   )}
                   <div className="flex items-center justify-between gap-1 rounded-full bg-black/45 px-2.5 py-1.5 backdrop-blur-sm">

@@ -333,6 +333,11 @@ export interface Story {
   excludedUids?: string[];
   mentionedUids?: string[];
   mentionedUsernames?: string[];
+  resharedFromStoryId?: string;
+  resharedFromAuthorUid?: string;
+  resharedFromAuthorUsername?: string;
+  resharedFromAuthorDisplayName?: string;
+  resharedText?: string;
   expiresAt: Timestamp | null;
   createdAt: Timestamp | null;
 }

@@ -423,7 +423,7 @@ service cloud.firestore {
 
     function isValidStory(data, storyId) {
       return data.keys().hasAll(['storyId', 'authorUid', 'authorUsername', 'authorDisplayName', 'storyType', 'audience', 'expiresAt', 'createdAt'])
-        && data.keys().hasOnly(['storyId', 'authorUid', 'authorUsername', 'authorDisplayName', 'authorPhotoURL', 'storyType', 'text', 'backgroundColor', 'imageDataUrl', 'videoUrl', 'mediaMimeType', 'storagePath', 'gradient', 'fontStyle', 'mediaFilter', 'sticker', 'textPosition', 'audioUrl', 'audioTitle', 'audioArtist', 'audioStoragePath', 'audioStartSec', 'durationSec', 'audience', 'allowedUids', 'excludedUids', 'mentionedUids', 'mentionedUsernames', 'expiresAt', 'createdAt'])
+        && data.keys().hasOnly(['storyId', 'authorUid', 'authorUsername', 'authorDisplayName', 'authorPhotoURL', 'storyType', 'text', 'backgroundColor', 'imageDataUrl', 'videoUrl', 'mediaMimeType', 'storagePath', 'gradient', 'fontStyle', 'mediaFilter', 'sticker', 'textPosition', 'audioUrl', 'audioTitle', 'audioArtist', 'audioStoragePath', 'audioStartSec', 'durationSec', 'audience', 'allowedUids', 'excludedUids', 'mentionedUids', 'mentionedUsernames', 'resharedFromStoryId', 'resharedFromAuthorUid', 'resharedFromAuthorUsername', 'resharedFromAuthorDisplayName', 'resharedText', 'expiresAt', 'createdAt'])
         && data.storyId == storyId
         && isValidId(data.authorUid)
         && isValidUsername(data.authorUsername)
@@ -452,6 +452,11 @@ service cloud.firestore {
         && isValidUidList(data, 'excludedUids', 100)
         && isValidUidList(data, 'mentionedUids', 20)
         && isValidUsernameList(data, 'mentionedUsernames', 20)
+        && isOptionalString(data, 'resharedFromStoryId', 128)
+        && isOptionalString(data, 'resharedFromAuthorUid', 128)
+        && (!('resharedFromAuthorUsername' in data) || isValidUsername(data.resharedFromAuthorUsername))
+        && isOptionalString(data, 'resharedFromAuthorDisplayName', 60)
+        && isOptionalString(data, 'resharedText', 500)
         && (data.audience != 'only' || ('allowedUids' in data && data.allowedUids is list && data.allowedUids.size() >= 1))
         && (data.audience != 'except' || ('allowedUids' in data && data.allowedUids is list && 'excludedUids' in data && data.excludedUids is list))
         && data.expiresAt is timestamp
