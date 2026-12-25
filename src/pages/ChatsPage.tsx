@@ -216,6 +216,7 @@ export function ChatsPage() {
   const [peerProfile, setPeerProfile] = useState<UserPublicProfile | null>(null);
   const [peerState, setPeerState] = useState<ParticipantState | null>(null);
   const [isBlocked, setIsBlocked] = useState(false);
+  const [blockedUidSet, setBlockedUidSet] = useState<Set<string>>(() => new Set());
   const [showUnblockedBanner, setShowUnblockedBanner] = useState(false);
   const [requestBusy, setRequestBusy] = useState(false);
 
@@ -232,6 +233,7 @@ export function ChatsPage() {
   const [stagedFiles, setStagedFiles] = useState<StagedAttachment[]>([]);
   const [lightboxMedia, setLightboxMedia] = useState<{ url: string; name: string } | null>(null);
   const uploadHandlesRef = useRef<Map<string, ActiveUploadHandle>>(new Map());
+  const reconciledDeletedRef = useRef<Set<string>>(new Set());
 
   // Live Help & Support thread shown directly in Chats list
   const [supportThread, setSupportThread] = useState<SupportThread | null>(null);
@@ -242,6 +244,7 @@ export function ChatsPage() {
   const [wallpaper, setWallpaper] = useState<ChatWallpaperSetting>(() => getChatWallpaper());
   const [hasPerChatWp, setHasPerChatWp] = useState(false);
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
+  const [wallpaperTargetChat, setWallpaperTargetChat] = useState<UserChatMeta | null>(null);
   const wallpaperFileRef = useRef<HTMLInputElement>(null);
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [locBusy, setLocBusy] = useState(false);
@@ -254,6 +257,7 @@ export function ChatsPage() {
   const [activeMsgMenu, setActiveMsgMenu] = useState<string | null>(null);
   const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
   const [showReportModal, setShowReportModal] = useState(false);
+  const [reportTargetChat, setReportTargetChat] = useState<UserChatMeta | null>(null);
   const [reportReason, setReportReason] = useState('Harassment or spam');
   const [reportDetails, setReportDetails] = useState('');
   const [toast, setToast] = useState<string | null>(null);
@@ -326,6 +330,24 @@ export function ChatsPage() {
           next[data.conversationId || d.id] = data;
         });
         setConvMap(next);
+      },
+      () => {},
+    );
+    return unsub;
+  }, [uid]);
+
+  // Keep blocked users set synced so both active chat & row profile modals reflect accurate block state
+  useEffect(() => {
+    if (!uid) {
+      setBlockedUidSet(new Set());
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'users', uid, 'blocks'), limit(200)),
+      (snap) => {
+        const next = new Set<string>();
+        snap.docs.forEach((d) => next.add(d.id));
+        setBlockedUidSet(next);
       },
       () => {},
     );
@@ -1303,6 +1325,8 @@ export function ChatsPage() {
     return (
       t === 'this message was deleted.' ||
       t === 'this message was deleted' ||
+      t === 'this message was deleted by the sender' ||
+      t === 'this message was deleted by the sender.' ||
       t === '🚫 this message was deleted' ||
       t === '🚫 this message was deleted.' ||
       t === 'message deleted'
@@ -1324,10 +1348,21 @@ export function ChatsPage() {
     if (!activeConvId || msg.senderId !== uid) return;
     setActiveMsgMenu(null);
     const lastMsg = messages[messages.length - 1];
+    const trimmedOrig = (msg.text || '').trim().slice(0, 180);
+    const matchesCurrentPreview = Boolean(
+      trimmedOrig && activeChat?.lastMessageText?.trim() === trimmedOrig,
+    );
     const isLastMessage =
       !lastMsg ||
       lastMsg.messageId === msg.messageId ||
-      (lastMsg.createdAt?.toMillis() ?? 0) <= (msg.createdAt?.toMillis() ?? 0);
+      (lastMsg.createdAt?.toMillis() ?? 0) <= (msg.createdAt?.toMillis() ?? 0) ||
+      matchesCurrentPreview;
+    const previewUpdate = {
+      lastMessageText: DELETED_PREVIEW_TEXT,
+      lastMessageSenderId: uid,
+      lastMessageType: 'text' as const,
+      updatedAt: serverTimestamp(),
+    };
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'conversations', activeConvId, 'messages', msg.messageId), {
@@ -1337,19 +1372,37 @@ export function ChatsPage() {
         updatedAt: serverTimestamp(),
       });
       if (isLastMessage) {
-        const previewUpdate = {
-          lastMessageText: DELETED_PREVIEW_TEXT,
-          lastMessageSenderId: uid,
-          lastMessageType: 'text' as const,
-          updatedAt: serverTimestamp(),
-        };
         batch.update(doc(db, 'conversations', activeConvId), previewUpdate);
         batch.update(doc(db, 'users', uid, 'chats', activeConvId), previewUpdate);
         if (activeChat?.peerUid) {
           batch.update(doc(db, 'users', activeChat.peerUid, 'chats', activeConvId), previewUpdate);
         }
       }
-      await batch.commit();
+      try {
+        await batch.commit();
+      } catch (batchErr) {
+        const code =
+          typeof batchErr === 'object' && batchErr !== null && 'code' in batchErr
+            ? String((batchErr as { code?: unknown }).code)
+            : '';
+        // If peer deleted their inbox row, still update message, conversation & own preview cleanly
+        if (code === 'not-found') {
+          const fallback = writeBatch(db);
+          fallback.update(doc(db, 'conversations', activeConvId, 'messages', msg.messageId), {
+            text: 'This message was deleted.',
+            deleted: true,
+            attachment: null,
+            updatedAt: serverTimestamp(),
+          });
+          if (isLastMessage) {
+            fallback.update(doc(db, 'conversations', activeConvId), previewUpdate);
+            fallback.update(doc(db, 'users', uid, 'chats', activeConvId), previewUpdate);
+          }
+          await fallback.commit();
+        } else {
+          throw batchErr;
+        }
+      }
       // Immediately update local thread & chat list cache so preview never shows deleted text
       setMessages((prev) =>
         prev.map((m) =>
@@ -1365,8 +1418,21 @@ export function ChatsPage() {
               ? { ...c, lastMessageText: DELETED_PREVIEW_TEXT, lastMessageSenderId: uid, lastMessageType: 'text' as const }
               : c,
           );
-          if (uid) setCached(`chats_list_${uid}`, next);
+          if (uid) setCached(`recent_chats:${uid}`, next);
           return next;
+        });
+        setConvMap((prev) => {
+          const existing = prev[activeConvId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [activeConvId]: {
+              ...existing,
+              lastMessageText: DELETED_PREVIEW_TEXT,
+              lastMessageSenderId: uid,
+              lastMessageType: 'text',
+            },
+          };
         });
       }
       notify('Message deleted for everyone');
@@ -1410,7 +1476,7 @@ export function ChatsPage() {
                 }
               : c,
           );
-          setCached(`chats_list_${uid}`, next);
+          setCached(`recent_chats:${uid}`, next);
           return next;
         });
       }
@@ -1458,60 +1524,81 @@ export function ChatsPage() {
     );
   };
 
-  const toggleChatFlag = async (flag: 'pinned' | 'archived' | 'muted') => {
-    if (!activeConvId || !activeChat || !uid) return;
+  const toggleChatFlagFor = async (target: UserChatMeta, flag: 'pinned' | 'archived' | 'muted') => {
+    if (!uid) return;
     setShowChatMenu(false);
     try {
-      await updateDoc(doc(db, 'users', uid, 'chats', activeConvId), {
-        [flag]: !activeChat[flag],
+      await updateDoc(doc(db, 'users', uid, 'chats', target.conversationId), {
+        [flag]: !target[flag],
         updatedAt: serverTimestamp(),
       });
-      notify(`Conversation ${!activeChat[flag] ? flag : `un${flag}`}`);
+      notify(`Conversation ${!target[flag] ? flag : `un${flag}`}`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/chats/${activeConvId}`);
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/chats/${target.conversationId}`);
+    }
+  };
+
+  const toggleChatFlag = async (flag: 'pinned' | 'archived' | 'muted') => {
+    if (!activeChat) return;
+    await toggleChatFlagFor(activeChat, flag);
+  };
+
+  const toggleBlockFor = async (target: UserChatMeta) => {
+    if (!uid) return;
+    setShowChatMenu(false);
+    const ref = doc(db, 'users', uid, 'blocks', target.peerUid);
+    const currentlyBlocked =
+      blockedUidSet.has(target.peerUid) || (activeChat?.peerUid === target.peerUid && isBlocked);
+    try {
+      if (currentlyBlocked) {
+        await deleteDoc(ref);
+        if (activeChat?.peerUid === target.peerUid) setShowUnblockedBanner(true);
+        notify(`Unblocked @${target.peerUsername}`);
+      } else {
+        if (activeChat?.peerUid === target.peerUid) setShowUnblockedBanner(false);
+        await setDoc(ref, {
+          blockerUid: uid,
+          blockedUid: target.peerUid,
+          blockedUsername: target.peerUsername,
+          createdAt: serverTimestamp(),
+        });
+        notify(`Blocked @${target.peerUsername}`);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${uid}/blocks/${target.peerUid}`);
     }
   };
 
   const toggleBlock = async () => {
-    if (!activeChat || !uid) return;
-    setShowChatMenu(false);
-    const ref = doc(db, 'users', uid, 'blocks', activeChat.peerUid);
-    try {
-      if (isBlocked) {
-        await deleteDoc(ref);
-        setShowUnblockedBanner(true);
-        notify(`Unblocked @${activeChat.peerUsername}`);
-      } else {
-        setShowUnblockedBanner(false);
-        await setDoc(ref, {
-          blockerUid: uid,
-          blockedUid: activeChat.peerUid,
-          blockedUsername: activeChat.peerUsername,
-          createdAt: serverTimestamp(),
-        });
-        notify(`Blocked @${activeChat.peerUsername}`);
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `users/${uid}/blocks/${activeChat.peerUid}`);
-    }
+    if (!activeChat) return;
+    await toggleBlockFor(activeChat);
+  };
+
+  const openWallpaperForChat = (target: UserChatMeta) => {
+    setWallpaperTargetChat(target);
+    setWallpaper(getChatWallpaper(target.conversationId));
+    setHasPerChatWp(hasCustomChatWallpaper(target.conversationId));
+    setShowWallpaperModal(true);
   };
 
   const submitReport = async (e: FormEvent) => {
     e.preventDefault();
-    if (!activeChat || !uid) return;
+    const target = reportTargetChat || activeChat;
+    if (!target || !uid) return;
     const reportId = generateSafeId('rep');
     try {
       await setDoc(doc(db, 'reports', reportId), {
         reportId,
         reporterUid: uid,
         targetType: 'user',
-        targetId: activeChat.peerUid,
+        targetId: target.peerUid,
         reason: reportReason.slice(0, 80),
         details: reportDetails.trim().slice(0, 1000),
         status: 'open',
         createdAt: serverTimestamp(),
       });
       setShowReportModal(false);
+      setReportTargetChat(null);
       setReportDetails('');
       notify('Report submitted confidentially.');
     } catch (err) {
@@ -1592,6 +1679,42 @@ export function ChatsPage() {
       return true;
     });
   }, [messages, activeChat?.hiddenMessageIds, clearedAtMs]);
+
+  // Retroactively scrub stale lastMessageText if the latest visible message is already deleted
+  useEffect(() => {
+    if (loadingMessages || !uid || !activeConvId || !activeChat || visibleMessages.length === 0) return;
+    const latestVisible = visibleMessages[visibleMessages.length - 1];
+    if (!latestVisible.deleted) return;
+    if (isDeletedPreview(activeChat.lastMessageText)) return;
+
+    const reconKey = `${activeConvId}:${latestVisible.messageId}:${activeChat.lastMessageText || ''}`;
+    if (reconciledDeletedRef.current.has(reconKey)) return;
+    reconciledDeletedRef.current.add(reconKey);
+
+    setChats((prev) => {
+      const next = prev.map((c) =>
+        c.conversationId === activeConvId
+          ? { ...c, lastMessageText: DELETED_PREVIEW_TEXT, lastMessageType: 'text' as const }
+          : c,
+      );
+      setCached(`recent_chats:${uid}`, next);
+      return next;
+    });
+
+    void updateDoc(doc(db, 'users', uid, 'chats', activeConvId), {
+      lastMessageText: DELETED_PREVIEW_TEXT,
+      lastMessageType: 'text',
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+
+    if (activeConv && !isDeletedPreview(activeConv.lastMessageText)) {
+      void updateDoc(doc(db, 'conversations', activeConvId), {
+        lastMessageText: DELETED_PREVIEW_TEXT,
+        lastMessageType: 'text',
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  }, [loadingMessages, uid, activeConvId, activeChat, activeConv, visibleMessages]);
 
   const peerReadMs = peerState?.lastReadAt?.toMillis() ?? 0;
   const peerDeliveredMs = peerState?.lastDeliveredAt?.toMillis() ?? 0;
@@ -1823,6 +1946,7 @@ export function ChatsPage() {
 
   const handleWallpaperUpload = (file: File | undefined) => {
     if (!file) return;
+    const targetConvId = wallpaperTargetChat?.conversationId || activeConvId || undefined;
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
@@ -1839,10 +1963,15 @@ export function ChatsPage() {
           presetId: 'custom',
           customDataUrl: canvas.toDataURL('image/jpeg', 0.65),
         };
-        const saved = setChatWallpaper(next, activeConvId || undefined);
+        const saved = setChatWallpaper(next, targetConvId);
         if (saved) {
-          setWallpaper(next);
-          if (activeConvId) setHasPerChatWp(true);
+          if (!targetConvId || targetConvId === activeConvId) {
+            setWallpaper(next);
+            if (targetConvId) setHasPerChatWp(true);
+          } else {
+            setWallpaper(next);
+            setHasPerChatWp(true);
+          }
           notify('Wallpaper updated for this chat!');
         } else {
           notify('Storage is full — try a smaller photo or a preset wallpaper.');
@@ -2255,16 +2384,24 @@ export function ChatsPage() {
                         <div className="mt-0.5 flex items-center justify-between gap-2">
                           {hideLockedPreview ? (
                             <p className="truncate text-xs text-[var(--text-muted)]">Locked chat</p>
-                          ) : isDeletedPreview(c.lastMessageText) ? (
-                            <p className="flex min-w-0 items-center gap-1 truncate text-xs italic text-[#8899A6]">
-                              <Ban className="h-3.5 w-3.5 shrink-0 text-[#8899A6]" aria-hidden="true" />
-                              <span className="truncate">This message was deleted</span>
-                            </p>
-                          ) : (
-                            <p className="truncate text-xs text-[var(--text-muted)]">
-                              {c.lastMessageText || `@${c.peerUsername}`}
-                            </p>
-                          )}
+                          ) : (() => {
+                            const convRow = convMap[c.conversationId];
+                            const showDeleted =
+                              isDeletedPreview(c.lastMessageText) ||
+                              (isDeletedPreview(convRow?.lastMessageText) &&
+                                (!c.lastMessageText || c.lastMessageSenderId === convRow?.lastMessageSenderId) &&
+                                (convRow?.updatedAt?.toMillis() ?? 0) >= (c.updatedAt?.toMillis() ?? 0) - 10_000);
+                            return showDeleted ? (
+                              <p className="flex min-w-0 items-center gap-1 truncate text-xs italic text-[#8899A6]">
+                                <Ban className="h-3.5 w-3.5 shrink-0 text-[#8899A6]" aria-hidden="true" />
+                                <span className="truncate">This message was deleted</span>
+                              </p>
+                            ) : (
+                              <p className="truncate text-xs text-[var(--text-muted)]">
+                                {c.lastMessageText || `@${c.peerUsername}`}
+                              </p>
+                            );
+                          })()}
                           <span className="flex shrink-0 items-center gap-1.5">
                             {isRowLocked && (
                               <Lock className="h-3 w-3 text-[var(--accent)]" aria-label="Locked" />
@@ -3187,12 +3324,14 @@ export function ChatsPage() {
       />
 
       {/* Report Modal */}
-      {showReportModal && activeChat && (
+      {showReportModal && (reportTargetChat || activeChat) && (() => {
+        const repTarget = reportTargetChat || activeChat!;
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <form onSubmit={submitReport} role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold">Report @{activeChat.peerUsername}</h2>
-              <button type="button" onClick={() => setShowReportModal(false)} aria-label="Close" className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]">
+              <h2 className="font-display text-lg font-bold">Report @{repTarget.peerUsername}</h2>
+              <button type="button" onClick={() => { setShowReportModal(false); setReportTargetChat(null); }} aria-label="Close" className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -3222,12 +3361,13 @@ export function ChatsPage() {
               />
             </div>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowReportModal(false)} className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-sm font-medium">Cancel</button>
+              <button type="button" onClick={() => { setShowReportModal(false); setReportTargetChat(null); }} className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-sm font-medium">Cancel</button>
               <button type="submit" className="min-h-[40px] rounded-xl bg-[var(--danger)] px-4 text-sm font-semibold text-white">Submit Report</button>
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
 
       <VoiceRecorderModal
         open={voiceModalOpen}
@@ -3309,7 +3449,7 @@ export function ChatsPage() {
           requestState={getRowRequestState(activeChat.conversationId)}
           isLocked={activeChatIsLocked}
           isMuted={Boolean(activeChat.muted)}
-          isBlocked={isBlocked}
+          isBlocked={isBlocked || blockedUidSet.has(activeChat.peerUid)}
           disappearingTimer={disappearingMap[activeChat.conversationId] || 'off'}
           messages={visibleMessages}
           onClose={() => setShowPeerProfile(false)}
@@ -3317,11 +3457,15 @@ export function ChatsPage() {
           onVideoCall={() => handleCallNavigation('video')}
           onAcceptRequest={() => void handleAcceptRequest(activeChat)}
           onResendRequest={() => void handleResendRequest(activeChat)}
+          onOpenWallpaper={() => openWallpaperForChat(activeChat)}
           onToggleLock={() => handleToggleRowLock(activeChat)}
           onToggleMute={() => void toggleChatFlag('muted')}
           onToggleBlock={() => void toggleBlock()}
           onChangeDisappearing={(dur) => handleSetDisappearing(activeChat.conversationId, dur)}
-          onReportUser={() => setShowReportModal(true)}
+          onReportUser={() => {
+            setReportTargetChat(activeChat);
+            setShowReportModal(true);
+          }}
           onOpenGroup={(communityId) => navigate(`/app/communities/${communityId}`)}
           onDeleteChat={() => setDeleteChatTarget(activeChat)}
         />
@@ -3331,16 +3475,29 @@ export function ChatsPage() {
       {rowProfileChat && (
         <UserProfileModal
           uid={rowProfileChat.peerUid}
+          currentUid={uid}
           fallbackName={resolveName(rowProfileChat.peerUid, rowProfileChat.peerDisplayName)}
           fallbackUsername={rowProfileChat.peerUsername}
           fallbackPhotoURL={rowProfileChat.peerPhotoURL}
           requestState={getRowRequestState(rowProfileChat.conversationId)}
           isLocked={isChatLocked(rowProfileChat.conversationId)}
+          isMuted={Boolean(rowProfileChat.muted)}
+          isBlocked={blockedUidSet.has(rowProfileChat.peerUid)}
+          disappearingTimer={disappearingMap[rowProfileChat.conversationId] || 'off'}
           onClose={() => setRowProfileChat(null)}
           onMessage={() => navigate(`/app/chats/${rowProfileChat.conversationId}`)}
           onAcceptRequest={() => void handleAcceptRequest(rowProfileChat)}
           onResendRequest={() => void handleResendRequest(rowProfileChat)}
+          onOpenWallpaper={() => openWallpaperForChat(rowProfileChat)}
           onToggleLock={() => handleToggleRowLock(rowProfileChat)}
+          onToggleMute={() => void toggleChatFlagFor(rowProfileChat, 'muted')}
+          onToggleBlock={() => void toggleBlockFor(rowProfileChat)}
+          onChangeDisappearing={(dur) => handleSetDisappearing(rowProfileChat.conversationId, dur)}
+          onReportUser={() => {
+            setReportTargetChat(rowProfileChat);
+            setShowReportModal(true);
+          }}
+          onOpenGroup={(communityId) => navigate(`/app/communities/${communityId}`)}
           onDeleteChat={() => setDeleteChatTarget(rowProfileChat)}
         />
       )}
@@ -3589,10 +3746,19 @@ export function ChatsPage() {
       )}
 
       {/* Per-Chat Wallpaper Picker Modal */}
-      {showWallpaperModal && (
+      {showWallpaperModal && (() => {
+        const wpChat = wallpaperTargetChat || activeChat;
+        const wpConvId = wpChat?.conversationId || activeConvId || undefined;
+        const closeWpModal = () => {
+          setShowWallpaperModal(false);
+          setWallpaperTargetChat(null);
+          setWallpaper(getChatWallpaper(activeConvId));
+          setHasPerChatWp(activeConvId ? hasCustomChatWallpaper(activeConvId) : false);
+        };
+        return (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onClick={() => setShowWallpaperModal(false)}
+          onClick={closeWpModal}
         >
           <div
             role="dialog"
@@ -3606,7 +3772,7 @@ export function ChatsPage() {
                 <h3 className="flex items-center gap-2 font-display text-lg font-bold">
                   <Palette className="h-5 w-5 shrink-0 text-[var(--accent)]" />
                   <span className="truncate">
-                    {activeChat ? `Wallpaper: ${activeChat.peerDisplayName}` : 'Chat Wallpaper'}
+                    {wpChat ? `Wallpaper: ${resolveName(wpChat.peerUid, wpChat.peerDisplayName)}` : 'Chat Wallpaper'}
                   </span>
                 </h3>
                 <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
@@ -3617,7 +3783,7 @@ export function ChatsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setShowWallpaperModal(false)}
+                onClick={closeWpModal}
                 aria-label="Close"
                 className="rounded-lg p-1.5 hover:bg-[var(--surface-2)]"
               >
@@ -3633,9 +3799,9 @@ export function ChatsPage() {
                     type="button"
                     onClick={() => {
                       const next: ChatWallpaperSetting = { presetId: wp.id };
-                      setChatWallpaper(next, activeConvId || undefined);
+                      setChatWallpaper(next, wpConvId);
                       setWallpaper(next);
-                      if (activeConvId) setHasPerChatWp(true);
+                      if (wpConvId) setHasPerChatWp(true);
                       notify(`Set ${wp.name} for this chat`);
                     }}
                     className={`overflow-hidden rounded-xl border text-left transition ${
@@ -3673,8 +3839,8 @@ export function ChatsPage() {
               value={wallpaper}
               onChange={(next) => {
                 setWallpaper(next);
-                setChatWallpaper(next, activeConvId || undefined);
-                if (activeConvId) setHasPerChatWp(true);
+                setChatWallpaper(next, wpConvId);
+                if (wpConvId) setHasPerChatWp(true);
               }}
             />
 
@@ -3689,11 +3855,11 @@ export function ChatsPage() {
               >
                 Apply to All Chats
               </button>
-              {hasPerChatWp && activeConvId && (
+              {hasPerChatWp && wpConvId && (
                 <button
                   type="button"
                   onClick={() => {
-                    resetChatWallpaper(activeConvId);
+                    resetChatWallpaper(wpConvId);
                     setHasPerChatWp(false);
                     setWallpaper(getChatWallpaper());
                     notify('Reset this chat to default wallpaper.');
@@ -3706,7 +3872,8 @@ export function ChatsPage() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Rename Contact Modal (local alias) */}
       {showRenameModal && activeChat && (

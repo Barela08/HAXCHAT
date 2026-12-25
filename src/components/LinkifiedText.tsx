@@ -97,6 +97,9 @@ function InviteLinkCard({ invite, outgoing }: { invite: HaxchatInviteTarget; out
 
   useEffect(() => {
     let cancelled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (!cancelled) setLoaded(true);
+    }, 3500);
     const load = async () => {
       try {
         // 1. Try groupInvites/{code} first (works for private AND public groups!)
@@ -140,12 +143,14 @@ function InviteLinkCard({ invite, outgoing }: { invite: HaxchatInviteTarget; out
       } catch {
         // Keep generic WhatsApp-style invite card if rules restrict preview
       } finally {
+        window.clearTimeout(timeoutId);
         if (!cancelled) setLoaded(true);
       }
     };
     void load();
     return () => {
       cancelled = true;
+      window.clearTimeout(timeoutId);
     };
   }, [invite.communityId, invite.inviteCode]);
 
@@ -180,7 +185,7 @@ function InviteLinkCard({ invite, outgoing }: { invite: HaxchatInviteTarget; out
       </div>
       <div className="min-w-0 flex-1">
         <p className="truncate text-xs font-bold">
-          {preview?.name || (loaded ? `HAXCHAT ${kindLabel} Invite` : 'Loading invite…')}
+          {preview?.name || (loaded ? `${kindLabel} Invite` : 'Invite link')}
         </p>
         <p className={`mt-0.5 flex items-center gap-1 truncate text-[10px] ${outgoing ? 'text-white/70' : 'text-[var(--text-muted)]'}`}>
           {preview?.isPublic === false ? <Lock className="h-2.5 w-2.5 shrink-0" /> : <Globe className="h-2.5 w-2.5 shrink-0" />}
@@ -188,7 +193,7 @@ function InviteLinkCard({ invite, outgoing }: { invite: HaxchatInviteTarget; out
             {preview?.memberCount
               ? `${kindLabel} · ${preview.memberCount} member${preview.memberCount === 1 ? '' : 's'}`
               : invite.inviteCode
-                ? `Invite code: ${invite.inviteCode}`
+                ? `Code: ${invite.inviteCode}`
                 : 'Tap to view & join'}
           </span>
         </p>

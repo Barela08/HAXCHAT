@@ -11,11 +11,13 @@ import {
   Link2,
   Lock,
   MessageSquare,
+  Palette,
   Phone,
   Send,
   ShieldCheck,
   Trash2,
   Unlock,
+  User as UserIcon,
   Users,
   Video,
   Volume2,
@@ -38,6 +40,7 @@ interface UserProfileModalProps {
   fallbackName?: string;
   fallbackUsername?: string;
   fallbackPhotoURL?: string;
+  phoneNumber?: string;
   requestState?: 'accepted' | 'pending_incoming' | 'pending_outgoing' | 'declined';
   isLocked?: boolean;
   isMuted?: boolean;
@@ -50,6 +53,7 @@ interface UserProfileModalProps {
   onVideoCall?: (profile: { uid: string; username: string; displayName: string; photoURL?: string }) => void;
   onAcceptRequest?: () => void;
   onResendRequest?: () => void;
+  onOpenWallpaper?: () => void;
   onToggleLock?: () => void;
   onToggleMute?: () => void;
   onToggleBlock?: () => void;
@@ -72,6 +76,7 @@ export function UserProfileModal({
   fallbackName,
   fallbackUsername,
   fallbackPhotoURL,
+  phoneNumber,
   requestState,
   isLocked,
   isMuted,
@@ -84,6 +89,7 @@ export function UserProfileModal({
   onVideoCall,
   onAcceptRequest,
   onResendRequest,
+  onOpenWallpaper,
   onToggleLock,
   onToggleMute,
   onToggleBlock,
@@ -318,15 +324,35 @@ export function UserProfileModal({
               </div>
             )}
 
-            {/* About */}
-            {bio && (
-              <div className="mt-4 w-full border-t border-[var(--border-subtle)] pt-4 text-left">
-                <p className="text-[11px] font-semibold text-[var(--text-muted)]">About</p>
-                <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text)]">
-                  {bio}
-                </p>
+            {/* Contact Info (Name, Username, Phone) */}
+            <div className="mt-4 w-full space-y-2.5 border-t border-[var(--border-subtle)] pt-4 text-left">
+              <div className="flex items-center gap-3">
+                <UserIcon className="h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[var(--text-muted)]">Name &amp; username</p>
+                  <p className="truncate text-sm font-medium text-[var(--text)]">
+                    {displayName} <span className="text-[var(--text-muted)]">@{username}</span>
+                  </p>
+                </div>
               </div>
-            )}
+              <div className="flex items-center gap-3">
+                <Phone className="h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[var(--text-muted)]">Phone number</p>
+                  <p className="truncate text-sm font-medium text-[var(--text)]">
+                    {phoneNumber || 'Private (hidden for safety)'}
+                  </p>
+                </div>
+              </div>
+              {bio && (
+                <div className="pt-1">
+                  <p className="text-[11px] font-semibold text-[var(--text-muted)]">About</p>
+                  <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text)]">
+                    {bio}
+                  </p>
+                </div>
+              )}
+            </div>
 
             {/* Request banner actions */}
             {(onAcceptRequest || onResendRequest || requestState === 'pending_outgoing') && (
@@ -469,8 +495,25 @@ export function UserProfileModal({
               </div>
             )}
 
-            {/* Chat Controls (Mute, Disappearing, Encryption, Lock) */}
+            {/* Chat Controls (Wallpaper, Mute, Disappearing, Encryption, Lock) */}
             <div className="mt-4 w-full divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] text-left">
+              {onOpenWallpaper && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenWallpaper();
+                  }}
+                  className="flex min-h-[48px] w-full items-center justify-between gap-3 py-2.5 text-sm font-medium text-[var(--text)] hover:text-[var(--accent)]"
+                >
+                  <span className="flex items-center gap-3">
+                    <Palette className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                    Chat wallpaper
+                  </span>
+                  <span className="text-xs font-medium text-[var(--text-muted)]">Change</span>
+                </button>
+              )}
+
               {onToggleMute && (
                 <button
                   type="button"
