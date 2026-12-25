@@ -523,72 +523,82 @@ export function pushRecentEmoji(emoji: string): void {
 /** Synthesize crisp ringtone patterns via Web Audio API (no external MP3 dependencies). */
 export function playRingtonePattern(ctx: AudioContext, ringtoneId: RingtoneId): void {
   if (ringtoneId === 'silent') return;
+  const run = () => {
+    try {
+      if (ctx.state === 'closed') return;
+      const now = ctx.currentTime;
+
+      const scheduleTone = (
+        freq: number,
+        start: number,
+        dur: number,
+        type: OscillatorType = 'sine',
+        peak = 0.28,
+        endFreq?: number,
+      ) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now + start);
+        if (endFreq) {
+          osc.frequency.linearRampToValueAtTime(endFreq, now + start + dur);
+        }
+        gain.gain.setValueAtTime(0.0001, now + start);
+        gain.gain.exponentialRampToValueAtTime(peak, now + start + Math.min(0.035, dur * 0.25));
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + start);
+        osc.stop(now + start + dur + 0.03);
+      };
+
+      switch (ringtoneId) {
+        case 'classic_chime':
+          scheduleTone(523.25, 0.0, 0.22, 'sine', 0.28);
+          scheduleTone(659.25, 0.16, 0.26, 'sine', 0.28);
+          scheduleTone(783.99, 0.34, 0.42, 'sine', 0.3);
+          break;
+        case 'emerald_pulse':
+          scheduleTone(587.33, 0.0, 0.18, 'triangle', 0.26);
+          scheduleTone(880.0, 0.14, 0.24, 'sine', 0.3);
+          scheduleTone(739.99, 0.38, 0.16, 'triangle', 0.24);
+          scheduleTone(1174.66, 0.52, 0.45, 'sine', 0.28);
+          break;
+        case 'neon_bell':
+          scheduleTone(1046.5, 0.0, 0.25, 'sine', 0.28);
+          scheduleTone(1567.98, 0.0, 0.22, 'sine', 0.12);
+          scheduleTone(1046.5, 0.32, 0.35, 'sine', 0.28);
+          scheduleTone(1567.98, 0.32, 0.3, 'sine', 0.12);
+          break;
+        case 'soft_harp':
+          [392.0, 493.88, 587.33, 783.99, 987.77].forEach((f, i) => {
+            scheduleTone(f, i * 0.09, 0.48, 'sine', 0.22);
+          });
+          break;
+        case 'digital_ring':
+          for (let i = 0; i < 3; i++) {
+            scheduleTone(980, i * 0.22, 0.11, 'square', 0.11);
+            scheduleTone(1240, i * 0.22 + 0.08, 0.11, 'square', 0.11);
+          }
+          break;
+        case 'retro_phone':
+          for (let i = 0; i < 6; i++) {
+            const offset = i * 0.095;
+            scheduleTone(i % 2 === 0 ? 440 : 480, offset, 0.085, 'triangle', 0.24);
+            scheduleTone(i % 2 === 0 ? 1100 : 1220, offset, 0.085, 'sine', 0.12);
+          }
+          break;
+      }
+    } catch {
+      // Ignore autoplay/audio availability errors
+    }
+  };
+
   try {
     if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
-    const now = ctx.currentTime;
-
-    const scheduleTone = (
-      freq: number,
-      start: number,
-      dur: number,
-      type: OscillatorType = 'sine',
-      peak = 0.14,
-      endFreq?: number,
-    ) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, now + start);
-      if (endFreq) {
-        osc.frequency.linearRampToValueAtTime(endFreq, now + start + dur);
-      }
-      gain.gain.setValueAtTime(0.0001, now + start);
-      gain.gain.exponentialRampToValueAtTime(peak, now + start + Math.min(0.035, dur * 0.25));
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + start);
-      osc.stop(now + start + dur + 0.03);
-    };
-
-    switch (ringtoneId) {
-      case 'classic_chime':
-        scheduleTone(523.25, 0.0, 0.22, 'sine', 0.14);
-        scheduleTone(659.25, 0.16, 0.26, 'sine', 0.14);
-        scheduleTone(783.99, 0.34, 0.42, 'sine', 0.15);
-        break;
-      case 'emerald_pulse':
-        scheduleTone(587.33, 0.0, 0.18, 'triangle', 0.14);
-        scheduleTone(880.0, 0.14, 0.24, 'sine', 0.16);
-        scheduleTone(739.99, 0.38, 0.16, 'triangle', 0.12);
-        scheduleTone(1174.66, 0.52, 0.45, 'sine', 0.14);
-        break;
-      case 'neon_bell':
-        scheduleTone(1046.5, 0.0, 0.25, 'sine', 0.15);
-        scheduleTone(1567.98, 0.0, 0.22, 'sine', 0.06);
-        scheduleTone(1046.5, 0.32, 0.35, 'sine', 0.15);
-        scheduleTone(1567.98, 0.32, 0.3, 'sine', 0.06);
-        break;
-      case 'soft_harp':
-        [392.0, 493.88, 587.33, 783.99, 987.77].forEach((f, i) => {
-          scheduleTone(f, i * 0.09, 0.48, 'sine', 0.11);
-        });
-        break;
-      case 'digital_ring':
-        for (let i = 0; i < 3; i++) {
-          scheduleTone(980, i * 0.22, 0.11, 'square', 0.045);
-          scheduleTone(1240, i * 0.22 + 0.08, 0.11, 'square', 0.045);
-        }
-        break;
-      case 'retro_phone':
-        for (let i = 0; i < 6; i++) {
-          const offset = i * 0.095;
-          scheduleTone(i % 2 === 0 ? 440 : 480, offset, 0.085, 'triangle', 0.12);
-          scheduleTone(i % 2 === 0 ? 1100 : 1220, offset, 0.085, 'sine', 0.05);
-        }
-        break;
+      void ctx.resume().then(run).catch(() => {});
+    } else {
+      run();
     }
   } catch {
     // Ignore autoplay/audio availability errors

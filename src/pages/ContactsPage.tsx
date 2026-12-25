@@ -15,6 +15,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { getCached, setCached } from '../lib/appCache';
 import { useContactAliases } from '../lib/contactAliases';
 import { useDiscoveredContacts } from '../lib/contactDiscovery';
 import { db } from '../lib/firebase';
@@ -30,22 +31,29 @@ export function ContactsPage() {
   const { user } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
-  const [recentChats, setRecentChats] = useState<UserChatMeta[]>([]);
+  const uid = user?.uid || '';
+  const [recentChats, setRecentChats] = useState<UserChatMeta[]>(() =>
+    uid ? getCached<UserChatMeta[]>(`recent_chats:${uid}`, 1000 * 60 * 30) || [] : [],
+  );
   const [handleInput, setHandleInput] = useState('');
   const [renaming, setRenaming] = useState<RenameTarget | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
 
-  const uid = user?.uid || '';
   const { aliases, resolveName, saveAlias, clearAlias } = useContactAliases(uid);
   const { discovered } = useDiscoveredContacts(uid);
 
   useEffect(() => {
     if (!uid) return;
+    const cached = getCached<UserChatMeta[]>(`recent_chats:${uid}`, 1000 * 60 * 30);
+    if (cached && cached.length > 0) {
+      setRecentChats((prev) => (prev.length > 0 ? prev : cached));
+    }
     const unsub = onSnapshot(query(collection(db, 'users', uid, 'chats')), (snap) => {
       const list = snap.docs
         .map((d) => d.data() as UserChatMeta)
         .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
       setRecentChats(list);
+      setCached(`recent_chats:${uid}`, list);
     });
     return unsub;
   }, [uid]);

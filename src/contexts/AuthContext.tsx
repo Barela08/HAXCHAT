@@ -1,9 +1,9 @@
 import {
   browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   deleteUser,
   EmailAuthProvider,
-  inMemoryPersistence,
   onAuthStateChanged,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
@@ -30,6 +30,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { getCached, removeCached, setCached } from '../lib/appCache';
 import { recordRegistrationConsents, removePhoneIndex, syncPhoneIndex } from '../lib/consentService';
 import { mirrorRecordToSupabase, stripLargeInlineMedia, toIso } from '../lib/supabaseMirror';
 import { mapAuthError } from '../lib/errors';
@@ -236,6 +237,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loadProfileForUser = useCallback(async (firebaseUser: User) => {
     setProfileError(null);
     const uid = firebaseUser.uid;
+    // Instant stale-while-revalidate paint from cache so reloads feel instantaneous
+    const cachedProfile = getCached<UserPublicProfile>(`profile:${uid}`, 1000 * 60 * 60 * 24);
+    const cachedPrivate = getCached<UserPrivateInfo>(`private:${uid}`, 1000 * 60 * 60 * 24);
+    if (cachedProfile && activeUidRef.current === uid) {
+      setProfile((prev) => prev || cachedProfile);
+      setNeedsProfileSetup(false);
+    }
+    if (cachedPrivate && activeUidRef.current === uid) {
+      setPrivateInfo((prev) => prev || cachedPrivate);
+    }
     try {
       const pubRef = doc(db, 'users', uid);
       const pubSnap = await getDoc(pubRef);
@@ -244,12 +255,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!pubSnap.exists()) {
         setProfile(null);
         setPrivateInfo(null);
+        removeCached(`profile:${uid}`);
+        removeCached(`private:${uid}`);
         setNeedsProfileSetup(true);
         return;
       }
 
       const pubData = pubSnap.data() as UserPublicProfile;
       setProfile(pubData);
+      setCached(`profile:${uid}`, pubData);
       setNeedsProfileSetup(false);
 
       const privRef = doc(db, 'users', uid, 'private', 'info');
@@ -258,6 +272,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (privSnap.exists()) {
         const privData = privSnap.data() as UserPrivateInfo;
         setPrivateInfo(privData);
+        setCached(`private:${uid}`, privData);
         // Non-blocking FK-safe mirror so Admin → Email All Users can load user emails without IAM
         void mirrorRecordToSupabase('users', {
           id: pubData.uid || uid,
@@ -350,8 +365,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [authReady, user, profile?.uid]);
 
-  // Global single-device enforcement for ID/password & Google logins (laptop + mobile);
-  // multi-device preserved exclusively for paired /webhaxchat Linked Devices sessions.
+  // Keep local session ID synchronized with server without forcibly logging out
+  // already signed-in devices, tabs, or PWAs. Only explicit revocation of a
+  // paired /webhaxchat Linked Device triggers remote sign-out.
   useEffect(() => {
     if (!authReady || !user || !profile) return;
     const uid = user.uid;
@@ -376,11 +392,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           const data = snap.data() as { status?: string; ownerUid?: string } | undefined;
           if (data?.ownerUid && data.ownerUid !== uid) {
-            // Different account signed in on this browser; do not revoke wrong user
             clearLocalSessionKeys(false);
             return;
           }
-          if (!snap.exists() || data?.status === 'revoked') {
+          if (snap.exists() && data?.status === 'revoked') {
             clearLocalSessionKeys(false);
             try {
               sessionStorage.setItem('haxchat_logout_reason', 'revoked');
@@ -414,56 +429,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
         const data = snap.data() as UserPrivateInfo;
-        const remoteSid = data.activeSessionId;
-        if (!remoteSid) return;
-
-        let localSid = '';
-        try {
-          localSid = localStorage.getItem(SESSION_ID_KEY) || '';
-        } catch {
-          return;
-        }
-
-        if (!localSid) {
+        if (data.activeSessionId) {
+          confirmedSessionIdRef.current = data.activeSessionId;
           try {
-            localStorage.setItem(SESSION_ID_KEY, remoteSid);
+            localStorage.setItem(SESSION_ID_KEY, data.activeSessionId);
           } catch {
             // ignore
           }
-          confirmedSessionIdRef.current = remoteSid;
-          return;
         }
-
-        if (remoteSid === localSid) {
-          confirmedSessionIdRef.current = remoteSid;
-          return;
-        }
-
-        // Only log out when this device previously held a server-confirmed session ID that was superseded
-        if (confirmedSessionIdRef.current === localSid) {
-          try {
-            localStorage.removeItem(SESSION_ID_KEY);
-            sessionStorage.setItem('haxchat_logout_reason', 'other_device');
-          } catch {
-            // ignore
-          }
-          confirmedSessionIdRef.current = null;
-          window.dispatchEvent(
-            new CustomEvent('haxchat:force_logout', { detail: { reason: 'other_device' } }),
-          );
-          void signOut(auth);
-        } else {
-          // Adopt server session instead of falsely kicking out a freshly signed-in device
-          try {
-            localStorage.setItem(SESSION_ID_KEY, remoteSid);
-          } catch {
-            // ignore
-          }
-          confirmedSessionIdRef.current = remoteSid;
-        }
+        setPrivateInfo(data);
+        setCached(`private:${uid}`, data);
       },
       () => {
-        // Ignore transient errors
+        // Ignore transient errors — never log out on network blips
       },
     );
     return unsub;
@@ -588,7 +566,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (isDbTimeoutError(err)) {
           try {
             await setPersistence(auth, browserLocalPersistence).catch(() =>
-              setPersistence(auth, inMemoryPersistence),
+              setPersistence(auth, browserSessionPersistence),
             );
             cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
           } catch (retryErr) {
@@ -657,11 +635,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           cred = await attemptSignIn();
         } catch (firstErr) {
           if (!isDbTimeoutError(firstErr)) throw firstErr;
-          // Retry with persistent localStorage first so reloads never log the user out
+          // Retry with persistent storage first so reloads never log the user out
           try {
             await setPersistence(auth, browserLocalPersistence);
           } catch {
-            await setPersistence(auth, inMemoryPersistence).catch(() => {});
+            await setPersistence(auth, browserSessionPersistence).catch(() => {});
           }
           cred = await attemptSignIn();
         }
@@ -694,7 +672,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (/db_timeout/i.test(msg)) {
           try {
             await setPersistence(auth, browserLocalPersistence).catch(() =>
-              setPersistence(auth, inMemoryPersistence),
+              setPersistence(auth, browserSessionPersistence),
             );
             cred = await signInWithPopup(auth, googleProvider);
           } catch (retryErr) {
@@ -786,6 +764,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     const uid = auth.currentUser?.uid;
     if (uid) {
+      removeCached(`profile:${uid}`);
+      removeCached(`private:${uid}`);
       try {
         await updateDoc(doc(db, 'users', uid), {
           isOnline: false,

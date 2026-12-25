@@ -644,7 +644,7 @@ export function FindContactsPage() {
                 value={phoneDigits}
                 onChange={(e) => setPhoneDigits(sanitizeLocalPhoneDigits(e.target.value))}
                 placeholder={phoneCountryCode === '+91' ? '10-digit mobile number' : 'Phone number'}
-                className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 font-mono-tabular text-sm focus:border-[var(--accent)] focus:outline-none"
+                className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 font-mono-tabular text-sm focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
             <button

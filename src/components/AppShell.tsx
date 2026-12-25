@@ -1,4 +1,4 @@
-import { collection, doc, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
 import {
   Ban,
   CircleDashed,
@@ -36,7 +36,7 @@ import {
   showSystemNotification,
 } from '../lib/preferences';
 import { syncWebPushSubscription } from '../lib/pushNotifications';
-import type { SupportThread, UserChatMeta } from '../lib/types';
+import type { NotificationRecord, SupportThread, UserChatMeta } from '../lib/types';
 import { Avatar } from './Avatar';
 import { HaxchatLogo } from './HaxchatLogo';
 import { PermissionsPromptModal } from './PermissionsPromptModal';
@@ -72,6 +72,12 @@ export function AppShell() {
   const seenNotifEventsRef = useRef<Set<string>>(new Set());
   const initialChatsLoadedRef = useRef(false);
   const initialCallsLoadedRef = useRef(false);
+  const initialInboxLoadedRef = useRef(false);
+  const pathnameRef = useRef(location.pathname);
+
+  useEffect(() => {
+    pathnameRef.current = location.pathname;
+  }, [location.pathname]);
 
   const uid = user?.uid || '';
 
@@ -163,10 +169,12 @@ export function AppShell() {
     if (!uid || !user?.emailVerified) return;
     initialChatsLoadedRef.current = false;
     initialCallsLoadedRef.current = false;
+    initialInboxLoadedRef.current = false;
     seenNotifEventsRef.current.clear();
 
     const messageAlertsEnabled = privateInfo?.notificationSettings?.messages !== false;
     const callAlertsEnabled = privateInfo?.notificationSettings?.calls !== false;
+    const communityAlertsEnabled = privateInfo?.notificationSettings?.communities !== false;
     const showPreview = privateInfo?.notificationSettings?.messagePreview === true;
     const vibrationEnabled = privateInfo?.notificationSettings?.vibration !== false;
     const soundEnabled = privateInfo?.notificationSettings?.sound !== false;
@@ -240,7 +248,7 @@ export function AppShell() {
           const chat = change.doc.data() as UserChatMeta;
           if (chat.muted) continue;
           if (!chat.lastMessageSenderId || chat.lastMessageSenderId === uid) continue;
-          if (location.pathname === `/app/chats/${chat.conversationId}` && document.visibilityState === 'visible') {
+          if (pathnameRef.current === `/app/chats/${chat.conversationId}` && document.visibilityState === 'visible') {
             continue;
           }
           const tsKey = chat.updatedAt?.toMillis?.() ?? 0;
@@ -297,7 +305,7 @@ export function AppShell() {
         if (!snap.exists() || !messageAlertsEnabled) return;
         const thread = snap.data() as SupportThread;
         if (thread.lastSenderRole !== 'admin' || !thread.lastMessageText) return;
-        if (location.pathname === '/app/help' && document.visibilityState === 'visible') return;
+        if (pathnameRef.current === '/app/help' && document.visibilityState === 'visible') return;
         const tsKey = thread.updatedAt?.toMillis?.() ?? 0;
         dispatchAlert({
           dedupeKey: `support_${uid}_${tsKey}`,
@@ -311,21 +319,56 @@ export function AppShell() {
       () => {},
     );
 
+    // Real-time listener for mentions, mention-backs, group invites, and join requests
+    const unsubInbox = onSnapshot(
+      query(collection(db, 'users', uid, 'notifications'), orderBy('createdAt', 'desc'), limit(20)),
+      (snap) => {
+        if (!initialInboxLoadedRef.current) {
+          initialInboxLoadedRef.current = true;
+          return;
+        }
+        for (const change of snap.docChanges()) {
+          if (change.type !== 'added' && change.type !== 'modified') continue;
+          const item = change.doc.data() as NotificationRecord;
+          if (item.read) continue;
+          if (item.actorUid === uid) continue;
+          if (item.type === 'community' && !communityAlertsEnabled) continue;
+          if (item.type === 'story' && !communityAlertsEnabled && !messageAlertsEnabled) continue;
+          const isMention = item.eventType === 'story_mention' || item.eventType === 'mention';
+          if (item.type === 'story' && !isMention && !communityAlertsEnabled) continue;
+          // Skip message/call inbox duplicates (already handled directly by chats/calls listeners)
+          if (item.type === 'message' || item.type === 'call') continue;
+
+          const targetPath = item.link && item.link.startsWith('/app/') ? item.link : '/app/updates';
+          dispatchAlert({
+            dedupeKey: `inbox_${item.notificationId}_${item.eventId || ''}`,
+            tag: isMention ? `mention_${item.targetId || item.notificationId}` : `notif_${item.notificationId}`,
+            title: item.title || 'HAXCHAT',
+            body: item.body || 'New activity on HAXCHAT',
+            targetPath,
+            isMessage: true,
+          });
+        }
+      },
+      () => {},
+    );
+
     return () => {
       unsubChats();
       unsubCalls();
       unsubSupport();
+      unsubInbox();
     };
   }, [
     uid,
     user?.emailVerified,
     privateInfo?.notificationSettings?.messages,
     privateInfo?.notificationSettings?.calls,
+    privateInfo?.notificationSettings?.communities,
     privateInfo?.notificationSettings?.messagePreview,
     privateInfo?.notificationSettings?.vibration,
     privateInfo?.notificationSettings?.sound,
     isAppLocked,
-    location.pathname,
     navigate,
   ]);
 

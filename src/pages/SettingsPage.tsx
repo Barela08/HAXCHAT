@@ -2,9 +2,11 @@ import { collection, deleteDoc, doc, getDoc, onSnapshot, query, serverTimestamp,
 import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
+  ArrowLeft,
   Bell,
   BellOff,
   Bug,
+  ChevronRight,
   Copy,
   Download,
   FileText,
@@ -164,12 +166,12 @@ export function SettingsPage() {
     'help',
     'about',
   ];
-  const initialSection: SettingsSection =
+  const initialSection: SettingsSection | null =
     routeSection && validSections.includes(routeSection as SettingsSection)
       ? (routeSection as SettingsSection)
-      : 'account';
+      : null;
 
-  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [section, setSection] = useState<SettingsSection | null>(initialSection);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [searchable, setSearchable] = useState<boolean>(profile?.searchable !== false);
@@ -178,6 +180,8 @@ export function SettingsPage() {
   useEffect(() => {
     if (routeSection && validSections.includes(routeSection as SettingsSection)) {
       setSection(routeSection as SettingsSection);
+    } else if (!routeSection) {
+      setSection(null);
     }
   }, [routeSection]);
 
@@ -841,15 +845,40 @@ export function SettingsPage() {
     { id: 'about', label: 'About', icon: Info },
   ] as const;
 
+  const activeTabMeta = navTabs.find((t) => t.id === section);
+
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg)]">
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
-        <h1 className="font-display text-xl font-bold tracking-tight">Settings</h1>
+      <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
+        {section && (
+          <button
+            type="button"
+            onClick={() => {
+              setSection(null);
+              setStatusMsg(null);
+              setErrorMsg(null);
+              navigate('/app/settings', { replace: true });
+            }}
+            aria-label="Back to Settings menu"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--surface-2)] md:hidden"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
+        <h1 className="font-display text-xl font-bold tracking-tight">
+          <span className="hidden md:inline">Settings</span>
+          <span className="md:hidden">{activeTabMeta ? activeTabMeta.label : 'Settings'}</span>
+        </h1>
       </header>
 
       <div className="mx-auto grid w-full max-w-5xl flex-1 gap-6 p-4 sm:p-6 md:grid-cols-12">
-        {/* Settings sub-navigation */}
-        <nav aria-label="Settings sections" className="flex gap-1.5 overflow-x-auto md:col-span-4 md:flex-col md:overflow-visible lg:col-span-3">
+        {/* Vertical side navigation on desktop; full-width options list on mobile when no section is open */}
+        <nav
+          aria-label="Settings sections"
+          className={`flex-col gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2 md:col-span-4 md:flex md:self-start lg:col-span-3 ${
+            section ? 'hidden' : 'flex'
+          }`}
+        >
           {navTabs.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
@@ -860,27 +889,37 @@ export function SettingsPage() {
                 setErrorMsg(null);
                 navigate(`/app/settings/${id}`, { replace: true });
               }}
-              className={`flex min-h-[42px] shrink-0 items-center gap-2.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap transition ${
+              className={`flex min-h-[46px] w-full items-center justify-between gap-2.5 rounded-xl px-3.5 text-left text-sm font-medium transition ${
                 section === id
                   ? 'bg-[var(--accent)]/14 text-[var(--accent)]'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--surface)] hover:text-[var(--text)]'
+                  : 'text-[var(--text)] hover:bg-[var(--surface-2)] md:text-[var(--text-muted)] md:hover:text-[var(--text)]'
               }`}
             >
-              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {label}
+              <span className="flex min-w-0 items-center gap-3">
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{label}</span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)] md:hidden" aria-hidden="true" />
             </button>
           ))}
           <Link
             to="/app/linked-devices"
-            className="flex min-h-[42px] shrink-0 items-center gap-2.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--text)]"
+            className="flex min-h-[46px] w-full items-center justify-between gap-2.5 rounded-xl px-3.5 text-left text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)] md:text-[var(--text-muted)] md:hover:text-[var(--text)]"
           >
-            <Laptop className="h-4 w-4 shrink-0" aria-hidden="true" />
-            Linked Devices
+            <span className="flex min-w-0 items-center gap-3">
+              <Laptop className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">Linked Devices</span>
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)] md:hidden" aria-hidden="true" />
           </Link>
         </nav>
 
-        {/* Settings panel */}
-        <div className="space-y-6 md:col-span-8 lg:col-span-9">
+        {/* Settings panel — hidden on mobile until an option is selected */}
+        <div
+          className={`space-y-6 md:col-span-8 md:block lg:col-span-9 ${
+            section ? 'block' : 'hidden'
+          }`}
+        >
           {statusMsg && (
             <p role="status" className="rounded-xl border border-[var(--accent)]/40 bg-[var(--surface)] px-4 py-2.5 text-sm text-[var(--accent)]">
               {statusMsg}
@@ -890,6 +929,18 @@ export function SettingsPage() {
             <p role="alert" className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-4 py-2.5 text-sm text-[var(--danger)]">
               {errorMsg}
             </p>
+          )}
+
+          {!section && (
+            <div className="hidden min-h-[280px] flex-col items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center md:flex">
+              <Shield className="h-10 w-10 text-[var(--accent)]/70" aria-hidden="true" />
+              <h2 className="mt-3 font-display text-lg font-bold text-[var(--text)]">
+                Choose a Setting
+              </h2>
+              <p className="mt-1 max-w-xs text-xs leading-relaxed text-[var(--text-muted)]">
+                Select any option from the menu on the left to manage your account, privacy, permissions, security, and preferences.
+              </p>
+            </div>
           )}
 
           {section === 'account' && (
@@ -926,7 +977,7 @@ export function SettingsPage() {
               <form onSubmit={handleChangeUsername} className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
                 <h2 className="font-display text-base font-bold">Change Username</h2>
                 <div className="flex gap-2">
-                  <input type="text" value={newUsername} onChange={(e) => setNewUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, ''))} className="min-h-[42px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm" />
+                  <input type="text" value={newUsername} onChange={(e) => setNewUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, ''))} className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm" />
                   <button type="submit" className="min-h-[42px] rounded-xl border border-[var(--border)] px-4 text-sm font-semibold hover:bg-[var(--surface-2)]">Update</button>
                 </div>
               </form>
@@ -967,7 +1018,7 @@ export function SettingsPage() {
                     value={phoneLocal}
                     onChange={(e) => setPhoneLocal(sanitizeLocalPhoneDigits(e.target.value))}
                     placeholder={phoneCountryCode === '+91' ? '10-digit mobile number' : 'Phone number'}
-                    className="min-h-[42px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 font-mono-tabular text-sm"
+                    className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 font-mono-tabular text-sm"
                   />
                 </div>
                 <div className="flex items-center justify-between gap-4 text-xs">

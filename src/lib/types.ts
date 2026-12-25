@@ -391,6 +391,7 @@ export interface CallRecord {
 
 export type CommunityRole = 'owner' | 'admin' | 'moderator' | 'member';
 export type SpaceKind = 'community' | 'group' | 'channel';
+export type CommunityJoinMode = 'open' | 'approval';
 
 export interface Community {
   communityId: string;
@@ -401,6 +402,7 @@ export interface Community {
   photoURL?: string;
   ownerUid: string;
   isPublic: boolean;
+  joinMode?: CommunityJoinMode;
   inviteCode: string;
   memberCount: number;
   isLive?: boolean;
@@ -409,6 +411,15 @@ export interface Community {
   liveStartedAt?: Timestamp | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
+}
+
+export interface CommunityJoinRequest {
+  uid: string;
+  username: string;
+  displayName: string;
+  photoURL?: string;
+  status: 'pending';
+  requestedAt: Timestamp | null;
 }
 
 export interface CommunityRef {
@@ -483,6 +494,7 @@ export type NotificationEventType =
   | 'contact_request'
   | 'accepted_contact'
   | 'community_invite'
+  | 'community_join_request'
   | 'community_announcement'
   | 'community_update'
   | 'new_story'

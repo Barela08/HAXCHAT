@@ -371,7 +371,7 @@ export function LinkedDevicesPage() {
             placeholder="XXXX-XXXX"
             maxLength={9}
             aria-label="8-character pairing code"
-            className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 font-mono-tabular text-sm uppercase tracking-wider focus:border-[var(--accent)] focus:outline-none"
+            className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 font-mono-tabular text-sm uppercase tracking-wider focus:border-[var(--accent)] focus:outline-none"
           />
           <button
             type="submit"

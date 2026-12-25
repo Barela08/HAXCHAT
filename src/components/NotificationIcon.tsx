@@ -44,6 +44,7 @@ const EVENT_ICON_MAP: Record<NotificationEventType, IconSpec> = {
   contact_request: { icon: UserPlus, toneClass: 'text-[#168C53] dark:text-[#39E879] bg-[#168C53]/12 dark:bg-[#39E879]/12' },
   accepted_contact: { icon: UserCheck, toneClass: 'text-[#168C53] dark:text-[#39E879] bg-[#168C53]/12 dark:bg-[#39E879]/12' },
   community_invite: { icon: Users, toneClass: 'text-[#00A9B8] dark:text-[#00C8D7] bg-[#00A9B8]/12 dark:bg-[#00C8D7]/12' },
+  community_join_request: { icon: UserPlus, toneClass: 'text-amber-600 dark:text-amber-400 bg-amber-500/12' },
   community_announcement: { icon: Megaphone, toneClass: 'text-[#00A9B8] dark:text-[#00C8D7] bg-[#00A9B8]/12 dark:bg-[#00C8D7]/12' },
   community_update: { icon: BellRing, toneClass: 'text-[#168C53] dark:text-[#39E879] bg-[#168C53]/12 dark:bg-[#39E879]/12' },
   new_story: { icon: CirclePlay, toneClass: 'text-[#00A9B8] dark:text-[#00C8D7] bg-[#00A9B8]/12 dark:bg-[#00C8D7]/12' },

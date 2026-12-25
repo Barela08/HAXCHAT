@@ -117,6 +117,7 @@ interface DevicePairingSession {
   approvedByUid?: string;
   approvedDeviceId?: string;
   approvalReceipt?: string;
+  customToken?: string;
 }
 
 const pairingSessions = new Map<string, DevicePairingSession>();
@@ -590,6 +591,11 @@ async function startServer() {
     if (session.status === 'pending' && Date.now() > session.expiresAt) {
       session.status = 'expired';
     }
+    const oneTimeCustomToken =
+      session.status === 'approved' && session.customToken ? session.customToken : null;
+    if (oneTimeCustomToken) {
+      delete session.customToken;
+    }
     res.json({
       pairId: session.pairId,
       status: session.status,
@@ -600,6 +606,7 @@ async function startServer() {
       approvedAt: session.approvedAt ?? null,
       approvedDeviceId: session.approvedDeviceId ?? null,
       approvalReceipt: session.status === 'approved' ? session.approvalReceipt ?? null : null,
+      customToken: oneTimeCustomToken,
     });
   });
 
@@ -668,14 +675,29 @@ async function startServer() {
       const receiptPayload = `${session.pairId}.${approvedDeviceId}.${decoded.uid}.${approvedAt}`;
       const approvalReceipt = crypto.createHmac('sha256', otpSecret).update(receiptPayload).digest('hex');
 
+      // Best-effort single-use Firebase custom token so /webhaxchat opens signed in automatically
+      // like WhatsApp Web (only succeeds when server has signing credentials configured).
+      let customToken: string | undefined;
+      try {
+        customToken = await adminAuth.createCustomToken(decoded.uid, {
+          linkedDeviceId: approvedDeviceId,
+        });
+      } catch {
+        customToken = undefined;
+      }
+
       session.status = 'approved';
       session.approvedAt = approvedAt;
       session.approvedByUid = decoded.uid;
       session.approvedDeviceId = approvedDeviceId;
       session.approvalReceipt = approvalReceipt;
+      if (customToken) {
+        session.customToken = customToken;
+      }
 
       res.json({
         approved: true,
+        autoSignInAvailable: Boolean(customToken),
         deviceId: approvedDeviceId,
         deviceName: session.deviceName,
         browser: session.browser,

@@ -54,7 +54,14 @@ import {
   type VideoFilterCategory,
 } from '../components/VideoFilterOverlay';
 import { useAuth } from './AuthContext';
-import { stopAllActiveRingtones, stopMediaStreamTracks } from '../lib/callAudio';
+import {
+  installCallAudioUnlockListener,
+  playCallEndBuzzer,
+  startOutgoingRingbackTone,
+  stopAllActiveRingtones,
+  stopMediaStreamTracks,
+  unlockCallAudio,
+} from '../lib/callAudio';
 import { db } from '../lib/firebase';
 import {
   buildCallLogText,
@@ -62,6 +69,7 @@ import {
   isGlobalNotificationsEnabled,
   showSystemNotification,
 } from '../lib/preferences';
+import { triggerWebPushNotification } from '../lib/pushNotifications';
 import { checkClientRateLimit } from '../lib/rateLimit';
 import { VideoFilterPipeline, type VideoFilterState } from '../lib/videoFilterPipeline';
 import type {
@@ -240,7 +248,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     { deviceId: 'default', label: 'Speaker', kind: 'speaker' },
   ]);
   const [audioOutputIdx, setAudioOutputIdx] = useState(0);
-  const [speakerModeOn, setSpeakerModeOn] = useState(true);
+  const [speakerModeOn, setSpeakerModeOn] = useState(false);
   const [filterSyncActive, setFilterSyncActive] = useState(false);
   const [relayNotice, setRelayNotice] = useState<string | null>(null);
 
@@ -279,8 +287,33 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const loggedCallIdsRef = useRef<Set<string>>(new Set());
   const extraPeersRef = useRef<Map<string, ExtraParticipant>>(new Map());
   const remoteAudioContainerRef = useRef<HTMLDivElement | null>(null);
+  const stopRingbackRef = useRef<(() => void) | null>(null);
+  const ringTimeoutRef = useRef<number | null>(null);
+  const buzzerPlayedCallIdsRef = useRef<Set<string>>(new Set());
+  const prevIncomingCallIdRef = useRef<string | null>(null);
 
   const uid = user?.uid || '';
+
+  useEffect(() => {
+    installCallAudioUnlockListener();
+  }, []);
+
+  const stopOutgoingRingback = useCallback(() => {
+    if (ringTimeoutRef.current !== null) {
+      window.clearTimeout(ringTimeoutRef.current);
+      ringTimeoutRef.current = null;
+    }
+    if (stopRingbackRef.current) {
+      stopRingbackRef.current();
+      stopRingbackRef.current = null;
+    }
+  }, []);
+
+  const playEndBuzzerOnce = useCallback((callId: string | null | undefined) => {
+    if (!callId || buzzerPlayedCallIdsRef.current.has(callId)) return;
+    buzzerPlayedCallIdsRef.current.add(callId);
+    playCallEndBuzzer();
+  }, []);
 
   useEffect(() => {
     activeCallIdRef.current = activeCall?.callId ?? null;
@@ -615,7 +648,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [activeCall, connState, videoOff]);
 
   const cleanupMedia = useCallback(() => {
-    // FIX 1: Synchronously silence & destroy every active ringtone / AudioContext / vibration
+    // Synchronously stop outgoing ringback, ringing timeout, and every active ringtone / AudioContext / vibration
+    stopOutgoingRingback();
     stopAllActiveRingtones();
 
     if (filterPipelineRef.current) {
@@ -709,7 +743,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setShowFilters(false);
     setShowAddParticipant(false);
     setShowPeerProfile(false);
-  }, []);
+    setSpeakerModeOn(false);
+  }, [stopOutgoingRingback]);
 
   useEffect(() => () => cleanupMedia(), [cleanupMedia]);
 
@@ -736,6 +771,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
           .filter((c) => !handledCallIdsRef.current.has(c.callId))
           .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
         const newest = ringingDocs[0] ?? null;
+        const prevIncomingId = prevIncomingCallIdRef.current;
+        if (
+          prevIncomingId &&
+          !newest &&
+          !handledCallIdsRef.current.has(prevIncomingId) &&
+          !activeCallIdRef.current
+        ) {
+          stopAllActiveRingtones();
+          playEndBuzzerOnce(prevIncomingId);
+        }
+        prevIncomingCallIdRef.current = newest?.callId ?? null;
         setIncomingCall(newest);
 
         if (
@@ -781,7 +827,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       () => {},
     );
     return unsub;
-  }, [uid, user?.emailVerified, privateInfo?.notificationSettings?.calls]);
+  }, [uid, user?.emailVerified, privateInfo?.notificationSettings?.calls, playEndBuzzerOnce]);
 
   const flushPendingIce = useCallback(async (pc: RTCPeerConnection) => {
     const queued = [...pendingIceRef.current];
@@ -853,6 +899,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       pc.onconnectionstatechange = () => {
         setConnState(pc.connectionState);
         if (pc.connectionState === 'connected') {
+          stopOutgoingRingback();
           setCallError(null);
           setRelayNotice(null);
           if (!timerRef.current) {
@@ -860,6 +907,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           }
         }
         if (pc.connectionState === 'failed') {
+          stopOutgoingRingback();
           handleIceFailure();
         }
       };
@@ -885,7 +933,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       return { pc, candidatesCol };
     },
-    [uid, attachStreamsToElements],
+    [uid, attachStreamsToElements, stopOutgoingRingback],
   );
 
   const subscribeToCandidates = useCallback(
@@ -918,6 +966,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const startCallByPeer = useCallback(
     async (peer: DirectCallPeer, callType: CallType) => {
+      unlockCallAudio();
       setCallError(null);
       if (!uid || !profile) {
         setCallError('Please wait for your account to finish loading.');
@@ -998,6 +1047,22 @@ export function CallProvider({ children }: { children: ReactNode }) {
       };
       setActiveCall(draftCall);
       setConnState('calling');
+      setSpeakerModeOn(callType === 'video');
+      stopOutgoingRingback();
+      stopRingbackRef.current = startOutgoingRingbackTone();
+      ringTimeoutRef.current = window.setTimeout(() => {
+        if (activeCallIdRef.current !== callId) return;
+        playEndBuzzerOnce(callId);
+        void updateDoc(callDocRef, {
+          status: 'missed',
+          durationSeconds: 0,
+          endedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        void logCallIntoChat(draftCall, 'missed', 0);
+        cleanupMedia();
+        setCallError(`No answer from @${peer.username}.`);
+      }, 45000);
 
       try {
         const offer = await pc.createOffer({
@@ -1021,6 +1086,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        if (user) {
+          void triggerWebPushNotification(user, {
+            recipientUids: [peer.uid],
+            title: `Incoming ${callType === 'video' ? 'Video' : 'Voice'} Call`,
+            body: `${profile.displayName || `@${profile.username}`} is calling you on HAXCHAT`,
+            url: '/app/chats',
+            tag: `incoming_call_${callId}`,
+            kind: 'call',
+            callId,
+          });
+        }
       } catch {
         cleanupMedia();
         setCallError('Call could not be started. Make sure your request is accepted and neither user is blocked.');
@@ -1032,8 +1108,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       unsubCallRef.current = onSnapshot(callDocRef, async (snap) => {
         if (!snap.exists()) return;
         const data = snap.data() as CallRecord;
-        setActiveCall(data);
+        setActiveCall((prev) => ({
+          ...data,
+          callType: prev && prev.callId === data.callId && prev.callType === 'video' ? 'video' : data.callType,
+        }));
         if (data.answer && pc.signalingState !== 'stable' && !pc.remoteDescription) {
+          stopOutgoingRingback();
           try {
             await pc.setRemoteDescription(new RTCSessionDescription(data.answer as RTCSessionDescriptionInit));
             await flushPendingIce(pc);
@@ -1041,16 +1121,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
             setCallError('Unable to complete media handshake for this call.');
           }
         }
+        if (data.callType === 'video') {
+          setSpeakerModeOn(true);
+        }
         if (data.status === 'rejected' || data.status === 'ended' || data.status === 'missed') {
           if (data.status === 'rejected') {
             setCallError(`@${peer.username} declined the call.`);
           }
+          playEndBuzzerOnce(data.callId);
           void logCallIntoChat(data, data.status, data.durationSeconds || 0);
           cleanupMedia();
         }
       });
     },
-    [uid, profile, cleanupMedia, setupPeerConnection, subscribeToCandidates, flushPendingIce, logCallIntoChat],
+    [uid, profile, cleanupMedia, setupPeerConnection, subscribeToCandidates, flushPendingIce, logCallIntoChat, stopOutgoingRingback, playEndBuzzerOnce],
   );
 
   const startCallByHandle = useCallback(
@@ -1091,8 +1175,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const acceptIncoming = useCallback(
     async (call: CallRecord) => {
+      unlockCallAudio();
+      stopOutgoingRingback();
       stopAllActiveRingtones();
       handledCallIdsRef.current.add(call.callId);
+      prevIncomingCallIdRef.current = null;
       void closeSystemNotifications(`incoming_call_${call.callId}`);
       setIncomingCall(null);
       setCallError(null);
@@ -1119,6 +1206,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       setActiveCall({ ...call, status: 'accepted' });
       setConnState('connecting');
+      setSpeakerModeOn(call.callType === 'video');
 
       // Fetch real caller photo from users/{uid}
       getDoc(doc(db, 'users', call.callerUid))
@@ -1160,19 +1248,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
       unsubCallRef.current = onSnapshot(callDocRef, (snap) => {
         if (!snap.exists()) return;
         const d = snap.data() as CallRecord;
+        if (d.callType === 'video') {
+          setActiveCall((prev) => (prev && prev.callId === d.callId ? { ...prev, callType: 'video' } : prev));
+          setSpeakerModeOn(true);
+        }
         if (d.status === 'ended' || d.status === 'rejected' || d.status === 'missed') {
+          playEndBuzzerOnce(d.callId);
           void logCallIntoChat(d, d.status, d.durationSeconds || 0);
           cleanupMedia();
         }
       });
     },
-    [cleanupMedia, setupPeerConnection, subscribeToCandidates, flushPendingIce, logCallIntoChat],
+    [cleanupMedia, setupPeerConnection, subscribeToCandidates, flushPendingIce, logCallIntoChat, stopOutgoingRingback, playEndBuzzerOnce],
   );
 
   const declineIncoming = useCallback(
     (call: CallRecord) => {
       stopAllActiveRingtones();
       handledCallIdsRef.current.add(call.callId);
+      prevIncomingCallIdRef.current = null;
+      playEndBuzzerOnce(call.callId);
       void closeSystemNotifications(`incoming_call_${call.callId}`);
       setIncomingCall(null);
       void updateDoc(doc(db, 'calls', call.callId), {
@@ -1183,7 +1278,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         .then(() => logCallIntoChat(call, 'rejected', 0))
         .catch(() => {});
     },
-    [logCallIntoChat],
+    [logCallIntoChat, playEndBuzzerOnce],
   );
 
   // Handle Answer / Decline tapped directly on OS / mobile notification shade
@@ -1237,6 +1332,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const dur = elapsedSec;
     const finalStatus: 'ended' | 'missed' =
       connState === 'connected' || dur > 0 ? 'ended' : 'missed';
+    playEndBuzzerOnce(callId);
     cleanupMedia();
     try {
       await updateDoc(doc(db, 'calls', callId), {
@@ -1249,7 +1345,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     } catch {
       // call may already be terminated by peer
     }
-  }, [activeCall, elapsedSec, connState, cleanupMedia, logCallIntoChat]);
+  }, [activeCall, elapsedSec, connState, cleanupMedia, logCallIntoChat, playEndBuzzerOnce]);
 
   const toggleMute = () => {
     const nextMuted = !muted;
@@ -1293,7 +1389,56 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const upgradeVoiceToVideo = async () => {
+    if (!activeCall || activeCall.callType === 'video') return;
+    setCallError(null);
+    try {
+      let camStream: MediaStream;
+      try {
+        camStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        });
+      } catch {
+        camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+      }
+      const camTrack = camStream.getVideoTracks()[0];
+      if (!camTrack) {
+        stopMediaStreamTracks(camStream);
+        setCallError('No camera found on this device.');
+        return;
+      }
+      if (localStreamRef.current) {
+        localStreamRef.current.addTrack(camTrack);
+      } else {
+        localStreamRef.current = camStream;
+      }
+      if (pcRef.current) {
+        const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) {
+          await sender.replaceTrack(camTrack);
+          videoSenderRef.current = sender;
+        } else {
+          videoSenderRef.current = pcRef.current.addTrack(camTrack, localStreamRef.current);
+        }
+      }
+      currentDeviceIdRef.current = camTrack.getSettings?.().deviceId;
+      camTrack.enabled = !onHold;
+      setVideoOff(false);
+      setSpeakerModeOn(true);
+      setActiveCall((prev) => (prev ? { ...prev, callType: 'video' } : prev));
+      attachStreamsToElements();
+      void refreshAudioOutputs();
+    } catch (err) {
+      setCallError(mapMediaError(err, 'video'));
+    }
+  };
+
   const toggleVideo = () => {
+    if (activeCall?.callType === 'voice') {
+      void upgradeVoiceToVideo();
+      return;
+    }
     const nextOff = !videoOff;
     if (audioFallbackRef.current && !nextOff) {
       audioFallbackRef.current = false;
@@ -2149,69 +2294,98 @@ export function CallProvider({ children }: { children: ReactNode }) {
             )}
           </div>
 
-          {/* Bottom Controls — Exact 7 Clear Primary Buttons: Mute, Camera, Switch, Speaker, Filters, End Call, Screen Share */}
+          {/* Bottom Controls: minimal on Voice Calls (Mute, Video, End); full controls once Video is active */}
           <div className="shrink-0 bg-gradient-to-t from-black/88 to-transparent px-2 pt-3 pb-5 pb-safe sm:px-6 sm:pb-6">
-            <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2 sm:gap-3">
-              <ControlButton
-                onClick={toggleMute}
-                active={muted}
-                label={muted ? 'Unmute' : 'Mute'}
-                icon={muted ? <MicOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Mic className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
-              />
+            {activeCall.callType === 'voice' ? (
+              <div className="mx-auto flex max-w-sm items-center justify-center gap-6">
+                <ControlButton
+                  onClick={toggleMute}
+                  active={muted}
+                  label={muted ? 'Unmute' : 'Mute'}
+                  icon={muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                />
 
-              <ControlButton
-                onClick={toggleVideo}
-                active={videoOff || audioFallbackActive}
-                label={videoOff || audioFallbackActive ? 'Cam On' : 'Cam Off'}
-                icon={videoOff || audioFallbackActive ? <VideoOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Video className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
-              />
+                <ControlButton
+                  onClick={() => void upgradeVoiceToVideo()}
+                  label="Video"
+                  icon={<Video className="h-5 w-5" />}
+                />
 
-              <ControlButton
-                onClick={() => void switchCamera()}
-                label={flippingCamera ? 'Switching' : 'Switch'}
-                icon={<SwitchCamera className={`h-[18px] w-[18px] sm:h-5 sm:w-5 ${flippingCamera ? 'animate-spin' : ''}`} />}
-              />
+                <button
+                  type="button"
+                  onClick={() => void endActiveCall()}
+                  aria-label="End call"
+                  className="flex flex-col items-center gap-1"
+                >
+                  <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#E5484D] text-white shadow-lg transition hover:bg-[#F2555A] active:scale-95">
+                    <PhoneOff className="h-5 w-5" />
+                  </span>
+                  <span className="text-[10px] font-medium text-white/80">End</span>
+                </button>
+              </div>
+            ) : (
+              <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2 sm:gap-3">
+                <ControlButton
+                  onClick={toggleMute}
+                  active={muted}
+                  label={muted ? 'Unmute' : 'Mute'}
+                  icon={muted ? <MicOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Mic className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
+                />
 
-              <ControlButton
-                onClick={() => void cycleSpeakerOutput()}
-                active={speakerModeOn}
-                activeClass="bg-[#00C8D7]/25 text-[#7AEFF8] border border-[#00C8D7]/55"
-                label={audioOutputs[audioOutputIdx]?.kind === 'bluetooth' ? 'Bluetooth' : audioOutputs[audioOutputIdx]?.kind === 'earpiece' ? 'Earpiece' : 'Speaker'}
-                icon={
-                  audioOutputs[audioOutputIdx]?.kind === 'bluetooth'
-                    ? <Bluetooth className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
-                    : <Volume2 className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
-                }
-              />
+                <ControlButton
+                  onClick={toggleVideo}
+                  active={videoOff || audioFallbackActive}
+                  label={videoOff || audioFallbackActive ? 'Cam On' : 'Cam Off'}
+                  icon={videoOff || audioFallbackActive ? <VideoOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <Video className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
+                />
 
-              <ControlButton
-                onClick={() => setShowFilters((v) => !v)}
-                active={showFilters || hasAnyVideoEffect}
-                activeClass="bg-[#00C8D7] text-[#080D0B]"
-                label="Filters"
-                icon={<SlidersHorizontal className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
-              />
+                <ControlButton
+                  onClick={() => void switchCamera()}
+                  label={flippingCamera ? 'Switching' : 'Switch'}
+                  icon={<SwitchCamera className={`h-[18px] w-[18px] sm:h-5 sm:w-5 ${flippingCamera ? 'animate-spin' : ''}`} />}
+                />
 
-              <button
-                type="button"
-                onClick={() => void endActiveCall()}
-                aria-label="End call"
-                className="flex flex-col items-center gap-1"
-              >
-                <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#E5484D] text-white shadow-lg transition hover:bg-[#F2555A] active:scale-95 sm:h-14 sm:w-14">
-                  <PhoneOff className="h-5 w-5" />
-                </span>
-                <span className="text-[10px] font-medium text-white/80">End</span>
-              </button>
+                <ControlButton
+                  onClick={() => void cycleSpeakerOutput()}
+                  active={speakerModeOn}
+                  activeClass="bg-[#00C8D7]/25 text-[#7AEFF8] border border-[#00C8D7]/55"
+                  label={audioOutputs[audioOutputIdx]?.kind === 'bluetooth' ? 'Bluetooth' : audioOutputs[audioOutputIdx]?.kind === 'earpiece' ? 'Earpiece' : 'Speaker'}
+                  icon={
+                    audioOutputs[audioOutputIdx]?.kind === 'bluetooth'
+                      ? <Bluetooth className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
+                      : <Volume2 className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
+                  }
+                />
 
-              <ControlButton
-                onClick={() => void toggleScreenShare()}
-                active={isScreenSharing}
-                activeClass="bg-[#39E879] text-[#080D0B]"
-                label={isScreenSharing ? 'Stop' : 'Share'}
-                icon={isScreenSharing ? <MonitorOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <MonitorUp className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
-              />
-            </div>
+                <ControlButton
+                  onClick={() => setShowFilters((v) => !v)}
+                  active={showFilters || hasAnyVideoEffect}
+                  activeClass="bg-[#00C8D7] text-[#080D0B]"
+                  label="Filters"
+                  icon={<SlidersHorizontal className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => void endActiveCall()}
+                  aria-label="End call"
+                  className="flex flex-col items-center gap-1"
+                >
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#E5484D] text-white shadow-lg transition hover:bg-[#F2555A] active:scale-95 sm:h-14 sm:w-14">
+                    <PhoneOff className="h-5 w-5" />
+                  </span>
+                  <span className="text-[10px] font-medium text-white/80">End</span>
+                </button>
+
+                <ControlButton
+                  onClick={() => void toggleScreenShare()}
+                  active={isScreenSharing}
+                  activeClass="bg-[#39E879] text-[#080D0B]"
+                  label={isScreenSharing ? 'Stop' : 'Share'}
+                  icon={isScreenSharing ? <MonitorOff className="h-[18px] w-[18px] sm:h-5 sm:w-5" /> : <MonitorUp className="h-[18px] w-[18px] sm:h-5 sm:w-5" />}
+                />
+              </div>
+            )}
           </div>
 
           {/* Add Participant Sheet */}

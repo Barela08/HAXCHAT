@@ -233,6 +233,7 @@
         "photoURL": { "type": "string", "maxLength": 160000 },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "isPublic": { "type": "boolean" },
+        "joinMode": { "type": "string", "enum": ["open", "approval"] },
         "inviteCode": { "type": "string", "minLength": 6, "maxLength": 16 },
         "memberCount": { "type": "integer" },
         "isLive": { "type": "boolean" },
@@ -243,6 +244,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["communityId", "name", "ownerUid", "isPublic", "inviteCode", "memberCount", "createdAt", "updatedAt"]
+    },
+    "CommunityJoinRequest": {
+      "title": "CommunityJoinRequest",
+      "description": "Pending request to join a group, channel, or community with admin approval enabled.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoURL": { "type": "string", "maxLength": 160000 },
+        "status": { "type": "string", "enum": ["pending"] },
+        "requestedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "status", "requestedAt"]
     },
     "CommunityMember": {
       "title": "CommunityMember",
@@ -558,6 +573,7 @@
     "/calls/{callId}": { "schema": { "$ref": "#/entities/CallRecord" }, "description": "WebRTC calls" },
     "/communities/{communityId}": { "schema": { "$ref": "#/entities/Community" }, "description": "Community header" },
     "/communities/{communityId}/members/{uid}": { "schema": { "$ref": "#/entities/CommunityMember" }, "description": "Community roles" },
+    "/communities/{communityId}/joinRequests/{uid}": { "schema": { "$ref": "#/entities/CommunityJoinRequest" }, "description": "Pending group join requests when admin approval is enabled" },
     "/communities/{communityId}/channels/{channelId}": { "schema": { "$ref": "#/entities/CommunityChannel" }, "description": "Community channels" },
     "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "Moderation reports" },
     "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRole" }, "description": "Admin role registry" },

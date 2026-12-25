@@ -61,6 +61,7 @@ import {
   verifyFileMagicBytes,
 } from '../lib/mediaValidation';
 import { dispatchNotification } from '../lib/notifications';
+import { triggerWebPushNotification } from '../lib/pushNotifications';
 import { checkClientRateLimit } from '../lib/rateLimit';
 import { uploadConversationAttachment } from '../lib/storageUpload';
 import type {
@@ -68,6 +69,8 @@ import type {
   ChannelMessage,
   Community,
   CommunityChannel,
+  CommunityJoinMode,
+  CommunityJoinRequest,
   CommunityMember,
   CommunityRef,
   CommunityRole,
@@ -249,6 +252,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   const [newColor, setNewColor] = useState(COLOR_SWATCHES[0]);
   const [newPhotoUrl, setNewPhotoUrl] = useState<string>('');
   const [newPublic, setNewPublic] = useState(false);
+  const [newJoinMode, setNewJoinMode] = useState<CommunityJoinMode>('open');
   const [newSendPermission, setNewSendPermission] = useState<'everyone' | 'admins'>(
     defaultKind === 'channel' ? 'admins' : 'everyone',
   );
@@ -286,6 +290,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   const [editColor, setEditColor] = useState(COLOR_SWATCHES[0]);
   const [editPhotoUrl, setEditPhotoUrl] = useState('');
   const [editPublic, setEditPublic] = useState(false);
+  const [editJoinMode, setEditJoinMode] = useState<CommunityJoinMode>('open');
   const [editSendPermission, setEditSendPermission] = useState<'everyone' | 'admins'>('everyone');
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -307,13 +312,18 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   const [chanName, setChanName] = useState('');
   const [chanType, setChanType] = useState<'announcement' | 'subgroup'>('subgroup');
 
-  // Member panel + Add member search
+  // Member panel + Add member search + Join Requests
   const [showMembers, setShowMembers] = useState(false);
   const [memberQuery, setMemberQuery] = useState('');
   const [memberSearchResults, setMemberSearchResults] = useState<UsernameReservation[]>([]);
   const [searchingMembers, setSearchingMembers] = useState(false);
   const [memberActionMsg, setMemberActionMsg] = useState<string | null>(null);
   const [addingUid, setAddingUid] = useState<string | null>(null);
+  const [joinRequests, setJoinRequests] = useState<CommunityJoinRequest[]>([]);
+  const [myJoinRequest, setMyJoinRequest] = useState<CommunityJoinRequest | null>(null);
+  const [joinBusy, setJoinBusy] = useState(false);
+  const [joinFeedback, setJoinFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [requestActionUid, setRequestActionUid] = useState<string | null>(null);
 
   // 1. Subscribe to public communities
   useEffect(() => {
@@ -467,6 +477,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
               photoURL: d.photoURL,
               ownerUid: d.ownerUid || '',
               isPublic: Boolean(d.isPublic),
+              joinMode: d.joinMode === 'approval' ? 'approval' : 'open',
               inviteCode: targetInviteCode,
               memberCount: typeof d.memberCount === 'number' ? d.memberCount : 1,
             } as Community;
@@ -631,8 +642,44 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     return unsub;
   }, [activeCommunity, activeChannel, membership]);
 
+  // Listen to my own pending join request when viewing a group I have not joined yet
+  useEffect(() => {
+    setJoinFeedback(null);
+    if (!activeCommunity?.communityId || !uid || membership) {
+      setMyJoinRequest(null);
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'communities', activeCommunity.communityId, 'joinRequests', uid),
+      (snap) => {
+        setMyJoinRequest(snap.exists() ? (snap.data() as CommunityJoinRequest) : null);
+      },
+      () => setMyJoinRequest(null),
+    );
+    return unsub;
+  }, [activeCommunity?.communityId, uid, membership]);
+
   const isStaff = membership?.role === 'owner' || membership?.role === 'admin' || membership?.role === 'moderator';
-  const isAdmin = membership?.role === 'owner' || membership?.role === 'admin';
+  const isAdmin = membership?.role === 'owner' || membership?.role === 'admin' || Boolean(activeCommunity?.ownerUid && activeCommunity.ownerUid === uid);
+
+  // Live listener on pending join requests for admins/owners
+  useEffect(() => {
+    if (!activeCommunity?.communityId || !isAdmin || !uid) {
+      setJoinRequests([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'communities', activeCommunity.communityId, 'joinRequests'), limit(50)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as CommunityJoinRequest)
+          .sort((a, b) => (b.requestedAt?.toMillis?.() ?? 0) - (a.requestedAt?.toMillis?.() ?? 0));
+        setJoinRequests(list);
+      },
+      () => setJoinRequests([]),
+    );
+    return unsub;
+  }, [activeCommunity?.communityId, isAdmin, uid]);
   const canPostHere = activeChannel?.type === 'subgroup' || isStaff;
   const activeKindMeta = getKindMeta(activeCommunity?.kind);
   const headingMeta = getSpaceHeading(defaultKind, tab);
@@ -712,6 +759,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     photoURL?: string;
     ownerUid: string;
     isPublic: boolean;
+    joinMode?: CommunityJoinMode;
     memberCount: number;
   }) => {
     if (!c.inviteCode) return;
@@ -726,6 +774,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         ...(c.photoURL ? { photoURL: c.photoURL } : {}),
         ownerUid: c.ownerUid,
         isPublic: c.isPublic,
+        joinMode: c.joinMode === 'approval' ? 'approval' : 'open',
         memberCount: c.memberCount,
         updatedAt: serverTimestamp(),
       });
@@ -876,6 +925,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         ...(newPhotoUrl ? { photoURL: newPhotoUrl } : {}),
         ownerUid: uid,
         isPublic: newPublic,
+        joinMode: newJoinMode,
         inviteCode,
         memberCount: 1,
         createdAt: serverTimestamp(),
@@ -1009,6 +1059,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
           photoURL: created.photoURL,
           ownerUid: created.ownerUid,
           isPublic: created.isPublic,
+          joinMode: created.joinMode || 'open',
           memberCount: created.memberCount,
         });
         setJoinedDocs((prev) => ({ ...prev, [communityId]: created }));
@@ -1018,6 +1069,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
       setNewName('');
       setNewDesc('');
       setNewPhotoUrl('');
+      setNewJoinMode('open');
       setNewSendPermission(defaultKind === 'channel' ? 'admins' : 'everyone');
       setInitMemberQuery('');
       setInitMemberResults([]);
@@ -1038,36 +1090,53 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   };
 
   const handleAddMemberToActive = async (target: UsernameReservation) => {
-    if (!activeCommunity || !isAdmin || !uid || !profile) return;
+    if (!activeCommunity || !isAdmin || !uid || !profile || !user) return;
     setAddingUid(target.uid);
     setMemberActionMsg(null);
     const cId = activeCommunity.communityId;
     const kind: SpaceKind = activeCommunity.kind || 'community';
     try {
+      // Check if user is already a member so batch never fails unexpectedly
+      const existingMem = await getDoc(doc(db, 'communities', cId, 'members', target.uid)).catch(() => null);
+      if (existingMem && existingMem.exists()) {
+        setMemberSearchResults((prev) => prev.filter((u) => u.uid !== target.uid));
+        setMemberActionMsg(`@${target.username} is already a member.`);
+        return;
+      }
+
+      const freshSnap = !activeCommunity.ownerUid ? await getDoc(doc(db, 'communities', cId)).catch(() => null) : null;
+      const spaceData = freshSnap && freshSnap.exists() ? (freshSnap.data() as Community) : activeCommunity;
+      const cleanName = (spaceData.name || 'HAXCHAT Space').slice(0, COMMUNITY_NAME_MAX);
+      const cleanUsername = (target.username || '').replace(/^@+/, '').trim();
+      const cleanDisplay = (target.displayName || cleanUsername || 'Member').slice(0, 60);
+
       const batch = writeBatch(db);
       batch.set(doc(db, 'communities', cId, 'members', target.uid), {
         uid: target.uid,
-        username: target.username,
-        displayName: target.displayName || target.username,
+        username: cleanUsername,
+        displayName: cleanDisplay,
         role: 'member',
         joinedAt: serverTimestamp(),
       });
       batch.set(doc(db, 'users', target.uid, 'communityRefs', cId), {
         communityId: cId,
-        name: activeCommunity.name,
-        kind,
-        iconColor: activeCommunity.iconColor || '#39E879',
-        ...(activeCommunity.photoURL ? { photoURL: activeCommunity.photoURL } : {}),
+        name: cleanName,
+        kind: spaceData.kind || kind,
+        iconColor: spaceData.iconColor || '#39E879',
+        ...(spaceData.photoURL ? { photoURL: spaceData.photoURL } : {}),
         role: 'member',
-        isPublic: activeCommunity.isPublic,
+        isPublic: Boolean(spaceData.isPublic),
         updatedAt: serverTimestamp(),
       });
       batch.update(doc(db, 'communities', cId), {
         memberCount: increment(1),
         updatedAt: serverTimestamp(),
       });
+      batch.delete(doc(db, 'communities', cId, 'joinRequests', target.uid));
       await batch.commit();
 
+      const notifTitle = `Added to ${kind}: ${cleanName}`;
+      const notifBody = `@${profile.username} added you to ${cleanName}.`;
       void dispatchNotification({
         recipientUid: target.uid,
         actorUid: uid,
@@ -1075,20 +1144,111 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         type: 'community',
         eventType: 'community_invite',
         eventId: `invite_${cId}_${target.uid}`,
-        title: `Added to ${kind}: ${activeCommunity.name}`,
-        body: `@${profile.username} added you to ${activeCommunity.name}.`,
+        title: notifTitle,
+        body: notifBody,
         targetType: 'community',
         targetId: cId,
         link: `/app/communities/${cId}`,
       }).catch(() => {});
+      void triggerWebPushNotification(user, {
+        recipientUids: [target.uid],
+        title: notifTitle,
+        body: notifBody,
+        url: `/app/communities/${cId}`,
+        tag: `comm_invite_${cId}`,
+        kind: 'message',
+      });
 
       setMemberSearchResults((prev) => prev.filter((u) => u.uid !== target.uid));
-      setMemberActionMsg(`Added @${target.username} successfully.`);
+      setMemberActionMsg(`Added @${cleanUsername} successfully.`);
     } catch (err) {
-      setMemberActionMsg(err instanceof Error ? err.message : 'Could not add member.');
+      if (isPermissionDeniedError(err)) {
+        setMemberActionMsg('Could not add member — verify the latest database rules are published and your email is verified.');
+      } else {
+        setMemberActionMsg(err instanceof Error ? err.message : 'Could not add member.');
+      }
       handleFirestoreError(err, OperationType.WRITE, `communities/${cId}/members/${target.uid}`);
     } finally {
       setAddingUid(null);
+    }
+  };
+
+  const handleApproveJoinRequest = async (req: CommunityJoinRequest) => {
+    if (!activeCommunity || !isAdmin || !uid || !profile || !user) return;
+    setRequestActionUid(req.uid);
+    setMemberActionMsg(null);
+    const cId = activeCommunity.communityId;
+    const kind: SpaceKind = activeCommunity.kind || 'group';
+    try {
+      const existingMem = await getDoc(doc(db, 'communities', cId, 'members', req.uid)).catch(() => null);
+      const batch = writeBatch(db);
+      if (!existingMem || !existingMem.exists()) {
+        batch.set(doc(db, 'communities', cId, 'members', req.uid), {
+          uid: req.uid,
+          username: req.username,
+          displayName: req.displayName || req.username,
+          role: 'member',
+          joinedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'users', req.uid, 'communityRefs', cId), {
+          communityId: cId,
+          name: activeCommunity.name,
+          kind,
+          iconColor: activeCommunity.iconColor || '#39E879',
+          ...(activeCommunity.photoURL ? { photoURL: activeCommunity.photoURL } : {}),
+          role: 'member',
+          isPublic: Boolean(activeCommunity.isPublic),
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'communities', cId), {
+          memberCount: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.delete(doc(db, 'communities', cId, 'joinRequests', req.uid));
+      await batch.commit();
+
+      const notifTitle = `Request approved: ${activeCommunity.name}`;
+      const notifBody = `@${profile.username} approved your request to join ${activeCommunity.name}.`;
+      void dispatchNotification({
+        recipientUid: req.uid,
+        actorUid: uid,
+        actorUsername: profile.username,
+        type: 'community',
+        eventType: 'community_invite',
+        eventId: `approved_${cId}_${req.uid}_${Date.now()}`,
+        title: notifTitle,
+        body: notifBody,
+        targetType: 'community',
+        targetId: cId,
+        link: `/app/communities/${cId}`,
+      }).catch(() => {});
+      void triggerWebPushNotification(user, {
+        recipientUids: [req.uid],
+        title: notifTitle,
+        body: notifBody,
+        url: `/app/communities/${cId}`,
+        tag: `comm_approved_${cId}`,
+        kind: 'message',
+      });
+      setMemberActionMsg(`Approved @${req.username}.`);
+    } catch (err) {
+      setMemberActionMsg(err instanceof Error ? err.message : 'Could not approve request.');
+    } finally {
+      setRequestActionUid(null);
+    }
+  };
+
+  const handleRejectJoinRequest = async (req: CommunityJoinRequest) => {
+    if (!activeCommunity || !isAdmin) return;
+    setRequestActionUid(req.uid);
+    try {
+      await deleteDoc(doc(db, 'communities', activeCommunity.communityId, 'joinRequests', req.uid));
+      setMemberActionMsg(`Declined @${req.username}.`);
+    } catch (err) {
+      setMemberActionMsg(err instanceof Error ? err.message : 'Could not decline request.');
+    } finally {
+      setRequestActionUid(null);
     }
   };
 
@@ -1112,13 +1272,68 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
   };
 
   const handleJoin = async (community: Community) => {
-    if (!uid || !profile) return;
+    if (!uid || !profile || !user) return;
     const cId = community.communityId;
+    setJoinBusy(true);
+    setJoinFeedback(null);
+
+    if (community.joinMode === 'approval') {
+      try {
+        await setDoc(doc(db, 'communities', cId, 'joinRequests', uid), {
+          uid,
+          username: profile.username,
+          displayName: profile.displayName || profile.username,
+          ...(profile.photoURL ? { photoURL: profile.photoURL } : {}),
+          status: 'pending',
+          requestedAt: serverTimestamp(),
+        });
+        if (community.ownerUid && community.ownerUid !== uid) {
+          const title = `Join request: ${community.name}`;
+          const body = `@${profile.username} wants to join ${community.name}.`;
+          void dispatchNotification({
+            recipientUid: community.ownerUid,
+            actorUid: uid,
+            actorUsername: profile.username,
+            type: 'community',
+            eventType: 'community_join_request',
+            eventId: `joinreq_${cId}_${uid}`,
+            title,
+            body,
+            targetType: 'community',
+            targetId: cId,
+            link: `/app/communities/${cId}`,
+          }).catch(() => {});
+          void triggerWebPushNotification(user, {
+            recipientUids: [community.ownerUid],
+            title,
+            body,
+            url: `/app/communities/${cId}`,
+            tag: `joinreq_${cId}`,
+            kind: 'message',
+          });
+        }
+        setJoinFeedback({ kind: 'ok', text: 'Request sent! Waiting for a group admin to approve.' });
+      } catch (err) {
+        setJoinFeedback({
+          kind: 'err',
+          text: isPermissionDeniedError(err)
+            ? 'Could not send request. Ask the admin to publish the latest database rules or add you by @username.'
+            : err instanceof Error
+              ? err.message
+              : 'Could not send join request.',
+        });
+        handleFirestoreError(err, OperationType.WRITE, `communities/${cId}/joinRequests/${uid}`);
+      } finally {
+        setJoinBusy(false);
+      }
+      return;
+    }
+
     const batch = writeBatch(db);
     batch.set(doc(db, 'communities', cId, 'members', uid), {
       uid,
       username: profile.username,
-      displayName: profile.displayName,
+      displayName: profile.displayName || profile.username,
       role: 'member',
       joinedAt: serverTimestamp(),
     });
@@ -1138,8 +1353,34 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     });
     try {
       await batch.commit();
+      setJoinFeedback({ kind: 'ok', text: 'Joined successfully!' });
     } catch (err) {
+      setJoinFeedback({
+        kind: 'err',
+        text: isPermissionDeniedError(err)
+          ? 'This group requires admin approval or updated invite rules. Try requesting to join or ask an admin to add you by @username.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not join right now.',
+      });
       handleFirestoreError(err, OperationType.WRITE, `communities/${cId}/members/${uid}`);
+    } finally {
+      setJoinBusy(false);
+    }
+  };
+
+  const handleCancelJoinRequest = async (community: Community) => {
+    if (!uid) return;
+    setJoinBusy(true);
+    setJoinFeedback(null);
+    try {
+      await deleteDoc(doc(db, 'communities', community.communityId, 'joinRequests', uid));
+      setMyJoinRequest(null);
+      setJoinFeedback({ kind: 'ok', text: 'Join request cancelled.' });
+    } catch {
+      setJoinFeedback({ kind: 'err', text: 'Could not cancel request right now.' });
+    } finally {
+      setJoinBusy(false);
     }
   };
 
@@ -1342,6 +1583,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         photoURL: activeCommunity.photoURL,
         ownerUid: activeCommunity.ownerUid,
         isPublic: activeCommunity.isPublic,
+        joinMode: activeCommunity.joinMode || 'open',
         memberCount: activeCommunity.memberCount,
       });
     }
@@ -1452,6 +1694,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
     setEditColor(activeCommunity.iconColor || COLOR_SWATCHES[0]);
     setEditPhotoUrl(activeCommunity.photoURL || '');
     setEditPublic(activeCommunity.isPublic);
+    setEditJoinMode(activeCommunity.joinMode === 'approval' ? 'approval' : 'open');
     setEditSendPermission(activeChannel?.type === 'announcement' ? 'admins' : 'everyone');
     setSettingsMsg(null);
     setShowSettings(true);
@@ -1475,6 +1718,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         iconColor: editColor,
         photoURL: editPhotoUrl,
         isPublic: editPublic,
+        joinMode: editJoinMode,
         updatedAt: serverTimestamp(),
       };
       await updateDoc(doc(db, 'communities', cId), spacePatch);
@@ -1525,6 +1769,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
               iconColor: editColor,
               photoURL: editPhotoUrl,
               isPublic: editPublic,
+              joinMode: editJoinMode,
             }
           : prev,
       );
@@ -1538,6 +1783,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         photoURL: editPhotoUrl,
         ownerUid: activeCommunity.ownerUid,
         isPublic: editPublic,
+        joinMode: editJoinMode,
         memberCount: activeCommunity.memberCount,
       });
       setSettingsMsg({ kind: 'ok', text: 'Settings saved!' });
@@ -1578,6 +1824,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
         photoURL: activeCommunity.photoURL,
         ownerUid: activeCommunity.ownerUid,
         isPublic: activeCommunity.isPublic,
+        joinMode: activeCommunity.joinMode || 'open',
         memberCount: activeCommunity.memberCount,
       });
       if (oldCode && oldCode !== nextCode) {
@@ -1909,14 +2156,48 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
             <p className="mt-3 text-xs text-[var(--text-muted)]">
               {activeCommunity.memberCount} member{activeCommunity.memberCount === 1 ? '' : 's'}
               {activeCommunity.inviteCode ? ` · Code: ${activeCommunity.inviteCode}` : ''}
+              {activeCommunity.joinMode === 'approval' ? ' · Admin approval required' : ' · Auto-join'}
             </p>
-            <button
-              type="button"
-              onClick={() => void handleJoin(activeCommunity)}
-              className="mt-6 min-h-[46px] rounded-xl bg-[var(--accent)] px-6 text-sm font-semibold text-[var(--accent-fg)]"
-            >
-              Join {activeKindMeta.label}
-            </button>
+            {joinFeedback && (
+              <p
+                role="alert"
+                className={`mt-4 max-w-md rounded-xl px-4 py-2.5 text-xs ${
+                  joinFeedback.kind === 'ok'
+                    ? 'bg-[var(--accent)]/12 text-[var(--accent)]'
+                    : 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                }`}
+              >
+                {joinFeedback.text}
+              </p>
+            )}
+            {myJoinRequest ? (
+              <div className="mt-5 flex flex-col items-center gap-2.5">
+                <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-5 py-3 text-xs font-semibold text-[var(--accent)]">
+                  Request sent · Waiting for admin approval
+                </div>
+                <button
+                  type="button"
+                  disabled={joinBusy}
+                  onClick={() => void handleCancelJoinRequest(activeCommunity)}
+                  className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--danger)]"
+                >
+                  Cancel Request
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={joinBusy}
+                onClick={() => void handleJoin(activeCommunity)}
+                className="mt-6 min-h-[46px] rounded-xl bg-[var(--accent)] px-6 text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-60"
+              >
+                {joinBusy
+                  ? 'Please wait…'
+                  : activeCommunity.joinMode === 'approval'
+                    ? `Request to Join ${activeKindMeta.label}`
+                    : `Join ${activeKindMeta.label}`}
+              </button>
+            )}
           </div>
         ) : (
           <>
@@ -2006,7 +2287,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                 <button
                   type="button"
                   onClick={() => setShowMembers((v) => !v)}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition ${
+                  className={`relative inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition ${
                     showMembers
                       ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
                       : 'border-[var(--border)] hover:bg-[var(--surface-2)]'
@@ -2014,6 +2295,11 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                 >
                   <UserPlus className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">{members.length}</span>
+                  {isAdmin && joinRequests.length > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-black">
+                      {joinRequests.length}
+                    </span>
+                  )}
                 </button>
                 {membership.role !== 'owner' && (
                   <button
@@ -2201,7 +2487,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                           ? `Message #${activeChannel?.name || 'chat'}…`
                           : 'Only admins and moderators can post in this channel.'
                     }
-                    className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm disabled:opacity-60"
+                    className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm disabled:opacity-60"
                   />
                   <button
                     type="submit"
@@ -2233,12 +2519,80 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                   </div>
 
                   <div className="flex-1 overflow-y-auto p-3 space-y-4">
+                    {/* Share Invite Link (available to ALL members) */}
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="flex items-center gap-1.5 text-xs font-semibold">
+                          <Share2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                          Invite Link
+                        </p>
+                        <span className="text-[10px] text-[var(--text-muted)]">
+                          {activeCommunity.joinMode === 'approval' ? 'Approval required' : 'Auto-join'}
+                        </span>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyRawLink()}
+                          className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] font-semibold hover:border-[var(--accent)]"
+                        >
+                          {copiedInvite ? <Check className="h-3.5 w-3.5 text-[#39E879]" /> : <Copy className="h-3.5 w-3.5" />}
+                          {copiedInvite ? 'Copied' : 'Copy Link'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void openInviteModal()}
+                          className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-[var(--accent)] px-2 text-[11px] font-semibold text-[var(--accent-fg)]"
+                        >
+                          <Send className="h-3 w-3" />
+                          Send
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Pending Join Requests (Owner & Admins) */}
+                    {isAdmin && joinRequests.length > 0 && (
+                      <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
+                        <p className="text-xs font-bold text-amber-400">
+                          Join Requests ({joinRequests.length})
+                        </p>
+                        <ul className="space-y-2">
+                          {joinRequests.map((req) => (
+                            <li key={req.uid} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] p-2 text-xs">
+                              <div className="min-w-0">
+                                <p className="truncate font-semibold">{req.displayName}</p>
+                                <p className="truncate text-[10px] text-[var(--text-muted)]">@{req.username}</p>
+                              </div>
+                              <div className="mt-2 flex gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={requestActionUid === req.uid}
+                                  onClick={() => void handleApproveJoinRequest(req)}
+                                  className="min-h-[30px] flex-1 rounded-md bg-[var(--accent)] px-2 text-[11px] font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={requestActionUid === req.uid}
+                                  onClick={() => void handleRejectJoinRequest(req)}
+                                  className="min-h-[30px] flex-1 rounded-md border border-[var(--border)] px-2 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--danger)] disabled:opacity-50"
+                                >
+                                  Decline
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                     {/* Add Member Box (Owner & Admins) */}
                     {isAdmin && (
                       <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
                         <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold">
                           <UserPlus className="h-3.5 w-3.5 text-[#39E879]" />
-                          Add Member
+                          Add Member by @username
                         </p>
                         <form onSubmit={handleSearchAddMembers} className="flex gap-1.5">
                           <input
@@ -2495,8 +2849,39 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                   className="accent-[var(--accent)]"
                 />
                 {newPublic ? <Globe className="h-3.5 w-3.5 text-[#39E879]" /> : <Lock className="h-3.5 w-3.5" />}
-                Public (anyone with link can join)
+                Public (anyone can discover)
               </label>
+            </div>
+
+            {/* Invite Link Join Mode */}
+            <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+              <p className="text-xs font-semibold">Joining via Invite Link</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewJoinMode('open')}
+                  className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+                    newJoinMode === 'open'
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  Auto-Join
+                  <span className="block text-[10px] font-normal text-[var(--text-muted)]">Join right away</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewJoinMode('approval')}
+                  className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+                    newJoinMode === 'approval'
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  Admin Approval
+                  <span className="block text-[10px] font-normal text-[var(--text-muted)]">Requests need OK</span>
+                </button>
+              </div>
             </div>
 
             {/* Optional: Add initial members right away */}
@@ -2517,7 +2902,7 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                     }
                   }}
                   placeholder="Search @username or name…"
-                  className="min-h-[38px] flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs"
+                  className="min-h-[38px] min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs"
                 />
                 <button
                   type="button"
@@ -2763,8 +3148,42 @@ export function CommunitiesPage({ defaultKind }: { defaultKind?: SpaceKind } = {
                   className="accent-[var(--accent)]"
                 />
                 {editPublic ? <Globe className="h-3.5 w-3.5 text-[#39E879]" /> : <Lock className="h-3.5 w-3.5" />}
-                Public (anyone with link can join)
+                Public (anyone can discover)
               </label>
+            </div>
+
+            {/* Invite Link Join Mode (Auto-Join vs Admin Approval) */}
+            <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+              <p className="text-xs font-semibold">When someone opens the invite link</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditJoinMode('open')}
+                  className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+                    editJoinMode === 'open'
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  Auto-Join
+                  <span className="block text-[10px] font-normal text-[var(--text-muted)]">Add automatically</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditJoinMode('approval')}
+                  className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+                    editJoinMode === 'approval'
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  Admin Approval
+                  <span className="block text-[10px] font-normal text-[var(--text-muted)]">Send join request</span>
+                </button>
+              </div>
+              <p className="text-[10px] text-[var(--text-muted)]">
+                Any member can share the invite link. Admins can approve or decline requests inside the Members panel.
+              </p>
             </div>
 
             {/* Invite Link Management */}

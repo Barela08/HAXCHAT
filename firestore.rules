@@ -495,7 +495,7 @@ service cloud.firestore {
 
     function isValidCommunity(data, communityId) {
       return data.keys().hasAll(['communityId', 'name', 'ownerUid', 'isPublic', 'inviteCode', 'memberCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['communityId', 'name', 'description', 'kind', 'iconColor', 'photoURL', 'ownerUid', 'isPublic', 'inviteCode', 'memberCount', 'isLive', 'liveTitle', 'liveStartedBy', 'liveStartedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['communityId', 'name', 'description', 'kind', 'iconColor', 'photoURL', 'ownerUid', 'isPublic', 'joinMode', 'inviteCode', 'memberCount', 'isLive', 'liveTitle', 'liveStartedBy', 'liveStartedAt', 'createdAt', 'updatedAt'])
         && data.communityId == communityId
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
         && isOptionalString(data, 'description', 300)
@@ -504,6 +504,7 @@ service cloud.firestore {
         && isValidSpacePhotoUrl(data)
         && isValidId(data.ownerUid)
         && data.isPublic is bool
+        && (!('joinMode' in data) || data.joinMode in ['open', 'approval'])
         && data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 16
         && data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 100000
         && (!('isLive' in data) || data.isLive is bool)
@@ -537,9 +538,25 @@ service cloud.firestore {
         && data.joinedAt is timestamp;
     }
 
+    function isValidJoinRequest(data, uid) {
+      return data.keys().hasAll(['uid', 'username', 'displayName', 'status', 'requestedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'photoURL', 'status', 'requestedAt'])
+        && data.uid == uid
+        && isValidUsername(data.username)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isValidSpacePhotoUrl(data)
+        && data.status == 'pending'
+        && data.requestedAt is timestamp;
+    }
+
     function communityMemberRole(communityId, uid) {
       let m = get(/databases/$(database)/documents/communities/$(communityId)/members/$(uid));
       return m != null ? m.data.role : '';
+    }
+
+    function isCommunityOwner(communityId) {
+      let c = get(/databases/$(database)/documents/communities/$(communityId));
+      return isSignedIn() && c != null && c.data.ownerUid == request.auth.uid;
     }
 
     function isCommunityMember(communityId) {
@@ -548,12 +565,12 @@ service cloud.firestore {
 
     function isCommunityStaff(communityId) {
       let role = communityMemberRole(communityId, request.auth.uid);
-      return isSignedIn() && role in ['owner', 'admin', 'moderator'];
+      return isSignedIn() && (role in ['owner', 'admin', 'moderator'] || isCommunityOwner(communityId));
     }
 
     function isCommunityAdmin(communityId) {
       let role = communityMemberRole(communityId, request.auth.uid);
-      return isSignedIn() && role in ['owner', 'admin'];
+      return isSignedIn() && (role in ['owner', 'admin'] || isCommunityOwner(communityId));
     }
 
     function isValidChannel(data, channelId) {
@@ -1085,9 +1102,10 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          ((isCommunityAdmin(communityId) || existing().ownerUid == request.auth.uid) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'iconColor', 'photoURL', 'isPublic', 'inviteCode', 'memberCount', 'isLive', 'liveTitle', 'liveStartedBy', 'liveStartedAt', 'updatedAt'])) ||
+          ((isCommunityAdmin(communityId) || existing().ownerUid == request.auth.uid) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'iconColor', 'photoURL', 'isPublic', 'joinMode', 'inviteCode', 'memberCount', 'isLive', 'liveTitle', 'liveStartedBy', 'liveStartedAt', 'updatedAt'])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
             && incoming().memberCount == existing().memberCount + 1
+            && (!('joinMode' in existing()) || existing().joinMode == 'open')
             && !exists(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid))
             && existsAfter(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
@@ -1100,14 +1118,16 @@ service cloud.firestore {
 
       match /members/{uid} {
         allow get: if isSignedIn() && isValidId(communityId) && isValidId(uid)
-          && (isOwner(uid) || isCommunityMember(communityId));
-        allow list: if isSignedIn() && isValidId(communityId) && isCommunityMember(communityId);
+          && (isOwner(uid) || isCommunityMember(communityId) || isCommunityOwner(communityId));
+        allow list: if isSignedIn() && isValidId(communityId) && (isCommunityMember(communityId) || isCommunityOwner(communityId));
         allow create: if isVerified() && isValidId(communityId) && isValidId(uid)
           && isValidCommunityMember(incoming(), uid)
           && incoming().joinedAt == request.time
           && (
             (isOwner(uid) && incoming().role == 'owner' && getAfter(/databases/$(database)/documents/communities/$(communityId)).data.ownerUid == uid) ||
-            (isOwner(uid) && incoming().role == 'member' && exists(/databases/$(database)/documents/communities/$(communityId))) ||
+            (isOwner(uid) && incoming().role == 'member'
+              && exists(/databases/$(database)/documents/communities/$(communityId))
+              && (!('joinMode' in get(/databases/$(database)/documents/communities/$(communityId)).data) || get(/databases/$(database)/documents/communities/$(communityId)).data.joinMode == 'open')) ||
             (isCommunityAdmin(communityId) && incoming().role == 'member')
           );
         allow update: if isVerified() && isValidId(communityId) && isValidId(uid)
@@ -1120,6 +1140,20 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName']);
         allow delete: if isVerified() && isValidId(communityId) && isValidId(uid)
           && ((isOwner(uid) && existing().role != 'owner') || (isCommunityAdmin(communityId) && existing().role != 'owner'));
+      }
+
+      match /joinRequests/{uid} {
+        allow get: if isSignedIn() && isValidId(communityId) && isValidId(uid)
+          && (isOwner(uid) || isCommunityAdmin(communityId));
+        allow list: if isSignedIn() && isValidId(communityId) && isCommunityAdmin(communityId);
+        allow create: if isVerified() && isValidId(communityId) && isValidId(uid)
+          && isOwner(uid)
+          && exists(/databases/$(database)/documents/communities/$(communityId))
+          && !isCommunityMember(communityId)
+          && isValidJoinRequest(incoming(), uid)
+          && incoming().requestedAt == request.time;
+        allow delete: if isVerified() && isValidId(communityId) && isValidId(uid)
+          && (isOwner(uid) || isCommunityAdmin(communityId));
       }
 
       match /channels/{channelId} {
@@ -1172,6 +1206,7 @@ service cloud.firestore {
         && isValidSpacePhotoUrl(incoming())
         && isValidId(incoming().ownerUid)
         && incoming().isPublic is bool
+        && (!('joinMode' in incoming()) || incoming().joinMode in ['open', 'approval'])
         && incoming().memberCount is int && incoming().memberCount >= 1 && incoming().memberCount <= 100000
         && incoming().updatedAt == request.time
         && (

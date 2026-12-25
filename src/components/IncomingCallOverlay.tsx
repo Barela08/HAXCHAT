@@ -238,6 +238,16 @@ export function IncomingCallOverlay({
       role="dialog"
       aria-modal="true"
       aria-label={`Incoming ${call.callType} call from ${callerName}`}
+      onPointerDown={() => {
+        if (!silenced && soundEnabled && ringtoneId !== 'silent') {
+          if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+            void audioCtxRef.current.resume().catch(() => {});
+          }
+          if (customAudioRef.current && customAudioRef.current.paused) {
+            void customAudioRef.current.play().catch(() => {});
+          }
+        }
+      }}
     >
       <div className="relative flex h-full w-full flex-col items-center justify-between overflow-hidden bg-gradient-to-b from-[#0D1E17] via-[#07110D] to-[#040806] px-6 py-10 text-white shadow-2xl pb-safe pt-safe sm:h-auto sm:max-h-[700px] sm:max-w-md sm:rounded-[2rem] sm:border sm:border-emerald-400/20">
         {/* Ambient radial glow */}

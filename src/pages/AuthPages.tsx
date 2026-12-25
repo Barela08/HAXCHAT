@@ -50,7 +50,7 @@ function GoogleButton({ onClick, disabled, label }: { onClick: () => void; disab
 
 function AuthShell({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--text)]">
+    <div className="flex min-h-[100dvh] flex-col bg-[var(--bg)] text-[var(--text)]">
       <div className="mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-5 sm:px-6">
         <Link to="/" aria-label="HAXCHAT home">
           <HaxchatLogo size={30} showWordmark showCredit />

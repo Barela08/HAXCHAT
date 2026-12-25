@@ -52,6 +52,7 @@ export function notificationMatchesTab(
       item.type === 'community' ||
       item.type === 'story' ||
       item.eventType === 'community_invite' ||
+      item.eventType === 'community_join_request' ||
       item.eventType === 'community_announcement' ||
       item.eventType === 'community_update' ||
       item.eventType === 'new_story' ||

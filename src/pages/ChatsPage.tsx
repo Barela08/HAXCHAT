@@ -82,6 +82,7 @@ import {
   parseQuickGifText,
   type QuickGifCard,
 } from '../lib/emojis';
+import { getCached, setCached } from '../lib/appCache';
 import { useContactAliases } from '../lib/contactAliases';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -268,9 +269,15 @@ export function ChatsPage() {
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
   };
 
-  // Subscribe to user's inbox list
+  // Subscribe to user's inbox list (with instant stale-while-revalidate cache paint)
   useEffect(() => {
     if (!uid) return;
+    const cacheKey = `recent_chats:${uid}`;
+    const cached = getCached<UserChatMeta[]>(cacheKey, 1000 * 60 * 30);
+    if (cached && cached.length > 0) {
+      setChats((prev) => (prev.length > 0 ? prev : cached));
+      setLoadingChats(false);
+    }
     const path = `users/${uid}/chats`;
     const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(50));
     const unsub = onSnapshot(
@@ -282,6 +289,7 @@ export function ChatsPage() {
           return (b.updatedAt?.toMillis() ?? 0) - (a.updatedAt?.toMillis() ?? 0);
         });
         setChats(list);
+        setCached(cacheKey, list);
         setLoadingChats(false);
       },
       (err) => {
@@ -3009,7 +3017,7 @@ export function ChatsPage() {
                 value={handleQuery}
                 onChange={(e) => setHandleQuery(e.target.value)}
                 placeholder="Search @username or name…"
-                className="min-h-[44px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 text-sm focus:border-[var(--accent)] focus:outline-none"
               />
               <button type="submit" disabled={searchingUsers} className="min-h-[44px] rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-50">
                 {searchingUsers ? '…' : 'Search'}

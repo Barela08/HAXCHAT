@@ -1,3 +1,4 @@
+import { signInWithCustomToken } from 'firebase/auth';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Check, CheckCircle2, Clock, Copy, Laptop, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import QRCode from 'qrcode';
@@ -6,7 +7,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { HaxchatLogo } from '../components/HaxchatLogo';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
-import { db } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import { parseDeviceLabel } from '../lib/rateLimit';
 
 const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -101,69 +102,69 @@ export function LinkDeviceWebPage() {
       let expiresAtMs = Date.now() + PAIR_TTL_MS;
       let lastErr: unknown = null;
 
-      // Primary: Firestore pairing session (works on static hosts & custom domains once rules are published)
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const candidateCode = generatePairingCode();
-        const candidateToken = generatePairToken();
-        try {
-          await Promise.race([
-            setDoc(doc(db, 'devicePairingSessions', candidateCode), {
-              code: candidateCode,
-              pairToken: candidateToken,
-              deviceName: safeDeviceName,
-              browser: safeBrowser,
-              platform: safePlatform,
-              status: 'pending',
-              createdAt: serverTimestamp(),
-            }),
-            new Promise<never>((_, reject) =>
-              window.setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'unavailable' })), 8000),
-            ),
-          ]);
-          codeStr = candidateCode;
-          pairIdStr = candidateToken;
-          mode = 'firestore';
-          break;
-        } catch (writeErr) {
-          lastErr = writeErr;
-          const errCode =
-            typeof writeErr === 'object' && writeErr !== null && 'code' in writeErr
-              ? String((writeErr as { code?: unknown }).code)
-              : '';
-          // No point retrying random codes on permission-denied or timeout — try backend API fallback immediately
-          if (errCode === 'permission-denied' || errCode === 'unavailable') break;
-        }
-      }
-
-      // Fallback: Built-in backend pairing API (works when hosted on Node/Express server)
-      if (!codeStr || !pairIdStr) {
-        try {
-          const res = await fetch('/api/devices/pair/create', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              userAgent: navigator.userAgent,
-              deviceName: safeDeviceName,
-            }),
-          });
-          const contentType = res.headers.get('content-type') || '';
-          if (res.ok && contentType.includes('application/json')) {
-            const data = (await res.json()) as {
-              pairId?: string;
-              pairingCode?: string;
-              expiresAt?: number;
-            };
-            if (data.pairId && data.pairingCode) {
-              pairIdStr = data.pairId;
-              codeStr = data.pairingCode;
-              mode = 'api';
-              if (typeof data.expiresAt === 'number' && Number.isFinite(data.expiresAt)) {
-                expiresAtMs = data.expiresAt;
-              }
+      // Primary: Built-in backend pairing API (enables WhatsApp Web-style one-tap automatic sign-in
+      // when server signing credentials are active)
+      try {
+        const res = await fetch('/api/devices/pair/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userAgent: navigator.userAgent,
+            deviceName: safeDeviceName,
+          }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json()) as {
+            pairId?: string;
+            pairingCode?: string;
+            expiresAt?: number;
+          };
+          if (data.pairId && data.pairingCode) {
+            pairIdStr = data.pairId;
+            codeStr = data.pairingCode;
+            mode = 'api';
+            if (typeof data.expiresAt === 'number' && Number.isFinite(data.expiresAt)) {
+              expiresAtMs = data.expiresAt;
             }
           }
-        } catch {
-          // Keep original error handling below
+        }
+      } catch {
+        // Fallback to Firestore pairing session below (e.g., static Vercel host)
+      }
+
+      // Fallback: Firestore pairing session (works on static hosts & custom domains)
+      if (!codeStr || !pairIdStr) {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const candidateCode = generatePairingCode();
+          const candidateToken = generatePairToken();
+          try {
+            await Promise.race([
+              setDoc(doc(db, 'devicePairingSessions', candidateCode), {
+                code: candidateCode,
+                pairToken: candidateToken,
+                deviceName: safeDeviceName,
+                browser: safeBrowser,
+                platform: safePlatform,
+                status: 'pending',
+                createdAt: serverTimestamp(),
+              }),
+              new Promise<never>((_, reject) =>
+                window.setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'unavailable' })), 8000),
+              ),
+            ]);
+            codeStr = candidateCode;
+            pairIdStr = candidateToken;
+            mode = 'firestore';
+            break;
+          } catch (writeErr) {
+            lastErr = writeErr;
+            const errCode =
+              typeof writeErr === 'object' && writeErr !== null && 'code' in writeErr
+                ? String((writeErr as { code?: unknown }).code)
+                : '';
+            if (errCode === 'permission-denied' || errCode === 'unavailable') break;
+          }
         }
       }
 
@@ -246,15 +247,38 @@ export function LinkDeviceWebPage() {
     };
 
     if (sessionMode === 'api') {
+      let stopped = false;
       const poll = window.setInterval(() => {
+        if (stopped) return;
         void fetch(`/api/devices/pair/status/${encodeURIComponent(session.pairId)}`)
           .then(async (res) => {
-            if (!res.ok) return;
+            if (!res.ok || stopped) return;
             const data = (await res.json()) as {
               status?: string;
               approvedDeviceId?: string | null;
+              customToken?: string | null;
             };
             if (data.status === 'approved') {
+              stopped = true;
+              if (data.customToken) {
+                try {
+                  localStorage.setItem('haxchat_web_linked', '1');
+                  if (data.approvedDeviceId) {
+                    localStorage.setItem('haxchat_linked_device_id', String(data.approvedDeviceId));
+                  }
+                } catch {
+                  // ignore storage errors
+                }
+                try {
+                  await signInWithCustomToken(auth, data.customToken);
+                  if (mountedRef.current) {
+                    navigate('/app/chats', { replace: true });
+                  }
+                  return;
+                } catch {
+                  // Fall through to standard approval redirect if custom token sign-in fails
+                }
+              }
               markApproved(data.approvedDeviceId);
             } else if (data.status === 'expired') {
               setSession((cur) => (cur && cur.pairingCode === session.pairingCode ? { ...cur, status: 'expired' } : cur));
@@ -264,6 +288,7 @@ export function LinkDeviceWebPage() {
       }, 2000);
 
       return () => {
+        stopped = true;
         window.clearInterval(timer);
         window.clearInterval(poll);
       };
@@ -294,7 +319,7 @@ export function LinkDeviceWebPage() {
       window.clearInterval(timer);
       unsub();
     };
-  }, [session?.pairingCode, session?.pairId, session?.expiresAt, session?.status, sessionMode]);
+  }, [session?.pairingCode, session?.pairId, session?.expiresAt, session?.status, sessionMode, navigate]);
 
   // Auto-open immediately after QR / pairing code approval (just like WhatsApp Web)
   useEffect(() => {

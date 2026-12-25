@@ -66,6 +66,7 @@ import {
   verifyFileMagicBytes,
 } from '../lib/mediaValidation';
 import { dispatchNotification } from '../lib/notifications';
+import { triggerWebPushNotification } from '../lib/pushNotifications';
 import { checkClientRateLimit } from '../lib/rateLimit';
 import {
   getStoryBackgroundStyle,
@@ -767,16 +768,40 @@ export function UpdatesPage() {
     return set;
   }, [contacts, aliases, uid]);
 
+  const groupStoriesByAuthor = useCallback((list: Story[]) => {
+    const byAuthor = new Map<string, Story[]>();
+    for (const s of list) {
+      const existing = byAuthor.get(s.authorUid);
+      if (existing) {
+        existing.push(s);
+      } else {
+        byAuthor.set(s.authorUid, [s]);
+      }
+    }
+    const groups = Array.from(byAuthor.entries()).map(([authorUid, items]) => {
+      // Chronological oldest -> newest inside viewer for natural story playback
+      const sortedItems = [...items].sort(
+        (a, b) => (a.createdAt?.toMillis() ?? 0) - (b.createdAt?.toMillis() ?? 0),
+      );
+      const latest = sortedItems[sortedItems.length - 1];
+      return { authorUid, items: sortedItems, latest };
+    });
+    // Sort author groups by their latest update (newest first)
+    return groups.sort(
+      (a, b) => (b.latest.createdAt?.toMillis() ?? Date.now()) - (a.latest.createdAt?.toMillis() ?? Date.now()),
+    );
+  }, []);
+
   const allOtherStories = useMemo(
     () => stories.filter((s) => s.authorUid !== uid),
     [stories, uid],
   );
   const contactsCount = useMemo(
-    () => allOtherStories.filter((s) => contactUidSet.has(s.authorUid)).length,
+    () => new Set(allOtherStories.filter((s) => contactUidSet.has(s.authorUid)).map((s) => s.authorUid)).size,
     [allOtherStories, contactUidSet],
   );
   const othersCount = useMemo(
-    () => allOtherStories.filter((s) => !contactUidSet.has(s.authorUid)).length,
+    () => new Set(allOtherStories.filter((s) => !contactUidSet.has(s.authorUid)).map((s) => s.authorUid)).size,
     [allOtherStories, contactUidSet],
   );
 
@@ -789,16 +814,23 @@ export function UpdatesPage() {
     });
   }, [stories, feedFilter, uid, contactUidSet]);
 
-  const ringStories = useMemo(() => {
-    return activeStoryList.slice(0, 16);
-  }, [activeStoryList]);
+  const groupedActiveStories = useMemo(
+    () => groupStoriesByAuthor(activeStoryList),
+    [activeStoryList, groupStoriesByAuthor],
+  );
 
+  const ringStoryGroups = useMemo(() => {
+    return groupedActiveStories.slice(0, 16);
+  }, [groupedActiveStories]);
+
+  // Keep viewer sequence grouped by author so Next/Prev steps through ALL of a person's updates together
   const viewerList = useMemo(() => {
-    if (activeStory && activeStoryList.some((s) => s.storyId === activeStory.storyId)) {
-      return activeStoryList;
-    }
-    return stories;
-  }, [activeStory, activeStoryList, stories]);
+    const baseGroups =
+      activeStory && activeStoryList.some((s) => s.storyId === activeStory.storyId)
+        ? groupedActiveStories
+        : groupStoriesByAuthor(stories);
+    return baseGroups.flatMap((g) => g.items);
+  }, [activeStory, activeStoryList, groupedActiveStories, groupStoriesByAuthor, stories]);
 
   const activeIndex = useMemo(() => {
     if (!activeStory) return -1;
@@ -1194,26 +1226,36 @@ export function UpdatesPage() {
       mentionBackFromUid?: string | null,
       isReshare = false,
     ) => {
-      if (!uid || !profile || recipientUids.length === 0) return;
+      if (!uid || !profile || !user || recipientUids.length === 0) return;
       await Promise.all(
         recipientUids.map((recipientUid) => {
           const isMentionBack = Boolean(mentionBackFromUid && recipientUid === mentionBackFromUid);
+          const title = isMentionBack
+            ? isReshare
+              ? `${profile.displayName} added your update`
+              : `${profile.displayName} mentioned you back`
+            : `${profile.displayName} mentioned you`;
+          const body = isMentionBack
+            ? isReshare
+              ? `@${profile.username} added your update to theirs and mentioned you back.`
+              : `@${profile.username} mentioned you back in their update.`
+            : `@${profile.username} mentioned you in an update.`;
+          void triggerWebPushNotification(user, {
+            recipientUids: [recipientUid],
+            title,
+            body,
+            url: `/app/updates/${storyId}`,
+            tag: `mention_${storyId}`,
+            kind: 'message',
+          });
           return dispatchNotification({
             recipientUid,
             actorUid: uid,
             actorUsername: profile.username,
             type: 'story',
             eventType: 'story_mention',
-            title: isMentionBack
-              ? isReshare
-                ? `${profile.displayName} added your update`
-                : `${profile.displayName} mentioned you back`
-              : `${profile.displayName} mentioned you`,
-            body: isMentionBack
-              ? isReshare
-                ? `@${profile.username} added your update to theirs and mentioned you back.`
-                : `@${profile.username} mentioned you back in their update.`
-              : `@${profile.username} mentioned you in an update.`,
+            title,
+            body,
             targetType: 'story',
             targetId: storyId,
             link: `/app/updates/${storyId}`,
@@ -1222,7 +1264,7 @@ export function UpdatesPage() {
         }),
       );
     },
-    [uid, profile],
+    [uid, profile, user],
   );
 
   const openMentionsForStory = useCallback(
@@ -2061,10 +2103,11 @@ export function UpdatesPage() {
     await sendStoryReply(replyText, false);
   };
 
+  const myStoryGroups = groupedActiveStories.filter((g) => g.authorUid === uid);
+  const otherStoryGroups = groupedActiveStories.filter((g) => g.authorUid !== uid);
+  const contactStoryGroups = otherStoryGroups.filter((g) => contactUidSet.has(g.authorUid));
+  const nonContactStoryGroups = otherStoryGroups.filter((g) => !contactUidSet.has(g.authorUid));
   const myStories = activeStoryList.filter((s) => s.authorUid === uid);
-  const otherStories = activeStoryList.filter((s) => s.authorUid !== uid);
-  const contactStories = otherStories.filter((s) => contactUidSet.has(s.authorUid));
-  const nonContactStories = otherStories.filter((s) => !contactUidSet.has(s.authorUid));
 
   const viewerTextAlignClass =
     activeStory?.textPosition === 'top'
@@ -2073,7 +2116,10 @@ export function UpdatesPage() {
         ? 'justify-end pb-4'
         : 'justify-center';
 
-  const renderStoryCard = (s: Story, isMine: boolean) => {
+  const renderStoryGroupCard = (group: { authorUid: string; items: Story[]; latest: Story }, isMine: boolean) => {
+    const s = group.latest;
+    const firstStory = group.items[0] || s;
+    const count = group.items.length;
     const bgStyle =
       s.storyType === 'text' ? getStoryBackgroundStyle(s.gradient, s.backgroundColor) : '#080D0B';
     const filterCss = getStoryFilterCss(s.mediaFilter);
@@ -2084,23 +2130,36 @@ export function UpdatesPage() {
     const authorMentionCount = isMine
       ? (authorMentionsByStoryId[s.storyId]?.uids.length ?? s.mentionedUids?.length ?? 0)
       : 0;
-    const isMentionedMeCard = !isMine && myMentionedStoryIds.has(s.storyId);
+    const isMentionedMeCard = !isMine && group.items.some((item) => myMentionedStoryIds.has(item.storyId));
 
     return (
       <div
-        key={s.storyId}
+        key={`group_${group.authorUid}`}
         style={{ background: bgStyle }}
         className="group relative aspect-[3/4] overflow-hidden rounded-2xl border border-[var(--border)] text-white transition hover:scale-[1.01] hover:border-[var(--accent)]"
       >
+        {/* Top segmented progress bars when this user posted more than 1 update */}
+        {count > 1 && (
+          <div className="pointer-events-none absolute left-2.5 right-2.5 top-2 z-20 flex gap-1">
+            {group.items.slice(0, 8).map((item, idx) => (
+              <span
+                key={item.storyId}
+                className={`h-[2.5px] flex-1 rounded-full ${
+                  idx === 0 ? 'bg-white/95' : 'bg-white/40'
+                }`}
+              />
+            ))}
+          </div>
+        )}
         <button
           type="button"
           onClick={() => {
             setIsMuted(false);
             setViewerAutoMuted(false);
             setIsPaused(false);
-            setActiveStory(s);
+            setActiveStory(firstStory);
           }}
-          className="relative flex h-full w-full flex-col justify-between p-3.5 text-left"
+          className={`relative flex h-full w-full flex-col justify-between p-3.5 text-left ${count > 1 ? 'pt-5' : ''}`}
         >
           {s.storyType === 'image' && s.imageDataUrl && !mediaFailed && (
             <img
@@ -2216,9 +2275,16 @@ export function UpdatesPage() {
                 <span className="truncate">{s.audioTitle}</span>
               </p>
             )}
-            <p className="font-mono-tabular text-[10px] opacity-85">
-              {formatRelativeTime(s.createdAt?.toMillis())}
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-mono-tabular text-[10px] opacity-85">
+                {formatRelativeTime(s.createdAt?.toMillis())}
+              </p>
+              {count > 1 && (
+                <span className="rounded-full bg-black/60 px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-[#39E879] backdrop-blur-sm">
+                  {count} updates
+                </span>
+              )}
+            </div>
           </div>
         </button>
 
@@ -2306,33 +2372,42 @@ export function UpdatesPage() {
             <span className="w-16 truncate text-[11px] font-semibold text-[var(--text)]">Add Update</span>
           </button>
 
-          {ringStories.map((s) => {
-            const isMineRing = s.authorUid === uid;
-            const isContactRing = !isMineRing && contactUidSet.has(s.authorUid);
-            const ringName = isMineRing ? 'You' : resolveName(s.authorUid, s.authorDisplayName).split(' ')[0];
+          {ringStoryGroups.map((group) => {
+            const s = group.latest;
+            const firstStory = group.items[0] || s;
+            const count = group.items.length;
+            const isMineRing = group.authorUid === uid;
+            const isContactRing = !isMineRing && contactUidSet.has(group.authorUid);
+            const ringName = isMineRing ? 'You' : resolveName(group.authorUid, s.authorDisplayName).split(' ')[0];
             const ringGradient = isMineRing || isContactRing
               ? 'from-[#39E879] via-[#14D9B0] to-[#00C8D7]'
               : 'from-slate-400 via-sky-400/80 to-cyan-400/80';
             return (
               <button
-                key={`ring_${s.storyId}`}
+                key={`ring_${group.authorUid}`}
                 type="button"
                 onClick={() => {
                   setIsMuted(false);
                   setViewerAutoMuted(false);
                   setIsPaused(false);
-                  setActiveStory(s);
+                  setActiveStory(firstStory);
                 }}
                 className="flex shrink-0 flex-col items-center gap-1.5 text-center"
               >
                 <div className={`relative rounded-full bg-gradient-to-tr ${ringGradient} p-[2.5px] transition hover:scale-105`}>
                   <div className="rounded-full bg-[var(--bg)] p-[2px]">
-                    <Avatar name={resolveName(s.authorUid, s.authorDisplayName)} photoURL={s.authorPhotoURL} size="md" />
+                    <Avatar name={resolveName(group.authorUid, s.authorDisplayName)} photoURL={s.authorPhotoURL} size="md" />
                   </div>
-                  {s.storyType === 'video' && (
-                    <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--bg)] bg-[#39E879] text-[#080D0B]">
-                      <Play className="h-2.5 w-2.5 fill-current" />
+                  {count > 1 ? (
+                    <span className="absolute -bottom-0.5 -right-0.5 flex h-5 min-w-[20px] items-center justify-center rounded-full border border-[var(--bg)] bg-[#39E879] px-1 font-mono-tabular text-[10px] font-bold text-[#080D0B]">
+                      {count}
                     </span>
+                  ) : (
+                    s.storyType === 'video' && (
+                      <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--bg)] bg-[#39E879] text-[#080D0B]">
+                        <Play className="h-2.5 w-2.5 fill-current" />
+                      </span>
+                    )
                   )}
                 </div>
                 <span className={`w-16 truncate text-[11px] font-medium ${isContactRing || isMineRing ? 'text-[var(--text)]' : 'text-[var(--text-muted)]'}`}>
@@ -2509,7 +2584,7 @@ export function UpdatesPage() {
                     </div>
                   );
                 })}
-                {myStories.map((s) => renderStoryCard(s, true))}
+                {myStoryGroups.map((g) => renderStoryGroupCard(g, true))}
               </div>
             )}
           </section>
@@ -2533,10 +2608,10 @@ export function UpdatesPage() {
                 From your contacts
               </h2>
               <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
-                {contactStories.length}
+                {contactStoryGroups.length}
               </span>
             </div>
-            {contactStories.length === 0 ? (
+            {contactStoryGroups.length === 0 ? (
               <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-10 text-center">
                 <Users className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)]" aria-hidden="true" />
                 <p className="font-display text-base font-semibold">No updates from your contacts yet</p>
@@ -2546,7 +2621,7 @@ export function UpdatesPage() {
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                {contactStories.map((s) => renderStoryCard(s, false))}
+                {contactStoryGroups.map((g) => renderStoryGroupCard(g, false))}
               </div>
             )}
           </section>
@@ -2558,10 +2633,10 @@ export function UpdatesPage() {
                 Other updates
               </h2>
               <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
-                {nonContactStories.length}
+                {nonContactStoryGroups.length}
               </span>
             </div>
-            {nonContactStories.length === 0 ? (
+            {nonContactStoryGroups.length === 0 ? (
               <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-10 text-center">
                 <Globe className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)]" aria-hidden="true" />
                 <p className="font-display text-base font-semibold">No other public updates right now</p>
@@ -2571,11 +2646,11 @@ export function UpdatesPage() {
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                {nonContactStories.map((s) => renderStoryCard(s, false))}
+                {nonContactStoryGroups.map((g) => renderStoryGroupCard(g, false))}
               </div>
             )}
           </section>
-        ) : otherStories.length === 0 ? (
+        ) : otherStoryGroups.length === 0 ? (
           <section>
             <h2 className="mb-3 text-sm font-semibold text-[var(--text-muted)]">Recent updates</h2>
             <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-10 text-center">
@@ -2587,7 +2662,7 @@ export function UpdatesPage() {
           </section>
         ) : (
           <div className="space-y-6">
-            {contactStories.length > 0 && (
+            {contactStoryGroups.length > 0 && (
               <section>
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text)]">
@@ -2599,16 +2674,16 @@ export function UpdatesPage() {
                     onClick={() => setFeedFilter('contacts')}
                     className="text-xs font-semibold text-[var(--accent)] hover:underline"
                   >
-                    View all ({contactStories.length})
+                    View all ({contactStoryGroups.length})
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                  {contactStories.map((s) => renderStoryCard(s, false))}
+                  {contactStoryGroups.map((g) => renderStoryGroupCard(g, false))}
                 </div>
               </section>
             )}
 
-            {nonContactStories.length > 0 && (
+            {nonContactStoryGroups.length > 0 && (
               <section>
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-muted)]">
@@ -2620,11 +2695,11 @@ export function UpdatesPage() {
                     onClick={() => setFeedFilter('others')}
                     className="text-xs font-semibold text-[#00C8D7] hover:underline"
                   >
-                    View all ({nonContactStories.length})
+                    View all ({nonContactStoryGroups.length})
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                  {nonContactStories.map((s) => renderStoryCard(s, false))}
+                  {nonContactStoryGroups.map((g) => renderStoryGroupCard(g, false))}
                 </div>
               </section>
             )}
@@ -3725,7 +3800,7 @@ export function UpdatesPage() {
                       value={replyText}
                       onChange={(e) => setReplyText(e.target.value)}
                       placeholder="Reply to this update…"
-                      className="min-h-[42px] flex-1 rounded-xl border border-white/25 bg-black/55 px-3.5 text-sm text-white placeholder:text-white/60 focus:outline-none"
+                      className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-white/25 bg-black/55 px-3.5 text-sm text-white placeholder:text-white/60 focus:outline-none"
                     />
                     <button
                       type="submit"
