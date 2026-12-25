@@ -10,16 +10,35 @@ import {
   Search,
   User,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { getCached, setCached } from '../lib/appCache';
+import { recordConsentEvent } from '../lib/consentService';
 import { useContactAliases } from '../lib/contactAliases';
-import { useDiscoveredContacts } from '../lib/contactDiscovery';
+import {
+  fetchAllNativeContacts,
+  hasNativeContactsBridge,
+  isNativeContactsGranted,
+  matchContactsAgainstPhoneIndex,
+  useDiscoveredContacts,
+  type ContactMatchProgress,
+  type RawContactInput,
+} from '../lib/contactDiscovery';
 import { db } from '../lib/firebase';
+import { supportsContactPickerApi } from '../lib/privacy';
 import type { UserChatMeta } from '../lib/types';
+
+interface NavigatorWithContacts extends Navigator {
+  contacts?: {
+    select: (
+      properties: string[],
+      options?: { multiple?: boolean },
+    ) => Promise<Array<{ name?: string[]; tel?: string[] }>>;
+  };
+}
 
 interface RenameTarget {
   peerUid: string;
@@ -40,7 +59,113 @@ export function ContactsPage() {
   const [aliasDraft, setAliasDraft] = useState('');
 
   const { aliases, resolveName, saveAlias, clearAlias } = useContactAliases(uid);
-  const { discovered } = useDiscoveredContacts(uid);
+  const { discovered, mergeMatches } = useDiscoveredContacts(uid);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<ContactMatchProgress | null>(null);
+  const autoSyncedRef = useRef(false);
+
+  const runDirectMatch = async (rawItems: RawContactInput[], silent = false) => {
+    if (!uid) return;
+    setSyncingAll(true);
+    setSyncProgress({ checked: 0, total: 0, found: 0 });
+    try {
+      const result = await matchContactsAgainstPhoneIndex(rawItems, uid, '+91', (prog) =>
+        setSyncProgress(prog),
+      );
+      if (result.matched.length > 0) {
+        mergeMatches(result.matched, true);
+        for (const m of result.matched) {
+          if (m.localName && !aliases[m.uid]) {
+            saveAlias(m.uid, m.localName);
+          }
+        }
+        if (!silent) {
+          showToast(
+            `Found ${result.matched.length} registered account${result.matched.length === 1 ? '' : 's'} from your contacts!`,
+            'success',
+          );
+        }
+      } else {
+        mergeMatches([], true);
+        if (!silent) {
+          showToast(
+            result.checkedCount === 0
+              ? 'No valid phone numbers found.'
+              : `Checked ${result.checkedCount} numbers — none are discoverable on HAXCHAT yet.`,
+            'info',
+          );
+        }
+      }
+      if (!silent) {
+        void recordConsentEvent({
+          uid,
+          purposeId: 'contact_discovery',
+          status: 'granted',
+          action: 'grant',
+          method: 'contacts_prompt',
+        }).catch(() => {});
+      }
+    } finally {
+      setSyncingAll(false);
+      setSyncProgress(null);
+    }
+  };
+
+  const handleQuickSyncAll = async () => {
+    if (!uid || syncingAll) return;
+    // 1. Native Android/iOS Capacitor app: read ALL contacts automatically — zero manual selecting!
+    if (hasNativeContactsBridge()) {
+      setSyncingAll(true);
+      const res = await fetchAllNativeContacts();
+      if (res.status === 'ok') {
+        await runDirectMatch(res.contacts);
+        return;
+      }
+      setSyncingAll(false);
+      if (res.status === 'denied') {
+        showToast('Please allow Contacts permission in phone settings to auto-scan.', 'error');
+        return;
+      }
+    }
+    // 2. Android Chrome / Edge: open Contact Picker directly (tap "Select All" once)
+    const nav = navigator as NavigatorWithContacts;
+    if (supportsContactPickerApi() && nav.contacts) {
+      setSyncingAll(true);
+      try {
+        const picked = await nav.contacts.select(['name', 'tel'], { multiple: true });
+        if (picked.length > 0) {
+          await runDirectMatch(
+            picked.map((p) => ({ name: p.name?.[0] || 'Contact', phones: p.tel || [] })),
+          );
+          return;
+        }
+      } catch {
+        showToast('Contact sync cancelled. You can also import a .vcf file in Find Contacts.', 'info');
+      } finally {
+        setSyncingAll(false);
+      }
+      return;
+    }
+    // 3. Desktop / iOS Safari: open Find Contacts for .vcf upload or bulk paste
+    navigate('/app/contacts/find');
+  };
+
+  // On native Capacitor apps with permission already granted, auto-scan silently on open
+  useEffect(() => {
+    if (!uid || autoSyncedRef.current || !hasNativeContactsBridge()) return;
+    let active = true;
+    void isNativeContactsGranted().then(async (granted) => {
+      if (!active || !granted || autoSyncedRef.current) return;
+      autoSyncedRef.current = true;
+      const res = await fetchAllNativeContacts();
+      if (active && res.status === 'ok' && res.contacts.length > 0) {
+        await runDirectMatch(res.contacts, true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [uid]);
 
   useEffect(() => {
     if (!uid) return;
@@ -114,32 +239,67 @@ export function ContactsPage() {
                 On HAXCHAT From Your Contacts ({discovered.length})
               </h2>
             </div>
-            <Link
-              to="/app/contacts/find"
-              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 text-xs font-semibold text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-            >
-              <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              {discovered.length > 0 ? 'Sync Again' : 'Sync Contacts'}
-            </Link>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={syncingAll}
+                onClick={() => void handleQuickSyncAll()}
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${syncingAll ? 'animate-spin' : ''}`} aria-hidden="true" />
+                {syncingAll ? 'Scanning…' : discovered.length > 0 ? 'Sync All' : 'Sync All Contacts'}
+              </button>
+              <Link
+                to="/app/contacts/find"
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 text-xs font-semibold text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                More
+              </Link>
+            </div>
           </div>
+
+          {syncProgress && syncProgress.total > 0 && (
+            <div className="mt-3 space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3">
+              <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                <span>
+                  Checking {syncProgress.checked} / {syncProgress.total} contacts…
+                </span>
+                <span className="font-semibold text-[var(--accent)]">
+                  {syncProgress.found} on HAXCHAT
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+                <div
+                  className="h-full bg-[var(--accent)] transition-all duration-150"
+                  style={{
+                    width: `${Math.min(100, Math.round((syncProgress.checked / syncProgress.total) * 100))}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           {discovered.length === 0 ? (
             <div className="mt-3 flex flex-col items-start justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-4 sm:flex-row sm:items-center">
               <div className="space-y-0.5 text-xs text-[var(--text-muted)]">
                 <p className="font-semibold text-[var(--text)]">
-                  See which saved contacts are registered on HAXCHAT
+                  See every saved contact registered on HAXCHAT
                 </p>
                 <p>
-                  Sync once using &ldquo;Select All&rdquo; or a .vcf file — registered friends stay listed here so you can message them directly.
+                  {hasNativeContactsBridge()
+                    ? 'Tap Sync All Contacts to automatically scan your entire phonebook — registered accounts appear right here.'
+                    : 'Tap Sync All Contacts (press "Select All" once on mobile Chrome) or import a .vcf file — registered accounts appear right here.'}
                 </p>
               </div>
-              <Link
-                to="/app/contacts/find"
-                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)]"
+              <button
+                type="button"
+                disabled={syncingAll}
+                onClick={() => void handleQuickSyncAll()}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
               >
                 <BookUser className="h-3.5 w-3.5" aria-hidden="true" />
-                Sync Now
-              </Link>
+                {syncingAll ? 'Scanning…' : 'Sync All Now'}
+              </button>
             </div>
           ) : (
             <ul className="mt-3 divide-y divide-[var(--border-subtle)]">

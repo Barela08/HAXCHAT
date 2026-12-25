@@ -196,6 +196,31 @@ export async function requestSinglePermission(
     }
   }
 
+  // Native Capacitor Contacts plugin (reads full address book once allowed — no manual picking)
+  const win = window as Window & {
+    Capacitor?: {
+      Plugins?: {
+        Contacts?: {
+          requestPermissions?: () => Promise<{ contacts?: string }>;
+        };
+      };
+    };
+  };
+  const nativeContacts = win.Capacitor?.Plugins?.Contacts;
+  if (nativeContacts && typeof nativeContacts.requestPermissions === 'function') {
+    try {
+      const res = await nativeContacts.requestPermissions();
+      if (res?.contacts === 'granted') {
+        if (uid) setContactsAck(uid);
+        return 'granted';
+      }
+      if (res?.contacts === 'denied') return 'denied';
+      return 'not_requested';
+    } catch {
+      // fall through to web picker
+    }
+  }
+
   // Contacts via browser Contact Picker API (Android Chrome/Edge)
   const navWithContacts = navigator as Navigator & {
     contacts?: {

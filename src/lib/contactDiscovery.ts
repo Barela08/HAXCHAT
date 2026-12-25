@@ -41,8 +41,8 @@ export interface ContactMatchProgress {
 }
 
 const STORAGE_EVENT = 'haxchat:discovered-contacts-updated';
-const MAX_UNIQUE_NUMBERS_PER_SYNC = 300;
-const BATCH_CONCURRENCY = 12;
+const MAX_UNIQUE_NUMBERS_PER_SYNC = 2000;
+const BATCH_CONCURRENCY = 20;
 
 function getStorageKey(ownerUid: string): string {
   return `haxchat_discovered_contacts_v1:${ownerUid}`;
@@ -302,6 +302,115 @@ export function parseVcfContacts(vcfText: string, maxCards = 500): RawContactInp
     }
   }
 
+  return results;
+}
+
+interface NativeContactPhoneEntry {
+  number?: string;
+}
+
+interface NativeContactRecord {
+  displayName?: string;
+  name?: { display?: string; given?: string; family?: string };
+  phones?: NativeContactPhoneEntry[];
+  phoneNumbers?: NativeContactPhoneEntry[];
+}
+
+interface NativeContactsPlugin {
+  checkPermissions?: () => Promise<{ contacts?: string }>;
+  requestPermissions?: () => Promise<{ contacts?: string }>;
+  getContacts?: (options?: {
+    projection?: { name?: boolean; phones?: boolean };
+  }) => Promise<{ contacts?: NativeContactRecord[] }>;
+}
+
+function getNativeContactsPlugin(): NativeContactsPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as Window & {
+    Capacitor?: { Plugins?: { Contacts?: NativeContactsPlugin } };
+  };
+  const plugin = win.Capacitor?.Plugins?.Contacts;
+  return plugin && typeof plugin.getContacts === 'function' ? plugin : null;
+}
+
+export function hasNativeContactsBridge(): boolean {
+  return Boolean(getNativeContactsPlugin());
+}
+
+export async function isNativeContactsGranted(): Promise<boolean> {
+  const plugin = getNativeContactsPlugin();
+  if (!plugin || typeof plugin.checkPermissions !== 'function') return false;
+  try {
+    const res = await plugin.checkPermissions();
+    return res?.contacts === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads ALL phonebook contacts directly in one shot inside a native Capacitor app
+ * (Android/iOS) without requiring manual one-by-one selection.
+ */
+export async function fetchAllNativeContacts(): Promise<{
+  status: 'ok' | 'denied' | 'unsupported';
+  contacts: RawContactInput[];
+}> {
+  const plugin = getNativeContactsPlugin();
+  if (!plugin || typeof plugin.getContacts !== 'function') {
+    return { status: 'unsupported', contacts: [] };
+  }
+  try {
+    if (typeof plugin.requestPermissions === 'function') {
+      const perm = await plugin.requestPermissions();
+      if (perm?.contacts === 'denied') {
+        return { status: 'denied', contacts: [] };
+      }
+      if (perm?.contacts && perm.contacts !== 'granted') {
+        return { status: 'denied', contacts: [] };
+      }
+    }
+    const res = await plugin.getContacts({ projection: { name: true, phones: true } });
+    const rawList = Array.isArray(res?.contacts) ? res.contacts : [];
+    const contacts: RawContactInput[] = [];
+    for (const item of rawList) {
+      const rawPhones = item.phones || item.phoneNumbers || [];
+      const phones = rawPhones
+        .map((p) => (typeof p?.number === 'string' ? p.number.trim() : ''))
+        .filter(Boolean);
+      if (phones.length === 0) continue;
+      const name =
+        item.name?.display?.trim() ||
+        [item.name?.given, item.name?.family].filter(Boolean).join(' ').trim() ||
+        item.displayName?.trim() ||
+        'Contact';
+      contacts.push({ name: name.slice(0, 60), phones });
+    }
+    return { status: 'ok', contacts };
+  } catch {
+    return { status: 'denied', contacts: [] };
+  }
+}
+
+/**
+ * Parses bulk pasted lines (e.g. "Rahul 9876543210" or comma/newline separated numbers)
+ * entirely in memory without storing raw numbers.
+ */
+export function parseBulkPhoneText(text: string): RawContactInput[] {
+  const lines = text.split(/[\r\n,;]+/);
+  const results: RawContactInput[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/(?:\+|00)?[\d][\d\s().-]{6,18}\d/);
+    if (!match) continue;
+    const phone = match[0].trim();
+    const namePart = line.replace(match[0], '').replace(/[:|-]+/g, ' ').trim();
+    results.push({
+      name: (namePart || 'Contact').slice(0, 60),
+      phones: [phone],
+    });
+  }
   return results;
 }
 

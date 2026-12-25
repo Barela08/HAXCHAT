@@ -26,7 +26,10 @@ import {
 } from '../lib/consentService';
 import { useContactAliases } from '../lib/contactAliases';
 import {
+  fetchAllNativeContacts,
+  hasNativeContactsBridge,
   matchContactsAgainstPhoneIndex,
+  parseBulkPhoneText,
   parseVcfContacts,
   useDiscoveredContacts,
   type ContactMatchProgress,
@@ -96,9 +99,10 @@ export function FindContactsPage() {
   const [unmatchedPreview, setUnmatchedPreview] = useState<UnmatchedContactPreview[]>([]);
   const [handleInput, setHandleInput] = useState('');
 
-  // Direct Phone Number Lookup (works on desktop & mobile)
+  // Direct Phone Number Lookup & Bulk Paste (works on desktop & mobile)
   const [phoneCountryCode, setPhoneCountryCode] = useState('+91');
   const [phoneDigits, setPhoneDigits] = useState('');
+  const [bulkNumbersText, setBulkNumbersText] = useState('');
   const [checkingPhone, setCheckingPhone] = useState(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [phoneResult, setPhoneResult] = useState<SinglePhoneResult | null>(null);
@@ -107,6 +111,7 @@ export function FindContactsPage() {
   const [renaming, setRenaming] = useState<{ peerUid: string; originalName: string; username: string } | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
 
+  const nativeSupported = hasNativeContactsBridge();
   const apiSupported = supportsContactPickerApi();
 
   // Check if user already granted contact_discovery consent previously so returning users don't re-tick
@@ -232,20 +237,39 @@ export function FindContactsPage() {
 
   const handlePickContacts = async () => {
     setPickerError(null);
-    if (!contactConsent) {
-      setPickerError('Please tick the consent box below before accessing device contacts.');
-      return;
+    // 1. Native Android/iOS Capacitor app: read ALL contacts automatically (no selecting!)
+    if (nativeSupported) {
+      setPickerLoading(true);
+      try {
+        const res = await fetchAllNativeContacts();
+        if (res.status === 'ok') {
+          setContactConsent(true);
+          await ensureConsentRecorded();
+          await runBatchMatch(res.contacts);
+          return;
+        }
+        if (res.status === 'denied') {
+          setPickerError('Please allow Contacts permission in your phone settings to auto-scan all contacts.');
+          return;
+        }
+      } finally {
+        setPickerLoading(false);
+      }
     }
+
+    // 2. Android Chrome / Edge Web Contact Picker API
     const nav = navigator as NavigatorWithContacts;
     if (!apiSupported || !nav.contacts) {
       setPickerError(
-        'Device Contact Picker is supported on Android Chrome/Edge. Use Import .vcf File or Check by Phone Number on this browser.',
+        'Device Contact Picker is supported on Android Chrome/Edge. Use Import .vcf File or Paste Multiple Numbers below on this browser.',
       );
       return;
     }
     setPickerLoading(true);
     try {
       const picked = await nav.contacts.select(['name', 'tel'], { multiple: true });
+      if (picked.length === 0) return;
+      setContactConsent(true);
       await ensureConsentRecorded();
       const rawItems = picked.map((item) => ({
         name: item.name?.[0] || 'Contact',
@@ -264,15 +288,30 @@ export function FindContactsPage() {
     }
   };
 
+  const handleBulkPasteScan = async (e: FormEvent) => {
+    e.preventDefault();
+    setPickerError(null);
+    const parsed = parseBulkPhoneText(bulkNumbersText);
+    if (parsed.length === 0) {
+      setPickerError('Paste at least one phone number (one per line or comma-separated).');
+      return;
+    }
+    setPickerLoading(true);
+    try {
+      setContactConsent(true);
+      await ensureConsentRecorded();
+      await runBatchMatch(parsed);
+      setBulkNumbersText('');
+    } finally {
+      setPickerLoading(false);
+    }
+  };
+
   const handleVcfFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
     setPickerError(null);
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!contactConsent) {
-      setPickerError('Please tick the consent box below before importing contacts.');
-      return;
-    }
     if (file.size > 10 * 1024 * 1024) {
       setPickerError('Please choose a .vcf file smaller than 10 MB.');
       return;
@@ -280,11 +319,12 @@ export function FindContactsPage() {
     setPickerLoading(true);
     try {
       const text = await file.text();
-      const parsed = parseVcfContacts(text);
+      const parsed = parseVcfContacts(text, 2000);
       if (parsed.length === 0) {
         setPickerError('No contacts with phone numbers were found inside that .vcf file.');
         return;
       }
+      setContactConsent(true);
       await ensureConsentRecorded();
       await runBatchMatch(parsed);
     } catch {
@@ -468,43 +508,23 @@ export function FindContactsPage() {
           <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3 text-xs leading-relaxed text-[var(--text-muted)]">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
             <span>
-              Web browsers don&apos;t allow silent background reading of your whole phonebook.{' '}
-              <strong className="text-[var(--text)]">
-                {apiSupported
-                  ? 'Tap "Select All" once inside your phone’s contact picker'
-                  : 'Import a .vcf contact file exported from your phone'}
-              </strong>{' '}
-              — everyone registered on HAXCHAT stays listed here automatically so you can message them directly.
-            </span>
-          </div>
-
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3 text-xs leading-relaxed text-[var(--text-muted)]">
-            <input
-              type="checkbox"
-              checked={contactConsent}
-              onChange={(e) => setContactConsent(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
-            />
-            <span>
-              {consentPreviouslyGranted ? (
+              {nativeSupported ? (
                 <>
-                  Contact discovery permission is active on your account. Manage anytime in{' '}
-                  <Link to="/app/settings/permissions" className="text-[var(--accent)] hover:underline">
-                    Settings → Permissions
-                  </Link>
-                  .
+                  <strong className="text-[var(--text)]">Auto-sync enabled:</strong> Tap Sync All Contacts once to scan your full phonebook automatically — no selecting one by one.
                 </>
               ) : (
                 <>
-                  I allow HAXCHAT to privately hash and match the contacts I sync to show which ones are on HAXCHAT. Manage anytime in{' '}
-                  <Link to="/app/settings/permissions" className="text-[var(--accent)] hover:underline">
-                    Settings → Permissions
-                  </Link>
-                  .
+                  Browsers don&apos;t allow reading your phonebook silently in the background.{' '}
+                  <strong className="text-[var(--text)]">
+                    {apiSupported
+                      ? 'Tap "Select All" once inside your phone’s contact picker'
+                      : 'Import a .vcf contact file or paste multiple numbers'}
+                  </strong>{' '}
+                  — up to 2,000 numbers are checked at once and registered accounts stay listed automatically.
                 </>
               )}
             </span>
-          </label>
+          </div>
 
           {pickerError && (
             <p role="alert" className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3.5 py-2.5 text-xs text-[var(--danger)]">
@@ -521,7 +541,7 @@ export function FindContactsPage() {
           />
 
           <div className="flex flex-wrap gap-2">
-            {apiSupported && (
+            {(nativeSupported || apiSupported) && (
               <button
                 type="button"
                 onClick={() => void handlePickContacts()}
@@ -529,22 +549,18 @@ export function FindContactsPage() {
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
               >
                 <UserPlus className="h-4 w-4" aria-hidden="true" />
-                {pickerLoading ? 'Syncing…' : 'Sync Device Contacts'}
+                {pickerLoading ? 'Scanning…' : 'Sync All Contacts'}
               </button>
             )}
             <button
               type="button"
               onClick={() => {
                 setPickerError(null);
-                if (!contactConsent) {
-                  setPickerError('Please tick the consent box above before importing contacts.');
-                  return;
-                }
                 vcfInputRef.current?.click();
               }}
               disabled={pickerLoading}
               className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 text-xs font-semibold disabled:opacity-50 ${
-                apiSupported
+                nativeSupported || apiSupported
                   ? 'border border-[var(--border)] hover:border-[var(--accent)] hover:bg-[var(--surface-2)]'
                   : 'bg-[var(--accent)] text-[var(--accent-fg)]'
               }`}
@@ -560,6 +576,39 @@ export function FindContactsPage() {
               <Share2 className="h-4 w-4" aria-hidden="true" /> Invite via Link
             </button>
           </div>
+
+          <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+            {contactConsent || consentPreviouslyGranted
+              ? 'Contact discovery permission is active. '
+              : 'By syncing, you allow private SHA-256 matching of your chosen contacts. '}
+            Manage anytime in{' '}
+            <Link to="/app/settings/permissions" className="text-[var(--accent)] hover:underline">
+              Settings → Permissions
+            </Link>
+            . Only accounts that enabled phone discovery in Onboarding/Settings can be matched.
+          </p>
+
+          <form onSubmit={(e) => void handleBulkPasteScan(e)} className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
+            <label htmlFor="bulk-numbers-input" className="block text-xs font-semibold text-[var(--text)]">
+              Or paste multiple numbers at once
+            </label>
+            <textarea
+              id="bulk-numbers-input"
+              rows={3}
+              value={bulkNumbersText}
+              onChange={(e) => setBulkNumbersText(e.target.value)}
+              placeholder={'Rahul 9876543210\n+919123456789\nAmit 9988776655'}
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 font-mono-tabular text-xs focus:border-[var(--accent)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={pickerLoading || !bulkNumbersText.trim()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 text-xs font-semibold hover:border-[var(--accent)] disabled:opacity-50"
+            >
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              Check All Pasted Numbers
+            </button>
+          </form>
 
           {syncProgress && syncProgress.total > 0 && (
             <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3">
@@ -587,7 +636,7 @@ export function FindContactsPage() {
               Checked <strong className="text-[var(--text)]">{lastSummary.checked}</strong> unique number
               {lastSummary.checked === 1 ? '' : 's'} — found{' '}
               <strong className="text-[var(--accent)]">{lastSummary.found}</strong> registered on HAXCHAT.
-              {lastSummary.truncated ? ' (First 300 unique numbers checked per sync.)' : ''}
+              {lastSummary.truncated ? ' (First 2,000 unique numbers checked per sync.)' : ''}
             </p>
           )}
 

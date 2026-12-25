@@ -157,8 +157,11 @@ export function normalizePhoneE164(countryCode: string, localDigits: string): st
 export function normalizePickedPhone(rawPhone: string, defaultCountryCode = '+91'): string | null {
   const trimmed = rawPhone.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('+')) {
-    const digits = trimmed.slice(1).replace(/\D/g, '');
+  if (trimmed.startsWith('+') || trimmed.startsWith('00')) {
+    let digits = trimmed.replace(/^(?:\+|00)/, '').replace(/\D/g, '');
+    if (digits.startsWith('910') && digits.length === 13 && /^[6-9]/.test(digits.slice(3))) {
+      digits = `91${digits.slice(3)}`;
+    }
     if (digits.length < 8 || digits.length > 15) return null;
     return `+${digits}`;
   }
@@ -172,6 +175,9 @@ export function normalizePickedPhone(rawPhone: string, defaultCountryCode = '+91
   }
   if (digits.length === 12 && digits.startsWith('91') && /^[6-9]/.test(digits.slice(2))) {
     return `+${digits}`;
+  }
+  if (digits.length === 13 && digits.startsWith('910') && /^[6-9]/.test(digits.slice(3))) {
+    return `+91${digits.slice(3)}`;
   }
   if (digits.length >= 7 && digits.length <= 15) {
     const cc = defaultCountryCode.replace(/\D/g, '');
