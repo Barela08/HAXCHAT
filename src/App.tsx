@@ -8,6 +8,7 @@ import { SeoManager } from './components/SeoManager';
 import { SessionLogoutModal } from './components/SessionLogoutModal';
 import { AppLockProvider } from './contexts/AppLockContext';
 import { AuthProvider } from './contexts/AuthContext';
+import { ConfirmProvider } from './contexts/ConfirmContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './contexts/ToastContext';
 import { AdminAuditLogsPage } from './pages/admin/AdminAuditLogsPage';
@@ -64,9 +65,10 @@ export default function App() {
     <ErrorBoundary>
       <ThemeProvider>
         <ToastProvider>
-          <AuthProvider>
-            <AppLockProvider>
-              <BrowserRouter>
+          <ConfirmProvider>
+            <AuthProvider>
+              <AppLockProvider>
+                <BrowserRouter>
               <SeoManager />
               <Routes>
                 {/* Public pages */}
@@ -175,6 +177,7 @@ export default function App() {
             </BrowserRouter>
             </AppLockProvider>
           </AuthProvider>
+          </ConfirmProvider>
         </ToastProvider>
       </ThemeProvider>
     </ErrorBoundary>

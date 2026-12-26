@@ -130,25 +130,56 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
 
   let body: Record<string, unknown>;
   try {
-    body = await readJsonBody(req, 128 * 1024);
+    body = await readJsonBody(req, 8 * 1024 * 1024);
   } catch {
-    sendJson(res, 413, { error: 'Payload too large.' });
+    sendJson(res, 413, { error: 'Payload too large (max ~8 MB including media attachment).' });
     return;
   }
 
+  const rawMediaType = typeof body.mediaType === 'string' ? body.mediaType : '';
+  const mediaType = rawMediaType === 'image' || rawMediaType === 'video' ? rawMediaType : null;
+  const mediaUrl =
+    typeof body.mediaUrl === 'string' && /^https:\/\//i.test(body.mediaUrl.trim())
+      ? body.mediaUrl.trim()
+      : undefined;
+  const mediaName =
+    typeof body.mediaName === 'string' && body.mediaName.trim()
+      ? body.mediaName.trim().slice(0, 120)
+      : mediaType === 'video'
+        ? 'video.mp4'
+        : 'photo.jpg';
+  const mediaDataUrl =
+    typeof body.mediaDataUrl === 'string' && /^data:(image|video)\/[a-zA-Z0-9.+-]+;base64,/.test(body.mediaDataUrl)
+      ? body.mediaDataUrl
+      : undefined;
+
   const subject = typeof body.subject === 'string' ? body.subject.trim().slice(0, 180) : '';
-  const message = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
+  const rawMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
+  const message = rawMessage || (mediaType ? (mediaType === 'video' ? 'Please see the attached video below.' : 'Please see the image below.') : '');
   if (!subject || !message) {
-    sendJson(res, 400, { error: 'Subject and message are required.' });
+    sendJson(res, 400, { error: 'Subject and message (or photo/video) are required.' });
     return;
   }
 
   const includeAllUsers = body.includeAllUsers !== false;
-  const loaded = includeAllUsers ? await loadAllUserEmails() : { recipients: [], source: 'none' as const };
-  const targetMap = new Map<string, BroadcastRecipient>();
-
+  const loaded = await loadAllUserEmails();
+  const knownByEmail = new Map<string, BroadcastRecipient>();
   for (const r of loaded.recipients) {
-    targetMap.set(r.email.toLowerCase(), r);
+    knownByEmail.set(r.email.toLowerCase(), r);
+  }
+
+  const targetMap = new Map<string, BroadcastRecipient>();
+  if (includeAllUsers) {
+    for (const r of loaded.recipients) {
+      targetMap.set(r.email.toLowerCase(), r);
+    }
+  } else if (Array.isArray(body.targetEmails)) {
+    for (const raw of body.targetEmails) {
+      if (typeof raw !== 'string') continue;
+      const email = raw.trim().toLowerCase();
+      if (!isValidEmailAddress(email) || targetMap.has(email)) continue;
+      targetMap.set(email, knownByEmail.get(email) || { uid: email, email, displayName: 'there' });
+    }
   }
 
   if (Array.isArray(body.extraEmails)) {
@@ -156,7 +187,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
       if (typeof raw !== 'string') continue;
       const email = raw.trim().toLowerCase();
       if (!isValidEmailAddress(email) || targetMap.has(email)) continue;
-      targetMap.set(email, { uid: email, email, displayName: 'there' });
+      targetMap.set(email, knownByEmail.get(email) || { uid: email, email, displayName: 'there' });
     }
   }
 
@@ -165,9 +196,51 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
     sendJson(res, 400, {
       error:
         loaded.error ||
-        'No user emails found. Run supabase/schema.sql & sync users in Database & Sync, or add email addresses manually.',
+        'No recipients selected. Select at least one user, choose All Users, or add email addresses manually.',
     });
     return;
+  }
+
+  // Build optional attachment + HTML media embed
+  const emailAttachments: Array<{
+    filename: string;
+    content: Buffer;
+    contentType?: string;
+    cid?: string;
+  }> = [];
+  let mediaEmbed:
+    | { type: 'image' | 'video'; url?: string; name?: string; inlineCid?: string }
+    | undefined;
+
+  if (mediaType) {
+    if (mediaDataUrl) {
+      const match = mediaDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (match) {
+        const mime = match[1];
+        const buf = Buffer.from(match[2], 'base64');
+        if (buf.length > 0 && buf.length <= 5 * 1024 * 1024) {
+          const cid = mediaType === 'image' ? 'haxchat-broadcast-image' : undefined;
+          emailAttachments.push({
+            filename: mediaName,
+            content: buf,
+            contentType: mime,
+            ...(cid ? { cid } : {}),
+          });
+          mediaEmbed = {
+            type: mediaType,
+            name: mediaName,
+            ...(cid ? { inlineCid: cid } : {}),
+            ...(mediaUrl ? { url: mediaUrl } : {}),
+          };
+        }
+      }
+    } else if (mediaUrl) {
+      mediaEmbed = {
+        type: mediaType,
+        url: mediaUrl,
+        name: mediaName,
+      };
+    }
   }
 
   const [brand, smtp] = await Promise.all([resolveBrandConfig(), resolveSmtpConfig()]);
@@ -226,6 +299,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
           referenceId: '',
           statusLabel: '',
           brand,
+          media: mediaEmbed,
         });
         const delivery = await deliverEmailViaSmtp({
           smtp,
@@ -234,6 +308,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
           text: built.text,
           html: built.html,
           bodyPreview: built.bodyPreview,
+          attachments: emailAttachments,
         });
         if (delivery.sent) {
           sent += 1;

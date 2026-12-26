@@ -3,6 +3,7 @@ import { ArrowLeft, Ban, ShieldCheck } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { useConfirm } from '../contexts/ConfirmContext';
 import { useToast } from '../contexts/ToastContext';
 import { db } from '../lib/firebase';
 import type { BlockEntry, UsernameReservation } from '../lib/types';
@@ -10,6 +11,7 @@ import { normalizeUsername } from '../lib/validation';
 
 export function BlockedUsersPage() {
   const { user } = useAuth();
+  const confirmAction = useConfirm();
   const { showToast } = useToast();
   const [blocks, setBlocks] = useState<BlockEntry[]>([]);
   const [handleInput, setHandleInput] = useState('');
@@ -58,6 +60,13 @@ export function BlockedUsersPage() {
 
   const handleUnblock = async (entry: BlockEntry) => {
     if (!uid) return;
+    const ok = await confirmAction({
+      title: `Unblock @${entry.blockedUsername || 'user'}?`,
+      message: 'Kya aap is user ko unblock karna chahte hain?',
+      confirmLabel: 'Yes, Unblock',
+      danger: false,
+    });
+    if (!ok) return;
     try {
       await deleteDoc(doc(db, 'users', uid, 'blocks', entry.blockedUid));
       showToast(`Unblocked @${entry.blockedUsername || 'user'}.`, 'success');

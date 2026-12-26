@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { QrScannerModal } from '../components/QrScannerModal';
 import { useAuth } from '../contexts/AuthContext';
+import { useConfirm } from '../contexts/ConfirmContext';
 import { useToast } from '../contexts/ToastContext';
 import { db } from '../lib/firebase';
 import { checkClientRateLimit, parseHaxchatQrPayload } from '../lib/rateLimit';
@@ -58,6 +59,7 @@ function normalizePairingCode(raw?: string): string {
 
 export function LinkedDevicesPage() {
   const { user } = useAuth();
+  const confirmAction = useConfirm();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -319,6 +321,12 @@ export function LinkedDevicesPage() {
 
   const handleRemove = async (device: LinkedDevice) => {
     if (!uid) return;
+    const ok = await confirmAction({
+      title: `Remove ${device.deviceName}?`,
+      message: 'Kya aap is linked device ko delete karna chahte hain?',
+      confirmLabel: 'Yes, Remove',
+    });
+    if (!ok) return;
     try {
       await deleteDoc(doc(db, 'users', uid, 'linkedDevices', device.deviceId));
       showToast(`Removed ${device.deviceName}`);

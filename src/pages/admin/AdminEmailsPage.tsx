@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Eye,
+  Image as ImageIcon,
   Loader2,
   Mail,
   RefreshCw,
@@ -12,6 +13,7 @@ import {
   Server,
   Settings,
   Users,
+  Video,
   X,
   XCircle,
 } from 'lucide-react';
@@ -19,6 +21,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SmtpConfigForm, type SmtpConfigStatus } from '../../components/admin/SmtpConfigForm';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
+import {
+  prepareAdminBroadcastMedia,
+  type BroadcastMediaAttachment,
+} from '../../lib/adminBroadcastMedia';
 import { sendAndLogEmail } from '../../lib/emailService';
 import { db } from '../../lib/firebase';
 import type { EmailLogCategory, EmailLogRecord, EmailLogStatus } from '../../lib/types';
@@ -115,11 +121,20 @@ export function AdminEmailsPage() {
   const [broadcastLoading, setBroadcastLoading] = useState(false);
   const [broadcastSending, setBroadcastSending] = useState(false);
   const [broadcastRecipientsCount, setBroadcastRecipientsCount] = useState<number>(0);
+  const [broadcastRecipients, setBroadcastRecipients] = useState<
+    Array<{ uid: string; email: string; displayName: string; username?: string }>
+  >([]);
+  const [broadcastMode, setBroadcastMode] = useState<'all' | 'selected'>('all');
+  const [broadcastUserSearch, setBroadcastUserSearch] = useState('');
+  const [selectedBroadcastEmails, setSelectedBroadcastEmails] = useState<string[]>([]);
+  const [broadcastMedia, setBroadcastMedia] = useState<BroadcastMediaAttachment | null>(null);
+  const [preparingBroadcastMedia, setPreparingBroadcastMedia] = useState(false);
   const [broadcastSource, setBroadcastSource] = useState<string>('none');
   const [broadcastInfoError, setBroadcastInfoError] = useState<string | null>(null);
   const [broadcastExtraEmails, setBroadcastExtraEmails] = useState('');
-  const [broadcastSubject, setBroadcastSubject] = useState('Important Update from HAXCHAT');
+  const [broadcastSubject, setBroadcastSubject] = useState('Update from HAXCHAT');
   const [broadcastMessage, setBroadcastMessage] = useState('');
+  const emailMediaInputRef = useRef<HTMLInputElement | null>(null);
 
   const fetchSmtpStatus = useCallback(async () => {
     if (!user) return;
@@ -324,9 +339,46 @@ export function AdminEmailsPage() {
     }
   };
 
+  const filteredBroadcastRecipients = useMemo(() => {
+    const q = broadcastUserSearch.trim().toLowerCase();
+    if (!q) return broadcastRecipients;
+    return broadcastRecipients.filter(
+      (r) =>
+        r.displayName.toLowerCase().includes(q) ||
+        r.email.toLowerCase().includes(q) ||
+        (r.username || '').toLowerCase().includes(q),
+    );
+  }, [broadcastRecipients, broadcastUserSearch]);
+
+  const toggleBroadcastEmail = (email: string) => {
+    const lower = email.toLowerCase();
+    setSelectedBroadcastEmails((prev) =>
+      prev.includes(lower) ? prev.filter((e) => e !== lower) : [...prev, lower],
+    );
+  };
+
+  const handlePickEmailMedia = async (file: File | undefined) => {
+    if (!file) return;
+    setPreparingBroadcastMedia(true);
+    try {
+      const prepared = await prepareAdminBroadcastMedia(file, 'email');
+      setBroadcastMedia(prepared);
+      showToast(`${prepared.mediaType === 'video' ? 'Video' : 'Photo'} ready for email.`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to attach file.', 'error');
+    } finally {
+      setPreparingBroadcastMedia(false);
+      if (emailMediaInputRef.current) emailMediaInputRef.current.value = '';
+    }
+  };
+
   const handleOpenBroadcast = async () => {
     setBroadcastOpen(true);
     setBroadcastInfoError(null);
+    setBroadcastMode('all');
+    setBroadcastUserSearch('');
+    setSelectedBroadcastEmails([]);
+    setBroadcastMedia(null);
     if (!user) return;
     setBroadcastLoading(true);
     try {
@@ -337,15 +389,18 @@ export function AdminEmailsPage() {
       const data = (await res.json().catch(() => ({}))) as {
         count?: number;
         source?: string;
+        recipients?: Array<{ uid: string; email: string; displayName: string; username?: string }>;
         error?: string | null;
       };
       if (!res.ok) {
         setBroadcastRecipientsCount(0);
+        setBroadcastRecipients([]);
         setBroadcastSource('none');
         setBroadcastInfoError(data.error || 'Unable to load user email list.');
         return;
       }
       setBroadcastRecipientsCount(data.count || 0);
+      setBroadcastRecipients(Array.isArray(data.recipients) ? data.recipients : []);
       setBroadcastSource(data.source || 'none');
       if (data.error) setBroadcastInfoError(data.error);
     } catch {
@@ -360,8 +415,8 @@ export function AdminEmailsPage() {
     if (!user) return;
     const subject = broadcastSubject.trim();
     const message = broadcastMessage.trim();
-    if (!subject || !message) {
-      showToast('Subject and message are required.', 'error');
+    if (!subject || (!message && !broadcastMedia)) {
+      showToast('Subject and message (or photo/video) are required.', 'error');
       return;
     }
 
@@ -369,6 +424,11 @@ export function AdminEmailsPage() {
       .split(/[\s,;]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+
+    if (broadcastMode === 'selected' && selectedBroadcastEmails.length === 0 && extraEmails.length === 0) {
+      showToast('Kam se kam ek user select karein ya manual email daalein.', 'error');
+      return;
+    }
 
     setBroadcastSending(true);
     try {
@@ -383,7 +443,16 @@ export function AdminEmailsPage() {
           subject,
           message,
           extraEmails,
-          includeAllUsers: true,
+          includeAllUsers: broadcastMode === 'all',
+          targetEmails: broadcastMode === 'selected' ? selectedBroadcastEmails : [],
+          ...(broadcastMedia
+            ? {
+                mediaType: broadcastMedia.mediaType,
+                mediaUrl: broadcastMedia.mediaUrl,
+                mediaDataUrl: broadcastMedia.mediaDataUrl,
+                mediaName: broadcastMedia.mediaName,
+              }
+            : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -400,16 +469,18 @@ export function AdminEmailsPage() {
         'email_broadcast',
         'email',
         `broadcast_${Date.now()}`,
-        `Broadcast email "${subject}" — ${data.sent ?? 0}/${data.total ?? 0} sent (${data.failed ?? 0} failed).`,
+        `Sent email "${subject}" (${broadcastMode}${broadcastMedia ? ` + ${broadcastMedia.mediaType}` : ''}) — ${data.sent ?? 0}/${data.total ?? 0} sent (${data.failed ?? 0} failed).`,
       );
       showToast(
-        `Broadcast finished: ${data.sent ?? 0}/${data.total ?? 0} emails sent${data.failed ? `, ${data.failed} failed` : ''}.`,
+        `Email sent: ${data.sent ?? 0}/${data.total ?? 0} delivered${data.failed ? `, ${data.failed} failed` : ''}.`,
         (data.sent ?? 0) > 0 ? 'success' : 'error',
       );
       if ((data.sent ?? 0) > 0) {
         setBroadcastOpen(false);
         setBroadcastMessage('');
         setBroadcastExtraEmails('');
+        setBroadcastMedia(null);
+        setSelectedBroadcastEmails([]);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to send broadcast email.', 'error');
@@ -467,7 +538,7 @@ export function AdminEmailsPage() {
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
           >
             <Users className="h-3.5 w-3.5" aria-hidden="true" />
-            Email All Users
+            Send Email / Media
           </button>
         </div>
       </div>
@@ -888,13 +959,13 @@ export function AdminEmailsPage() {
           <form
             onSubmit={handleSendBroadcast}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl"
+            className="max-h-[92dvh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl sm:p-6"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="font-display text-lg font-bold">Email All Users</h2>
+                <h2 className="font-display text-lg font-bold">Send Email / Media</h2>
                 <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                  Send one message to every registered user email simultaneously (no rate limit).
+                  Koi bhi email, photo ya video bhejein — sabhi users ko ya select kiye gaye user(s) ko.
                 </p>
               </div>
               <button
@@ -908,22 +979,182 @@ export function AdminEmailsPage() {
               </button>
             </div>
 
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-xs">
-              {broadcastLoading ? (
-                <span className="inline-flex items-center gap-2 text-[var(--text-muted)]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading user emails…
-                </span>
-              ) : (
-                <div className="space-y-1">
-                  <p className="font-semibold text-[var(--text)]">
-                    Recipients found: <span className="text-[var(--accent)]">{broadcastRecipientsCount}</span>
-                    {broadcastSource !== 'none' ? (
-                      <span className="ml-1.5 font-normal text-[var(--text-muted)]">({broadcastSource})</span>
-                    ) : null}
-                  </p>
-                  {broadcastInfoError && (
-                    <p className="text-amber-300">{broadcastInfoError}</p>
+            <div className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastMode('all')}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      broadcastMode === 'all'
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    All Users ({broadcastRecipientsCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastMode('selected')}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      broadcastMode === 'selected'
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    Select Users ({selectedBroadcastEmails.length})
+                  </button>
+                </div>
+                {broadcastLoading ? (
+                  <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…
+                  </span>
+                ) : broadcastSource !== 'none' ? (
+                  <span className="text-[11px] text-[var(--text-muted)]">Source: {broadcastSource}</span>
+                ) : null}
+              </div>
+
+              {broadcastInfoError && <p className="text-amber-300">{broadcastInfoError}</p>}
+
+              {broadcastMode === 'selected' && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                      <input
+                        type="search"
+                        value={broadcastUserSearch}
+                        onChange={(e) => setBroadcastUserSearch(e.target.value)}
+                        placeholder="Search name, @username, or email…"
+                        className="min-h-[36px] w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] pl-8 pr-3 text-xs focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedBroadcastEmails(filteredBroadcastRecipients.map((r) => r.email.toLowerCase()))
+                      }
+                      className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[var(--surface-2)]"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBroadcastEmails([])}
+                      className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[var(--surface-2)]"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] p-1.5">
+                    {filteredBroadcastRecipients.length === 0 ? (
+                      <p className="py-4 text-center text-xs text-[var(--text-muted)]">No matching users.</p>
+                    ) : (
+                      filteredBroadcastRecipients.map((r) => {
+                        const lower = r.email.toLowerCase();
+                        const checked = selectedBroadcastEmails.includes(lower);
+                        return (
+                          <label
+                            key={lower}
+                            className={`flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 transition ${
+                              checked ? 'bg-[var(--accent)]/12' : 'hover:bg-[var(--surface-2)]'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleBroadcastEmail(r.email)}
+                              className="h-3.5 w-3.5 accent-[var(--accent)]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-semibold text-[var(--text)]">
+                                {r.displayName} {r.username ? <span className="font-normal text-[var(--text-muted)]">(@{r.username})</span> : null}
+                              </p>
+                              <p className="truncate text-[11px] text-[var(--text-muted)]">{r.email}</p>
+                            </div>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Photo / Video Attachment */}
+            <div className="space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-[var(--text-muted)]">Attach Photo or Video (Optional)</span>
+                <input
+                  ref={emailMediaInputRef}
+                  type="file"
+                  accept="image/*,video/*"
+                  className="hidden"
+                  onChange={(e) => void handlePickEmailMedia(e.target.files?.[0])}
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={preparingBroadcastMedia || broadcastSending}
+                    onClick={() => {
+                      if (emailMediaInputRef.current) {
+                        emailMediaInputRef.current.accept = 'image/*';
+                        emailMediaInputRef.current.click();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    Photo
+                  </button>
+                  <button
+                    type="button"
+                    disabled={preparingBroadcastMedia || broadcastSending}
+                    onClick={() => {
+                      if (emailMediaInputRef.current) {
+                        emailMediaInputRef.current.accept = 'video/*';
+                        emailMediaInputRef.current.click();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50"
+                  >
+                    <Video className="h-3.5 w-3.5 text-[#1CD8AD]" aria-hidden="true" />
+                    Video
+                  </button>
+                </div>
+              </div>
+              {preparingBroadcastMedia && (
+                <div className="inline-flex items-center gap-2 text-[var(--accent)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Preparing attachment…
+                </div>
+              )}
+              {broadcastMedia && (
+                <div className="relative overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2">
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastMedia(null)}
+                    aria-label="Remove attachment"
+                    className="absolute right-3 top-3 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                  {broadcastMedia.mediaType === 'image' ? (
+                    <img
+                      src={broadcastMedia.previewUrl}
+                      alt={broadcastMedia.mediaName}
+                      className="max-h-40 w-full rounded-lg object-contain"
+                    />
+                  ) : (
+                    <video
+                      src={broadcastMedia.previewUrl}
+                      controls
+                      playsInline
+                      className="max-h-40 w-full rounded-lg bg-black"
+                    />
                   )}
+                  <p className="mt-1.5 truncate px-1 text-[11px] text-[var(--text-muted)]">
+                    {broadcastMedia.mediaName}
+                  </p>
                 </div>
               )}
             </div>
@@ -974,14 +1205,16 @@ export function AdminEmailsPage() {
             </label>
 
             <label className="block space-y-1 text-xs">
-              <span className="font-medium text-[var(--text-muted)]">Message</span>
+              <span className="font-medium text-[var(--text-muted)]">
+                Message {broadcastMedia ? '(Optional caption)' : ''}
+              </span>
               <textarea
-                rows={5}
-                required
+                rows={4}
+                required={!broadcastMedia}
                 maxLength={2000}
                 value={broadcastMessage}
                 onChange={(e) => setBroadcastMessage(e.target.value)}
-                placeholder="Write the email message to send to all users… (use {name} anywhere)"
+                placeholder="Write any email message, update, or caption… (use {name} anywhere)"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm"
               />
             </label>
@@ -1008,11 +1241,15 @@ export function AdminEmailsPage() {
               </button>
               <button
                 type="submit"
-                disabled={broadcastSending}
+                disabled={broadcastSending || preparingBroadcastMedia}
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-60"
               >
                 {broadcastSending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {broadcastSending ? 'Sending to All…' : 'Send to All Users'}
+                {broadcastSending
+                  ? 'Sending…'
+                  : broadcastMode === 'all'
+                    ? `Send to All (${broadcastRecipientsCount})`
+                    : `Send to ${selectedBroadcastEmails.length + broadcastExtraEmails.split(/[\s,;]+/).filter(Boolean).length} Recipient(s)`}
               </button>
             </div>
           </form>

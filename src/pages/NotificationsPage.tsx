@@ -22,6 +22,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { NotificationIcon } from '../components/NotificationIcon';
 import { useAuth } from '../contexts/AuthContext';
+import { useConfirm } from '../contexts/ConfirmContext';
 import { useToast } from '../contexts/ToastContext';
 import { db } from '../lib/firebase';
 import {
@@ -37,6 +38,7 @@ const PAGE_STEP = 25;
 
 export function NotificationsPage() {
   const { user } = useAuth();
+  const confirmAction = useConfirm();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -115,6 +117,12 @@ export function NotificationsPage() {
 
   const removeOne = async (id: string) => {
     if (!uid) return;
+    const ok = await confirmAction({
+      title: 'Delete notification?',
+      message: 'Kya aap is notification ko delete karna chahte hain?',
+      confirmLabel: 'Yes, Delete',
+    });
+    if (!ok) return;
     try {
       await deleteDoc(doc(db, 'users', uid, 'notifications', id));
     } catch {

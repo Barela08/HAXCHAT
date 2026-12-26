@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   CircleDashed,
   Clock,
+  Image as ImageIcon,
   LifeBuoy,
   Loader2,
   MessageSquare,
@@ -12,6 +13,7 @@ import {
   Search,
   Send,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -37,6 +39,10 @@ import { GeminiAiStatusCard } from '../../components/admin/GeminiAiStatusCard';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  prepareAdminBroadcastMedia,
+  type BroadcastMediaAttachment,
+} from '../../lib/adminBroadcastMedia';
 import { triggerWebPushNotification } from '../../lib/pushNotifications';
 import { toDateSafe, personalizeMessageText } from '../../lib/validation';
 import type { SupportMessage, SupportThread, UserPublicProfile } from '../../lib/types';
@@ -81,10 +87,17 @@ export function AdminSupportPage() {
   const [broadcastLoading, setBroadcastLoading] = useState(false);
   const [broadcastSending, setBroadcastSending] = useState(false);
   const [broadcastText, setBroadcastText] = useState('');
+  const [broadcastMode, setBroadcastMode] = useState<'all' | 'selected'>('all');
+  const [broadcastUserSearch, setBroadcastUserSearch] = useState('');
+  const [selectedRecipientUids, setSelectedRecipientUids] = useState<string[]>([]);
+  const [broadcastMedia, setBroadcastMedia] = useState<BroadcastMediaAttachment | null>(null);
+  const [preparingMedia, setPreparingMedia] = useState(false);
   const [autoPersonalize, setAutoPersonalize] = useState(true);
   const [allUsers, setAllUsers] = useState<UserPublicProfile[]>([]);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; name?: string } | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleToggleAiPaused = async () => {
     if (!selectedThread) return;
@@ -320,41 +333,19 @@ export function AdminSupportPage() {
     }
   };
 
-  const handleOpenBroadcast = async (presetText?: string) => {
-    if (typeof presetText === 'string') {
-      setBroadcastText(presetText);
-    }
-    setBroadcastOpen(true);
-    setBroadcastLoading(true);
-    try {
-      const snap = await getDocs(collection(db, 'users'));
-      const list = snap.docs
-        .map((d) => ({ ...(d.data() as UserPublicProfile), uid: (d.data() as UserPublicProfile).uid || d.id }))
-        .filter((u) => Boolean(u.uid));
-      setAllUsers(list);
-    } catch {
-      // Fallback to existing support threads if listing users fails
-      setAllUsers([]);
-      showToast('Could not load full user list; existing support threads will be used.', 'info');
-    } finally {
-      setBroadcastLoading(false);
-    }
-  };
-
-  const handleSendBroadcast = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-    const clean = broadcastText.trim();
-    if (!clean) return;
-    if (clean.length > 2000) {
-      showToast('Message must be 2,000 characters or fewer.', 'error');
-      return;
-    }
-
+  const combinedRecipients = useMemo(() => {
     const existingMap = new Map(threads.map((t) => [t.ownerUid, t]));
     const targetMap = new Map<
       string,
-      { uid: string; username: string; displayName: string; photoURL?: string; hasThread: boolean; currentUnread: number; currentStatus: 'open' | 'resolved' }
+      {
+        uid: string;
+        username: string;
+        displayName: string;
+        photoURL?: string;
+        hasThread: boolean;
+        currentUnread: number;
+        currentStatus: 'open' | 'resolved';
+      }
     >();
 
     for (const t of threads) {
@@ -383,9 +374,102 @@ export function AdminSupportPage() {
       });
     }
 
-    const targets = Array.from(targetMap.values());
+    return Array.from(targetMap.values()).sort((a, b) =>
+      a.displayName.localeCompare(b.displayName),
+    );
+  }, [threads, allUsers]);
+
+  const filteredBroadcastUsers = useMemo(() => {
+    const q = broadcastUserSearch.trim().toLowerCase();
+    if (!q) return combinedRecipients;
+    return combinedRecipients.filter(
+      (r) =>
+        r.displayName.toLowerCase().includes(q) ||
+        r.username.toLowerCase().includes(q) ||
+        r.uid.toLowerCase().includes(q),
+    );
+  }, [combinedRecipients, broadcastUserSearch]);
+
+  const handleOpenBroadcast = async (presetText?: string) => {
+    if (typeof presetText === 'string') {
+      setBroadcastText(presetText);
+    } else {
+      setBroadcastText('');
+    }
+    setBroadcastMedia(null);
+    setBroadcastMode('all');
+    setBroadcastUserSearch('');
+    setSelectedRecipientUids([]);
+    setBroadcastOpen(true);
+    setBroadcastLoading(true);
+    try {
+      const snap = await getDocs(collection(db, 'users'));
+      const list = snap.docs
+        .map((d) => ({ ...(d.data() as UserPublicProfile), uid: (d.data() as UserPublicProfile).uid || d.id }))
+        .filter((u) => Boolean(u.uid));
+      setAllUsers(list);
+    } catch {
+      // Fallback to existing support threads if listing users fails
+      setAllUsers([]);
+      showToast('Could not load full user list; existing support threads will be used.', 'info');
+    } finally {
+      setBroadcastLoading(false);
+    }
+  };
+
+  const handlePickBroadcastMedia = async (file: File | undefined) => {
+    if (!file) return;
+    setPreparingMedia(true);
+    try {
+      const prepared = await prepareAdminBroadcastMedia(file, 'support');
+      setBroadcastMedia(prepared);
+      showToast(`${prepared.mediaType === 'video' ? 'Video' : 'Photo'} ready to send.`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to attach file.', 'error');
+    } finally {
+      setPreparingMedia(false);
+      if (mediaInputRef.current) mediaInputRef.current.value = '';
+    }
+  };
+
+  const toggleRecipientUid = (targetUid: string) => {
+    setSelectedRecipientUids((prev) =>
+      prev.includes(targetUid) ? prev.filter((id) => id !== targetUid) : [...prev, targetUid],
+    );
+  };
+
+  const handleSendBroadcast = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    const rawClean = broadcastText.trim();
+    const mediaValue = broadcastMedia?.mediaUrl || broadcastMedia?.mediaDataUrl;
+    const fallbackCaption =
+      broadcastMedia?.mediaType === 'video'
+        ? '🎥 Video'
+        : broadcastMedia?.mediaType === 'image'
+          ? '📷 Photo'
+          : '';
+    const clean = rawClean || fallbackCaption;
+    if (!clean) {
+      showToast('Message likhein ya photo/video attach karein.', 'error');
+      return;
+    }
+    if (clean.length > 2000) {
+      showToast('Message must be 2,000 characters or fewer.', 'error');
+      return;
+    }
+
+    const targets =
+      broadcastMode === 'all'
+        ? combinedRecipients
+        : combinedRecipients.filter((r) => selectedRecipientUids.includes(r.uid));
     if (targets.length === 0) {
-      showToast('No users found to message.', 'error');
+      showToast(
+        broadcastMode === 'selected'
+          ? 'Kam se kam ek user select karein.'
+          : 'No users found to message.',
+        'error',
+      );
       return;
     }
 
@@ -408,18 +492,32 @@ export function AdminSupportPage() {
           const threadRef = doc(db, 'supportChats', target.uid);
           const msgRef = doc(db, 'supportChats', target.uid, 'messages', msgId);
 
-          batch.set(msgRef, {
+          const msgPayload: Record<string, unknown> = {
             messageId: msgId,
             senderUid: user.uid,
             senderRole: 'admin',
             senderName: 'HackifyPro Support',
             text: personalizedText,
             createdAt: serverTimestamp(),
-          });
+          };
+          if (broadcastMedia && mediaValue) {
+            msgPayload.mediaType = broadcastMedia.mediaType;
+            msgPayload.mediaUrl = mediaValue;
+            msgPayload.mediaName = broadcastMedia.mediaName.slice(0, 160);
+          }
+          batch.set(msgRef, msgPayload);
+
+          const snippet = (
+            rawClean
+              ? personalizedText
+              : broadcastMedia?.mediaType === 'video'
+                ? '🎥 Sent a video'
+                : '📷 Sent a photo'
+          ).slice(0, 200);
 
           if (target.hasThread) {
             batch.update(threadRef, {
-              lastMessageText: personalizedText.slice(0, 200),
+              lastMessageText: snippet,
               lastSenderRole: 'admin',
               status: target.currentStatus,
               adminUnreadCount: 0,
@@ -432,7 +530,7 @@ export function AdminSupportPage() {
               username: target.username,
               displayName: target.displayName,
               status: 'open',
-              lastMessageText: personalizedText.slice(0, 200),
+              lastMessageText: snippet,
               lastSenderRole: 'admin',
               adminUnreadCount: 0,
               userUnreadCount: 1,
@@ -454,31 +552,54 @@ export function AdminSupportPage() {
       }
 
       if (sentCount > 0) {
-        const pushPreview = clean
-          .replace(/^(hi|hello|hey)\s+\{\{?\s*(name|first_?name|username)\s*\}?\}[,!.\s]*/i, '')
-          .replace(/\{\{?\s*(name|first_?name|username)\s*\}?\}/gi, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        void triggerWebPushNotification(user, {
-          broadcastAll: true,
-          title: 'HackifyPro Support',
-          body: (pushPreview || clean).slice(0, 140),
-          url: '/app/help',
-          tag: 'haxchat_support_broadcast',
-          kind: 'support',
-        });
+        const pushPreview = (
+          rawClean
+            ? rawClean
+                .replace(/^(hi|hello|hey)\s+\{\{?\s*(name|first_?name|username)\s*\}?\}[,!.\s]*/i, '')
+                .replace(/\{\{?\s*(name|first_?name|username)\s*\}?\}/gi, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+            : broadcastMedia?.mediaType === 'video'
+              ? 'HackifyPro Support sent you a video.'
+              : 'HackifyPro Support sent you a photo.'
+        ).slice(0, 140);
+
+        if (broadcastMode === 'all') {
+          void triggerWebPushNotification(user, {
+            broadcastAll: true,
+            title: 'HackifyPro Support',
+            body: pushPreview || clean.slice(0, 140),
+            url: '/app/help',
+            tag: 'haxchat_support_broadcast',
+            kind: 'support',
+          });
+        } else {
+          const uids = targets.map((t) => t.uid);
+          for (let i = 0; i < uids.length; i += 50) {
+            void triggerWebPushNotification(user, {
+              recipientUids: uids.slice(i, i + 50),
+              title: 'HackifyPro Support',
+              body: pushPreview || clean.slice(0, 140),
+              url: '/app/help',
+              tag: 'haxchat_support_broadcast',
+              kind: 'support',
+            });
+          }
+        }
         void logAdminAudit(
           'support_broadcast',
           'user',
-          'all_users',
-          `Broadcast Help & Support message to ${sentCount}/${targets.length} users.`,
+          broadcastMode === 'all' ? 'all_users' : `${targets.length}_selected`,
+          `Sent Help & Support ${broadcastMedia ? broadcastMedia.mediaType : 'message'} to ${sentCount}/${targets.length} user(s).`,
         ).catch(() => {});
         showToast(
-          `Support message sent to ${sentCount}/${targets.length} users${failedCount ? ` (${failedCount} failed — deploy updated firestore.rules for new threads)` : ''}.`,
+          `Support message sent to ${sentCount}/${targets.length} user(s)${failedCount ? ` (${failedCount} failed)` : ''}.`,
           'success',
         );
         setBroadcastOpen(false);
         setBroadcastText('');
+        setBroadcastMedia(null);
+        setSelectedRecipientUids([]);
       } else {
         showToast(
           'Broadcast failed due to Firestore permissions. Deploy the updated firestore.rules and try again.',
@@ -581,7 +702,7 @@ export function AdminSupportPage() {
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
           >
             <Users className="h-3.5 w-3.5" aria-hidden="true" />
-            Message All Users
+            Send Message / Media
           </button>
         </div>
       </div>
@@ -837,6 +958,29 @@ export function AdminSupportPage() {
                                 : 'rounded-tl-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
                           }`}
                         >
+                          {msg.mediaUrl && msg.mediaType === 'image' && (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxImage({ url: msg.mediaUrl!, name: msg.mediaName })}
+                              className="mb-2 block overflow-hidden rounded-xl border border-black/20 transition hover:opacity-95"
+                              aria-label="Open attached photo"
+                            >
+                              <img
+                                src={msg.mediaUrl}
+                                alt={msg.mediaName || 'Support attachment'}
+                                className="max-h-60 w-full rounded-xl object-cover"
+                              />
+                            </button>
+                          )}
+                          {msg.mediaUrl && msg.mediaType === 'video' && (
+                            <video
+                              src={msg.mediaUrl}
+                              controls
+                              playsInline
+                              preload="metadata"
+                              className="mb-2 max-h-60 w-full rounded-xl border border-black/20 bg-black"
+                            />
+                          )}
                           <LinkifiedText text={msg.text} variant={isAdminMsg ? 'outgoing' : 'default'} showInviteCards />
                         </div>
                         <span className="mt-1 px-1 text-[10px] text-[var(--text-muted)]">
@@ -896,60 +1040,217 @@ export function AdminSupportPage() {
         </section>
       </div>
 
-      {/* Broadcast Help & Support Message to All Users */}
+      {/* Send Support Message / Photo / Video to All or Selected Users */}
       {broadcastOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label="Broadcast support message to all users"
+          aria-label="Send support message or media"
           onClick={() => !broadcastSending && setBroadcastOpen(false)}
         >
           <form
             onSubmit={handleSendBroadcast}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl"
+            className="flex max-h-[92dvh] w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl sm:p-6"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-bold text-[var(--text)]">
-                  Message All Users (Help &amp; Support)
+                  Send Support Message / Media
                 </h2>
                 <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                  Deliver one message into every user&apos;s Help &amp; Support chat and trigger a push alert.
+                  Koi bhi message, photo ya video bhejein — sabhi users ko ya select kiye gaye user(s) ko.
                 </p>
               </div>
               <button
                 type="button"
                 disabled={broadcastSending}
                 onClick={() => setBroadcastOpen(false)}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] hover:bg-[var(--surface-2)]"
                 aria-label="Close modal"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-xs text-[var(--text-muted)]">
-              {broadcastLoading ? (
-                <span className="inline-flex items-center gap-2">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading users…
-                </span>
-              ) : (
-                <span>
-                  Target recipients:{' '}
-                  <strong className="text-[var(--accent)]">
-                    {new Set([...threads.map((t) => t.ownerUid), ...allUsers.map((u) => u.uid)]).size}
-                  </strong>{' '}
-                  users
-                </span>
+            {/* Recipient Mode Selector */}
+            <div className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastMode('all')}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      broadcastMode === 'all'
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    All Users ({combinedRecipients.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastMode('selected')}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      broadcastMode === 'selected'
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    Select Users ({selectedRecipientUids.length})
+                  </button>
+                </div>
+                {broadcastLoading && (
+                  <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…
+                  </span>
+                )}
+              </div>
+
+              {broadcastMode === 'selected' && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                      <input
+                        type="search"
+                        value={broadcastUserSearch}
+                        onChange={(e) => setBroadcastUserSearch(e.target.value)}
+                        placeholder="Search user name or @username…"
+                        className="min-h-[36px] w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] pl-8 pr-3 text-xs focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRecipientUids(filteredBroadcastUsers.map((r) => r.uid))}
+                      className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[var(--surface-2)]"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRecipientUids([])}
+                      className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[var(--surface-2)]"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] p-1.5">
+                    {filteredBroadcastUsers.length === 0 ? (
+                      <p className="py-4 text-center text-xs text-[var(--text-muted)]">No matching users.</p>
+                    ) : (
+                      filteredBroadcastUsers.map((r) => {
+                        const checked = selectedRecipientUids.includes(r.uid);
+                        return (
+                          <label
+                            key={r.uid}
+                            className={`flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 transition ${
+                              checked ? 'bg-[var(--accent)]/12' : 'hover:bg-[var(--surface-2)]'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleRecipientUid(r.uid)}
+                              className="h-3.5 w-3.5 accent-[var(--accent)]"
+                            />
+                            <Avatar name={r.displayName} photoURL={r.photoURL} size="sm" />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-semibold text-[var(--text)]">{r.displayName}</p>
+                              <p className="truncate text-[11px] text-[var(--text-muted)]">@{r.username}</p>
+                            </div>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Media Attachment Picker */}
+            <div className="space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-[var(--text-muted)]">Attach Photo or Video (Optional)</span>
+                <input
+                  ref={mediaInputRef}
+                  type="file"
+                  accept="image/*,video/*"
+                  className="hidden"
+                  onChange={(e) => void handlePickBroadcastMedia(e.target.files?.[0])}
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={preparingMedia || broadcastSending}
+                    onClick={() => {
+                      if (mediaInputRef.current) {
+                        mediaInputRef.current.accept = 'image/*';
+                        mediaInputRef.current.click();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    Photo
+                  </button>
+                  <button
+                    type="button"
+                    disabled={preparingMedia || broadcastSending}
+                    onClick={() => {
+                      if (mediaInputRef.current) {
+                        mediaInputRef.current.accept = 'video/*';
+                        mediaInputRef.current.click();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50"
+                  >
+                    <Video className="h-3.5 w-3.5 text-[#1CD8AD]" aria-hidden="true" />
+                    Video
+                  </button>
+                </div>
+              </div>
+              {preparingMedia && (
+                <div className="inline-flex items-center gap-2 text-[var(--accent)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Preparing attachment…
+                </div>
+              )}
+              {broadcastMedia && (
+                <div className="relative overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2">
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastMedia(null)}
+                    aria-label="Remove attachment"
+                    className="absolute right-3 top-3 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                  {broadcastMedia.mediaType === 'image' ? (
+                    <img
+                      src={broadcastMedia.previewUrl}
+                      alt={broadcastMedia.mediaName}
+                      className="max-h-44 w-full rounded-lg object-contain"
+                    />
+                  ) : (
+                    <video
+                      src={broadcastMedia.previewUrl}
+                      controls
+                      playsInline
+                      className="max-h-44 w-full rounded-lg bg-black"
+                    />
+                  )}
+                  <p className="mt-1.5 truncate px-1 text-[11px] text-[var(--text-muted)]">
+                    {broadcastMedia.mediaName}
+                  </p>
+                </div>
               )}
             </div>
 
             <div className="space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="admin-broadcast-msg" className="font-medium text-[var(--text-muted)]">
-                  Support Message
+                  Support Message {broadcastMedia ? '(Optional caption)' : ''}
                 </label>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -972,18 +1273,18 @@ export function AdminSupportPage() {
                     className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20"
                   >
                     <MessageSquare className="h-3 w-3" aria-hidden="true" />
-                    Use Welcome Template
+                    Welcome Template
                   </button>
                 </div>
               </div>
               <textarea
                 id="admin-broadcast-msg"
-                rows={5}
-                required
+                rows={4}
+                required={!broadcastMedia}
                 maxLength={2000}
                 value={broadcastText}
                 onChange={(e) => setBroadcastText(e.target.value)}
-                placeholder="Write the message to send to all users… (use {name} anywhere)"
+                placeholder="Write any message, update, announcement, or caption… (use {name} anywhere)"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-muted)]">
@@ -1025,7 +1326,12 @@ export function AdminSupportPage() {
               </button>
               <button
                 type="submit"
-                disabled={broadcastSending || !broadcastText.trim()}
+                disabled={
+                  broadcastSending ||
+                  preparingMedia ||
+                  (!broadcastText.trim() && !broadcastMedia) ||
+                  (broadcastMode === 'selected' && selectedRecipientUids.length === 0)
+                }
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-60"
               >
                 {broadcastSending ? (
@@ -1033,10 +1339,39 @@ export function AdminSupportPage() {
                 ) : (
                   <Send className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                {broadcastSending ? 'Sending…' : 'Send to All Users'}
+                {broadcastSending
+                  ? 'Sending…'
+                  : broadcastMode === 'all'
+                    ? `Send to All (${combinedRecipients.length})`
+                    : `Send to ${selectedRecipientUids.length} User${selectedRecipientUids.length === 1 ? '' : 's'}`}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
+          onClick={() => setLightboxImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImage(null)}
+            aria-label="Close image preview"
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white hover:bg-black/80"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={lightboxImage.url}
+            alt={lightboxImage.name || 'Support photo'}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88dvh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+          />
         </div>
       )}
     </div>

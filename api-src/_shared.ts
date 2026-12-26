@@ -260,6 +260,13 @@ export function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
+export interface EmailMediaEmbed {
+  type: 'image' | 'video';
+  url?: string;
+  name?: string;
+  inlineCid?: string;
+}
+
 export function buildBrandedEmail(opts: {
   heading: string;
   greeting: string;
@@ -268,6 +275,7 @@ export function buildBrandedEmail(opts: {
   statusLabel?: string;
   footerNote?: string;
   brand?: Partial<BrandConfig>;
+  media?: EmailMediaEmbed;
 }): { html: string; text: string } {
   const appName = (opts.brand?.appName || 'HAXCHAT').trim();
   const companyName = (opts.brand?.companyName || 'HackifyPro').trim();
@@ -276,6 +284,34 @@ export function buildBrandedEmail(opts: {
     : opts.statusLabel
       ? `<div style="margin:16px 0;padding:12px 16px;border-radius:10px;background:#0F1A14;border:1px solid #1E3328;font-size:13px;color:#E6F2EC;">Status: <strong style="color:#39E879;">${escapeHtml(opts.statusLabel)}</strong></div>`
       : '';
+
+  let mediaHtml = '';
+  let mediaText = '';
+  if (opts.media) {
+    const safeName = escapeHtml((opts.media.name || (opts.media.type === 'video' ? 'Video' : 'Image')).slice(0, 120));
+    if (opts.media.type === 'image') {
+      const src = opts.media.inlineCid
+        ? `cid:${escapeHtml(opts.media.inlineCid)}`
+        : opts.media.url && /^https:\/\//i.test(opts.media.url)
+          ? escapeHtml(opts.media.url)
+          : '';
+      if (src) {
+        mediaHtml = `<div style="margin:16px 0;"><img src="${src}" alt="${safeName}" style="display:block;max-width:100%;height:auto;border-radius:12px;border:1px solid #1F3228;" /></div>`;
+        if (opts.media.url && /^https:\/\//i.test(opts.media.url)) {
+          mediaText = `\nImage: ${opts.media.url}`;
+        }
+      }
+    } else if (opts.media.type === 'video') {
+      if (opts.media.url && /^https:\/\//i.test(opts.media.url)) {
+        const safeUrl = escapeHtml(opts.media.url);
+        mediaHtml = `<div style="margin:16px 0;padding:14px 16px;border-radius:12px;background:#0F1A14;border:1px solid #1E3328;"><p style="margin:0 0 8px 0;font-size:13px;color:#E6F2EC;">Attached Video: <strong>${safeName}</strong></p><a href="${safeUrl}" style="display:inline-block;padding:10px 16px;border-radius:8px;background:#1CD8AD;color:#051812;font-weight:700;font-size:13px;text-decoration:none;">Watch Video</a></div>`;
+        mediaText = `\nVideo (${opts.media.name || 'video'}): ${opts.media.url}`;
+      } else {
+        mediaHtml = `<div style="margin:16px 0;padding:12px 16px;border-radius:12px;background:#0F1A14;border:1px solid #1E3328;font-size:13px;color:#C8DDD1;">Attached video file: <strong style="color:#FFFFFF;">${safeName}</strong></div>`;
+        mediaText = `\nAttached video: ${opts.media.name || 'video'}`;
+      }
+    }
+  }
 
   const paragraphsHtml = opts.bodyLines
     .map(
@@ -291,6 +327,7 @@ export function buildBrandedEmail(opts: {
       <h1 style="margin:0 0 14px 0;font-size:20px;line-height:1.3;color:#FFFFFF;">${escapeHtml(opts.heading)}</h1>
       <p style="margin:0 0 12px 0;font-size:14px;color:#E6F2EC;">${escapeHtml(opts.greeting)}</p>
       ${paragraphsHtml}
+      ${mediaHtml}
       ${refHtml}
       <hr style="border:none;border-top:1px solid #1F3228;margin:22px 0;" />
       <p style="margin:0;font-size:12px;color:#82A090;">${escapeHtml(opts.footerNote || `Thank you for using ${appName} by ${companyName}. If you need help, visit Help & Support inside the app.`)}</p>
@@ -307,6 +344,7 @@ export function buildBrandedEmail(opts: {
     ...opts.bodyLines,
     opts.referenceId ? `\nReference ID: ${opts.referenceId}` : '',
     opts.statusLabel ? `Status: ${opts.statusLabel}` : '',
+    mediaText,
     '',
     opts.footerNote || `Thank you for using ${appName} by ${companyName}.`,
   ]
@@ -325,8 +363,9 @@ export function buildEmailPayload(params: {
   statusLabel: string;
   rating?: number;
   brand?: Partial<BrandConfig>;
+  media?: EmailMediaEmbed;
 }): { subject: string; html: string; text: string; bodyPreview: string } {
-  const { category, recipientName, customSubject, messageBody, referenceId, statusLabel, rating, brand } = params;
+  const { category, recipientName, customSubject, messageBody, referenceId, statusLabel, rating, brand, media } = params;
   const appName = (brand?.appName || 'HAXCHAT').trim();
 
   let subject = customSubject || `Update from ${appName}`;
@@ -337,6 +376,7 @@ export function buildEmailPayload(params: {
     referenceId,
     statusLabel,
     brand,
+    media,
   });
 
   if (category === 'welcome') {
@@ -443,6 +483,12 @@ export async function deliverEmailViaSmtp(params: {
   text: string;
   html: string;
   bodyPreview: string;
+  attachments?: Array<{
+    filename: string;
+    content: Buffer;
+    contentType?: string;
+    cid?: string;
+  }>;
 }): Promise<{
   sent: boolean;
   status: 'sent' | 'not_configured' | 'failed';
@@ -453,7 +499,7 @@ export async function deliverEmailViaSmtp(params: {
   messageId?: string;
   errorMessage?: string;
 }> {
-  const { smtp, toEmail, subject, text, html, bodyPreview } = params;
+  const { smtp, toEmail, subject, text, html, bodyPreview, attachments } = params;
   if (!smtp.configured || !smtp.host) {
     return {
       sent: false,
@@ -476,6 +522,7 @@ export async function deliverEmailViaSmtp(params: {
       subject,
       text,
       html,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
     });
   };
 

@@ -25,6 +25,7 @@ import { useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { UserProfileModal } from '../components/UserProfileModal';
 import { useAuth } from '../contexts/AuthContext';
+import { useConfirm } from '../contexts/ConfirmContext';
 import { useCall } from '../contexts/CallContext';
 import { useActiveStoryMap } from '../hooks/useActiveStoryMap';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -33,6 +34,7 @@ import { formatCallDuration, formatRelativeTime, getConversationId, toMillisSafe
 
 export function CallsPage() {
   const { user } = useAuth();
+  const confirmAction = useConfirm();
   const { startCallByPeer, callError, clearCallError } = useCall();
   const navigate = useNavigate();
 
@@ -95,6 +97,12 @@ export function CallsPage() {
 
   const handleDeleteCall = async (call: CallRecord) => {
     if (!uid || call.status === 'ringing' || call.status === 'accepted') return;
+    const ok = await confirmAction({
+      title: 'Delete call record?',
+      message: 'Kya aap is call history record ko delete karna chahte hain?',
+      confirmLabel: 'Yes, Delete',
+    });
+    if (!ok) return;
     setLocalError(null);
     setDeletingCallId(call.callId);
     try {

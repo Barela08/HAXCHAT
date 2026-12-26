@@ -566,6 +566,9 @@ export interface SupportMessage {
   senderRole: 'user' | 'admin' | 'ai';
   senderName: string;
   text: string;
+  mediaType?: 'image' | 'video';
+  mediaUrl?: string;
+  mediaName?: string;
   createdAt: Timestamp | null;
 }
 

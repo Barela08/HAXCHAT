@@ -9,6 +9,7 @@ import {
   Phone,
   PhoneCall,
   Send,
+  X,
 } from 'lucide-react';
 import {
   collection,
@@ -144,6 +145,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
   const [quickNavAction, setQuickNavAction] = useState<{ route: string; label: string } | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; name?: string } | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const ownerUid = user?.uid ?? null;
@@ -800,6 +802,29 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                                 : 'rounded-tl-sm border border-[var(--accent)]/30 bg-[var(--surface-2)] text-[var(--text)]'
                           }`}
                         >
+                          {msg.mediaUrl && msg.mediaType === 'image' && (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxImage({ url: msg.mediaUrl!, name: msg.mediaName })}
+                              className="mb-2 block overflow-hidden rounded-xl border border-black/20 transition hover:opacity-95"
+                              aria-label="Open attached photo"
+                            >
+                              <img
+                                src={msg.mediaUrl}
+                                alt={msg.mediaName || 'Support attachment'}
+                                className="max-h-64 w-full rounded-xl object-cover"
+                              />
+                            </button>
+                          )}
+                          {msg.mediaUrl && msg.mediaType === 'video' && (
+                            <video
+                              src={msg.mediaUrl}
+                              controls
+                              playsInline
+                              preload="metadata"
+                              className="mb-2 max-h-64 w-full rounded-xl border border-black/20 bg-black"
+                            />
+                          )}
                           <LinkifiedText text={msg.text} variant={isMine ? 'outgoing' : 'default'} showInviteCards />
                         </div>
                         <span className="mt-1 px-1 text-[10px] text-[var(--text-muted)]">
@@ -897,6 +922,31 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
         onLogSummary={(summary) => void handleLogVoiceCallSummary(summary)}
         onNavigateHint={(action) => setQuickNavAction(action)}
       />
+
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
+          onClick={() => setLightboxImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImage(null)}
+            aria-label="Close image preview"
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white hover:bg-black/80"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={lightboxImage.url}
+            alt={lightboxImage.name || 'Support photo'}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88dvh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 }

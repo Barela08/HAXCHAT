@@ -57,6 +57,7 @@ import {
   type StoryPrivacySelection,
 } from '../components/StoryPrivacyModal';
 import { useAuth } from '../contexts/AuthContext';
+import { useConfirm } from '../contexts/ConfirmContext';
 import { useContactAliases } from '../lib/contactAliases';
 import { hardDeleteMedia, hardDeleteUpdate, isSupabaseConfigured, uploadMediaToSupabase } from '../lib/dataService';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -415,6 +416,7 @@ async function trimAndCompressVideo(
 
 export function UpdatesPage() {
   const { user, profile } = useAuth();
+  const confirmAction = useConfirm();
   const location = useLocation();
   const { storyId: paramStoryId } = useParams<{ storyId?: string }>();
   const [serverStories, setServerStories] = useState<Story[]>([]);
@@ -2187,6 +2189,12 @@ export function UpdatesPage() {
 
   const handleDeleteStory = async (story: Story) => {
     if (story.authorUid !== uid) return;
+    const ok = await confirmAction({
+      title: 'Delete update?',
+      message: 'Kya aap is story/update ko delete karna chahte hain?',
+      confirmLabel: 'Yes, Delete',
+    });
+    if (!ok) return;
     try {
       await deleteDoc(doc(db, 'stories', story.storyId));
       // Hard delete from Firebase RTDB, Supabase PostgreSQL, and Supabase Storage (`haxchat-media`).

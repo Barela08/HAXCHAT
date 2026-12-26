@@ -48,6 +48,7 @@ import { QrScannerModal } from '../components/QrScannerModal';
 import { WallpaperAdjustControls } from '../components/WallpaperAdjustControls';
 import { useAppLock } from '../contexts/AppLockContext';
 import { useAuth } from '../contexts/AuthContext';
+import { useConfirm } from '../contexts/ConfirmContext';
 import { AboutLogo } from '../components/AboutLogo';
 import { useTheme } from '../contexts/ThemeContext';
 import { AUTO_LOCK_OPTIONS, type AutoLockTimeout } from '../lib/appLock';
@@ -131,6 +132,7 @@ export function SettingsPage() {
     requestAccountDeletion,
     logout,
   } = useAuth();
+  const confirmAction = useConfirm();
   const {
     config: lockConfig,
     hasPasscode,
@@ -1260,7 +1262,16 @@ export function SettingsPage() {
                         <span>@{b.blockedUsername || b.blockedUid}</span>
                         <button
                           type="button"
-                          onClick={() => void deleteDoc(doc(db, 'users', uid, 'blocks', b.blockedUid))}
+                          onClick={() => {
+                            void confirmAction({
+                              title: `Unblock @${b.blockedUsername || 'user'}?`,
+                              message: 'Kya aap is user ko unblock karna chahte hain?',
+                              confirmLabel: 'Yes, Unblock',
+                              danger: false,
+                            }).then((ok) => {
+                              if (ok) void deleteDoc(doc(db, 'users', uid, 'blocks', b.blockedUid));
+                            });
+                          }}
                           className="text-xs font-semibold text-[var(--accent)] hover:underline"
                         >
                           Unblock

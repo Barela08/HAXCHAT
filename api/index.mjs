@@ -905,6 +905,32 @@ function buildBrandedEmail(opts) {
   const appName = (opts.brand?.appName || "HAXCHAT").trim();
   const companyName = (opts.brand?.companyName || "HackifyPro").trim();
   const refHtml = opts.referenceId ? `<div style="margin:16px 0;padding:12px 16px;border-radius:10px;background:#0F1A14;border:1px solid #1E3328;font-family:monospace;font-size:13px;color:#39E879;">Reference ID: <strong>${escapeHtml(opts.referenceId)}</strong>${opts.statusLabel ? `<br/><span style="color:#E6F2EC;">Status: <strong>${escapeHtml(opts.statusLabel)}</strong></span>` : ""}</div>` : opts.statusLabel ? `<div style="margin:16px 0;padding:12px 16px;border-radius:10px;background:#0F1A14;border:1px solid #1E3328;font-size:13px;color:#E6F2EC;">Status: <strong style="color:#39E879;">${escapeHtml(opts.statusLabel)}</strong></div>` : "";
+  let mediaHtml = "";
+  let mediaText = "";
+  if (opts.media) {
+    const safeName = escapeHtml((opts.media.name || (opts.media.type === "video" ? "Video" : "Image")).slice(0, 120));
+    if (opts.media.type === "image") {
+      const src = opts.media.inlineCid ? `cid:${escapeHtml(opts.media.inlineCid)}` : opts.media.url && /^https:\/\//i.test(opts.media.url) ? escapeHtml(opts.media.url) : "";
+      if (src) {
+        mediaHtml = `<div style="margin:16px 0;"><img src="${src}" alt="${safeName}" style="display:block;max-width:100%;height:auto;border-radius:12px;border:1px solid #1F3228;" /></div>`;
+        if (opts.media.url && /^https:\/\//i.test(opts.media.url)) {
+          mediaText = `
+Image: ${opts.media.url}`;
+        }
+      }
+    } else if (opts.media.type === "video") {
+      if (opts.media.url && /^https:\/\//i.test(opts.media.url)) {
+        const safeUrl = escapeHtml(opts.media.url);
+        mediaHtml = `<div style="margin:16px 0;padding:14px 16px;border-radius:12px;background:#0F1A14;border:1px solid #1E3328;"><p style="margin:0 0 8px 0;font-size:13px;color:#E6F2EC;">Attached Video: <strong>${safeName}</strong></p><a href="${safeUrl}" style="display:inline-block;padding:10px 16px;border-radius:8px;background:#1CD8AD;color:#051812;font-weight:700;font-size:13px;text-decoration:none;">Watch Video</a></div>`;
+        mediaText = `
+Video (${opts.media.name || "video"}): ${opts.media.url}`;
+      } else {
+        mediaHtml = `<div style="margin:16px 0;padding:12px 16px;border-radius:12px;background:#0F1A14;border:1px solid #1E3328;font-size:13px;color:#C8DDD1;">Attached video file: <strong style="color:#FFFFFF;">${safeName}</strong></div>`;
+        mediaText = `
+Attached video: ${opts.media.name || "video"}`;
+      }
+    }
+  }
   const paragraphsHtml = opts.bodyLines.map(
     (line) => `<p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;color:#C8DDD1;">${escapeHtml(line).replace(/\n/g, "<br/>")}</p>`
   ).join("");
@@ -915,6 +941,7 @@ function buildBrandedEmail(opts) {
       <h1 style="margin:0 0 14px 0;font-size:20px;line-height:1.3;color:#FFFFFF;">${escapeHtml(opts.heading)}</h1>
       <p style="margin:0 0 12px 0;font-size:14px;color:#E6F2EC;">${escapeHtml(opts.greeting)}</p>
       ${paragraphsHtml}
+      ${mediaHtml}
       ${refHtml}
       <hr style="border:none;border-top:1px solid #1F3228;margin:22px 0;" />
       <p style="margin:0;font-size:12px;color:#82A090;">${escapeHtml(opts.footerNote || `Thank you for using ${appName} by ${companyName}. If you need help, visit Help & Support inside the app.`)}</p>
@@ -931,13 +958,14 @@ function buildBrandedEmail(opts) {
     opts.referenceId ? `
 Reference ID: ${opts.referenceId}` : "",
     opts.statusLabel ? `Status: ${opts.statusLabel}` : "",
+    mediaText,
     "",
     opts.footerNote || `Thank you for using ${appName} by ${companyName}.`
   ].filter((line, idx, arr) => !(line === "" && arr[idx - 1] === "")).join("\n");
   return { html, text };
 }
 function buildEmailPayload(params) {
-  const { category, recipientName, customSubject, messageBody, referenceId, statusLabel, rating, brand } = params;
+  const { category, recipientName, customSubject, messageBody, referenceId, statusLabel, rating, brand, media } = params;
   const appName = (brand?.appName || "HAXCHAT").trim();
   let subject = customSubject || `Update from ${appName}`;
   let built = buildBrandedEmail({
@@ -946,7 +974,8 @@ function buildEmailPayload(params) {
     bodyLines: [messageBody || `You have a new update from ${appName}.`],
     referenceId,
     statusLabel,
-    brand
+    brand,
+    media
   });
   if (category === "welcome") {
     subject = customSubject || `Welcome to ${appName}!`;
@@ -1044,7 +1073,7 @@ ${messageBody}` : "",
   };
 }
 async function deliverEmailViaSmtp(params) {
-  const { smtp, toEmail, subject, text, html, bodyPreview } = params;
+  const { smtp, toEmail, subject, text, html, bodyPreview, attachments } = params;
   if (!smtp.configured || !smtp.host) {
     return {
       sent: false,
@@ -1064,7 +1093,8 @@ async function deliverEmailViaSmtp(params) {
       to: safeTo,
       subject,
       text,
-      html
+      html,
+      ...attachments && attachments.length > 0 ? { attachments } : {}
     });
   };
   try {
@@ -1291,37 +1321,88 @@ async function handler(req, res) {
   }
   let body;
   try {
-    body = await readJsonBody(req, 128 * 1024);
+    body = await readJsonBody(req, 8 * 1024 * 1024);
   } catch {
-    sendJson(res, 413, { error: "Payload too large." });
+    sendJson(res, 413, { error: "Payload too large (max ~8 MB including media attachment)." });
     return;
   }
+  const rawMediaType = typeof body.mediaType === "string" ? body.mediaType : "";
+  const mediaType = rawMediaType === "image" || rawMediaType === "video" ? rawMediaType : null;
+  const mediaUrl = typeof body.mediaUrl === "string" && /^https:\/\//i.test(body.mediaUrl.trim()) ? body.mediaUrl.trim() : void 0;
+  const mediaName = typeof body.mediaName === "string" && body.mediaName.trim() ? body.mediaName.trim().slice(0, 120) : mediaType === "video" ? "video.mp4" : "photo.jpg";
+  const mediaDataUrl = typeof body.mediaDataUrl === "string" && /^data:(image|video)\/[a-zA-Z0-9.+-]+;base64,/.test(body.mediaDataUrl) ? body.mediaDataUrl : void 0;
   const subject = typeof body.subject === "string" ? body.subject.trim().slice(0, 180) : "";
-  const message = typeof body.message === "string" ? body.message.trim().slice(0, 2e3) : "";
+  const rawMessage = typeof body.message === "string" ? body.message.trim().slice(0, 2e3) : "";
+  const message = rawMessage || (mediaType ? mediaType === "video" ? "Please see the attached video below." : "Please see the image below." : "");
   if (!subject || !message) {
-    sendJson(res, 400, { error: "Subject and message are required." });
+    sendJson(res, 400, { error: "Subject and message (or photo/video) are required." });
     return;
   }
   const includeAllUsers = body.includeAllUsers !== false;
-  const loaded = includeAllUsers ? await loadAllUserEmails() : { recipients: [], source: "none" };
-  const targetMap = /* @__PURE__ */ new Map();
+  const loaded = await loadAllUserEmails();
+  const knownByEmail = /* @__PURE__ */ new Map();
   for (const r of loaded.recipients) {
-    targetMap.set(r.email.toLowerCase(), r);
+    knownByEmail.set(r.email.toLowerCase(), r);
+  }
+  const targetMap = /* @__PURE__ */ new Map();
+  if (includeAllUsers) {
+    for (const r of loaded.recipients) {
+      targetMap.set(r.email.toLowerCase(), r);
+    }
+  } else if (Array.isArray(body.targetEmails)) {
+    for (const raw of body.targetEmails) {
+      if (typeof raw !== "string") continue;
+      const email = raw.trim().toLowerCase();
+      if (!isValidEmailAddress(email) || targetMap.has(email)) continue;
+      targetMap.set(email, knownByEmail.get(email) || { uid: email, email, displayName: "there" });
+    }
   }
   if (Array.isArray(body.extraEmails)) {
     for (const raw of body.extraEmails) {
       if (typeof raw !== "string") continue;
       const email = raw.trim().toLowerCase();
       if (!isValidEmailAddress(email) || targetMap.has(email)) continue;
-      targetMap.set(email, { uid: email, email, displayName: "there" });
+      targetMap.set(email, knownByEmail.get(email) || { uid: email, email, displayName: "there" });
     }
   }
   const targets = Array.from(targetMap.values());
   if (targets.length === 0) {
     sendJson(res, 400, {
-      error: loaded.error || "No user emails found. Run supabase/schema.sql & sync users in Database & Sync, or add email addresses manually."
+      error: loaded.error || "No recipients selected. Select at least one user, choose All Users, or add email addresses manually."
     });
     return;
+  }
+  const emailAttachments = [];
+  let mediaEmbed;
+  if (mediaType) {
+    if (mediaDataUrl) {
+      const match = mediaDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (match) {
+        const mime = match[1];
+        const buf = Buffer.from(match[2], "base64");
+        if (buf.length > 0 && buf.length <= 5 * 1024 * 1024) {
+          const cid = mediaType === "image" ? "haxchat-broadcast-image" : void 0;
+          emailAttachments.push({
+            filename: mediaName,
+            content: buf,
+            contentType: mime,
+            ...cid ? { cid } : {}
+          });
+          mediaEmbed = {
+            type: mediaType,
+            name: mediaName,
+            ...cid ? { inlineCid: cid } : {},
+            ...mediaUrl ? { url: mediaUrl } : {}
+          };
+        }
+      }
+    } else if (mediaUrl) {
+      mediaEmbed = {
+        type: mediaType,
+        url: mediaUrl,
+        name: mediaName
+      };
+    }
   }
   const [brand, smtp] = await Promise.all([resolveBrandConfig(), resolveSmtpConfig()]);
   if (!smtp.configured) {
@@ -1359,7 +1440,8 @@ async function handler(req, res) {
           messageBody: personalizedMessage,
           referenceId: "",
           statusLabel: "",
-          brand
+          brand,
+          media: mediaEmbed
         });
         const delivery = await deliverEmailViaSmtp({
           smtp,
@@ -1367,7 +1449,8 @@ async function handler(req, res) {
           subject: built.subject,
           text: built.text,
           html: built.html,
-          bodyPreview: built.bodyPreview
+          bodyPreview: built.bodyPreview,
+          attachments: emailAttachments
         });
         if (delivery.sent) {
           sent += 1;
@@ -2997,7 +3080,7 @@ async function sendWebPushToRecipients(params) {
     let sent = 0;
     let failed = 0;
     const staleIds = [];
-    const BATCH_SIZE = 15;
+    const BATCH_SIZE = 40;
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
       const batch = rows.slice(i, i + BATCH_SIZE);
       await Promise.all(
@@ -3014,7 +3097,7 @@ async function sendWebPushToRecipients(params) {
               jsonPayload,
               {
                 TTL: params.payload.isCall ? 60 : 86400,
-                urgency: params.payload.isCall ? "high" : "normal"
+                urgency: "high"
               }
             );
             sent += 1;
@@ -4674,7 +4757,7 @@ async function handler20(req, res) {
   const rawTurnUrls = cleanEnv(process.env.TURN_URLS);
   const turnUsername = cleanEnv(process.env.TURN_USERNAME);
   const turnCredential = cleanEnv(process.env.TURN_CREDENTIAL);
-  const parsedUrls = rawTurnUrls.split(",").map((u) => u.trim()).filter((u) => /^turns?:.+/i.test(u));
+  const parsedUrls = rawTurnUrls.split(/[,;\s]+/).map((u) => u.trim()).filter((u) => /^turns?:.+/i.test(u));
   if (parsedUrls.length > 0 && turnUsername && turnCredential) {
     iceServers.push({
       urls: parsedUrls.length === 1 ? parsedUrls[0] : parsedUrls,

@@ -316,12 +316,15 @@ service cloud.firestore {
 
     function isValidSupportMessage(data, messageId) {
       return data.keys().hasAll(['messageId', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt'])
-        && data.keys().hasOnly(['messageId', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['messageId', 'senderUid', 'senderRole', 'senderName', 'text', 'mediaType', 'mediaUrl', 'mediaName', 'createdAt'])
         && data.messageId == messageId
         && isValidId(data.senderUid)
         && data.senderRole in ['user', 'admin', 'ai']
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && (!('mediaType' in data) || data.mediaType in ['image', 'video'])
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() >= 8 && data.mediaUrl.size() <= 600000 && (data.mediaUrl.matches('^https://.*') || data.mediaUrl.matches('^data:(image|video)/.*'))))
+        && isOptionalString(data, 'mediaName', 160)
         && data.createdAt is timestamp;
     }
 

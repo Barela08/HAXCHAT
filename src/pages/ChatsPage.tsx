@@ -81,6 +81,7 @@ import { UserProfileModal, type DisappearingDuration } from '../components/UserP
 import { WallpaperAdjustControls } from '../components/WallpaperAdjustControls';
 import { useAppLock } from '../contexts/AppLockContext';
 import { useAuth } from '../contexts/AuthContext';
+import { useConfirm } from '../contexts/ConfirmContext';
 import { useCall } from '../contexts/CallContext';
 import { useActiveStoryMap } from '../hooks/useActiveStoryMap';
 import {
@@ -169,6 +170,7 @@ const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', 
 
 export function ChatsPage() {
   const { user, profile } = useAuth();
+  const confirmAction = useConfirm();
   const { startCallByPeer } = useCall();
   const {
     hasPasscode,
@@ -1762,6 +1764,12 @@ export function ChatsPage() {
   const handleDeleteMessage = async (msg: Message) => {
     if (!activeConvId || msg.senderId !== uid) return;
     setActiveMsgMenu(null);
+    const ok = await confirmAction({
+      title: 'Delete message?',
+      message: 'Kya aap is message ko delete karna chahte hain?',
+      confirmLabel: 'Yes, Delete',
+    });
+    if (!ok) return;
     const lastMsg = messages[messages.length - 1];
     const trimmedOrig = (msg.text || '').trim().slice(0, 180);
     const matchesCurrentPreview = Boolean(
