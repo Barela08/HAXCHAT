@@ -1,3 +1,4 @@
+import { createClient } from '@supabase/supabase-js';
 import { resolveBrandConfig } from '../_secretStore.js';
 import {
   buildEmailPayload,
@@ -12,7 +13,12 @@ import {
   type NodeLikeReq,
   type NodeLikeRes,
 } from '../_shared.js';
-import { getSupabaseAdminClient } from '../_supabaseAdmin.js';
+import {
+  formatSupabaseStorageError,
+  getSupabaseAdminKeyCandidates,
+  getSupabaseServerConfig,
+  isSupabaseKeyRejectedError,
+} from '../_supabaseAdmin.js';
 
 interface BroadcastRecipient {
   uid: string;
@@ -21,62 +27,204 @@ interface BroadcastRecipient {
   username?: string;
 }
 
+function isPlaceholderName(name: string | undefined): boolean {
+  if (!name) return true;
+  const trimmed = name.trim().toLowerCase();
+  return !trimmed || trimmed === 'there' || trimmed === 'haxchat user';
+}
+
+function upsertRecipient(map: Map<string, BroadcastRecipient>, next: BroadcastRecipient): void {
+  const email = (next.email || '').trim().toLowerCase();
+  if (!isValidEmailAddress(email)) return;
+  const existing = map.get(email);
+  if (!existing) {
+    map.set(email, {
+      uid: (next.uid || email).trim().slice(0, 128),
+      email,
+      displayName: (next.displayName || '').trim().slice(0, 80) || 'there',
+      ...(next.username?.trim() ? { username: next.username.trim().replace(/^@+/, '').slice(0, 40) } : {}),
+    });
+    return;
+  }
+  const betterName =
+    isPlaceholderName(existing.displayName) && !isPlaceholderName(next.displayName)
+      ? next.displayName.trim().slice(0, 80)
+      : existing.displayName;
+  const betterUsername =
+    !existing.username && next.username?.trim()
+      ? next.username.trim().replace(/^@+/, '').slice(0, 40)
+      : existing.username;
+  const betterUid =
+    existing.uid === email && next.uid && next.uid !== email
+      ? next.uid.trim().slice(0, 128)
+      : existing.uid;
+  map.set(email, {
+    uid: betterUid,
+    email,
+    displayName: betterName,
+    ...(betterUsername ? { username: betterUsername } : {}),
+  });
+}
+
 async function loadAllUserEmails(): Promise<{
   recipients: BroadcastRecipient[];
-  source: 'supabase' | 'firebase-auth' | 'none';
+  source: 'supabase' | 'supabase-logs' | 'firebase-auth' | 'none';
   error?: string;
+  notice?: string;
 }> {
   const map = new Map<string, BroadcastRecipient>();
+  let gotPrimarySupabase = false;
+  let supabaseDiag: string | undefined;
 
-  // 1. Primary: Supabase user_private_info joined with users (requires zero IAM permissions)
-  const supabase = getSupabaseAdminClient();
-  if (supabase) {
-    try {
-      const [{ data: privateRows, error: pErr }, { data: userRows }] = await Promise.all([
-        supabase.from('user_private_info').select('uid, email').limit(1000),
-        supabase.from('users').select('id, display_name, username').limit(1000),
-      ]);
+  // 1. Primary: Try all Supabase server key candidates (requires zero IAM permissions)
+  const cfg = getSupabaseServerConfig();
+  const candidates = getSupabaseAdminKeyCandidates();
+  if (cfg.supabaseUrl && candidates.length > 0) {
+    for (const cand of candidates) {
+      if (cand.format === 'sb_publishable') {
+        supabaseDiag = `${cand.name} is a publishable key; configure a service_role JWT or sb_secret key.`;
+        continue;
+      }
+      try {
+        const supabase = createClient(cfg.supabaseUrl, cand.value, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
+        const [privateRes, userRes] = await Promise.all([
+          supabase.from('user_private_info').select('uid, email').limit(1000),
+          supabase.from('users').select('id, display_name, username, email').limit(1000),
+        ]);
 
-      if (!pErr && Array.isArray(privateRows)) {
+        const firstErr = privateRes.error?.message || userRes.error?.message;
+        if (firstErr && isSupabaseKeyRejectedError(firstErr)) {
+          supabaseDiag = formatSupabaseStorageError(firstErr, 'Supabase rejected server API key.');
+          continue;
+        }
+
         const userMeta = new Map<string, { displayName: string; username?: string }>();
-        for (const u of userRows || []) {
-          if (u.id) {
-            userMeta.set(String(u.id), {
-              displayName: typeof u.display_name === 'string' && u.display_name.trim() ? u.display_name.trim() : 'there',
-              username: typeof u.username === 'string' ? u.username.trim() : undefined,
-            });
+        if (!userRes.error && Array.isArray(userRes.data)) {
+          for (const u of userRes.data) {
+            const uid = u.id ? String(u.id) : '';
+            const displayName =
+              typeof u.display_name === 'string' && u.display_name.trim() ? u.display_name.trim() : 'there';
+            const username =
+              typeof u.username === 'string' && u.username.trim() ? u.username.trim() : undefined;
+            if (uid) {
+              userMeta.set(uid, { displayName, username });
+            }
+            const uEmail = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
+            if (isValidEmailAddress(uEmail)) {
+              gotPrimarySupabase = true;
+              upsertRecipient(map, { uid: uid || uEmail, email: uEmail, displayName, username });
+            }
           }
         }
-        for (const row of privateRows) {
-          const email = typeof row.email === 'string' ? row.email.trim().toLowerCase() : '';
-          if (!isValidEmailAddress(email) || map.has(email)) continue;
-          const meta = userMeta.get(String(row.uid));
-          map.set(email, {
-            uid: String(row.uid || email),
-            email,
-            displayName: meta?.displayName || 'there',
-            username: meta?.username,
-          });
+
+        if (!privateRes.error && Array.isArray(privateRes.data)) {
+          for (const row of privateRes.data) {
+            const email = typeof row.email === 'string' ? row.email.trim().toLowerCase() : '';
+            if (!isValidEmailAddress(email)) continue;
+            gotPrimarySupabase = true;
+            const meta = userMeta.get(String(row.uid));
+            upsertRecipient(map, {
+              uid: String(row.uid || email),
+              email,
+              displayName: meta?.displayName || 'there',
+              username: meta?.username,
+            });
+          }
+        } else if (privateRes.error) {
+          supabaseDiag = formatSupabaseStorageError(
+            privateRes.error.message,
+            'Could not read user_private_info from Supabase.',
+          );
         }
+
+        // Secondary Supabase sources if user_private_info is empty or not synced yet
+        if (!gotPrimarySupabase) {
+          const [emailLogsRes, feedbackRes, grievanceRes, dataRightsRes] = await Promise.all([
+            supabase.from('email_logs').select('to_email, recipient_name').limit(1000),
+            supabase.from('feedback').select('uid, username, display_name, contact_email').limit(500),
+            supabase.from('grievances').select('uid, username, contact_email').limit(500),
+            supabase.from('data_rights_requests').select('uid, username, email').limit(500),
+          ]);
+
+          if (!emailLogsRes.error && Array.isArray(emailLogsRes.data)) {
+            for (const row of emailLogsRes.data) {
+              upsertRecipient(map, {
+                uid: String(row.to_email || ''),
+                email: String(row.to_email || ''),
+                displayName: typeof row.recipient_name === 'string' ? row.recipient_name : 'there',
+              });
+            }
+          }
+          if (!feedbackRes.error && Array.isArray(feedbackRes.data)) {
+            for (const row of feedbackRes.data) {
+              const meta = row.uid ? userMeta.get(String(row.uid)) : undefined;
+              upsertRecipient(map, {
+                uid: String(row.uid || row.contact_email || ''),
+                email: String(row.contact_email || ''),
+                displayName:
+                  (typeof row.display_name === 'string' && row.display_name.trim()) ||
+                  meta?.displayName ||
+                  'there',
+                username:
+                  (typeof row.username === 'string' && row.username.trim()) || meta?.username,
+              });
+            }
+          }
+          if (!grievanceRes.error && Array.isArray(grievanceRes.data)) {
+            for (const row of grievanceRes.data) {
+              const meta = row.uid ? userMeta.get(String(row.uid)) : undefined;
+              upsertRecipient(map, {
+                uid: String(row.uid || row.contact_email || ''),
+                email: String(row.contact_email || ''),
+                displayName: meta?.displayName || 'there',
+                username:
+                  (typeof row.username === 'string' && row.username.trim()) || meta?.username,
+              });
+            }
+          }
+          if (!dataRightsRes.error && Array.isArray(dataRightsRes.data)) {
+            for (const row of dataRightsRes.data) {
+              const meta = row.uid ? userMeta.get(String(row.uid)) : undefined;
+              upsertRecipient(map, {
+                uid: String(row.uid || row.email || ''),
+                email: String(row.email || ''),
+                displayName: meta?.displayName || 'there',
+                username:
+                  (typeof row.username === 'string' && row.username.trim()) || meta?.username,
+              });
+            }
+          }
+        }
+
+        // Key worked (not auth-rejected), so stop iterating candidates
+        break;
+      } catch (err) {
+        supabaseDiag =
+          err instanceof Error ? formatSupabaseStorageError(err.message, 'Supabase lookup failed.') : 'Supabase lookup failed.';
       }
-      if (map.size > 0) {
-        return { recipients: Array.from(map.values()), source: 'supabase' };
-      }
-    } catch {
-      // Fallback to Firebase Auth below
     }
+  } else {
+    supabaseDiag = 'Supabase server credentials are not configured on this deployment.';
+  }
+
+  if (gotPrimarySupabase && map.size > 0) {
+    return { recipients: Array.from(map.values()), source: 'supabase' };
   }
 
   // 2. Fallback: Firebase Admin Auth listUsers() (works when IAM/ADC credentials are present)
   try {
     const auth = getFirebaseAdminAuth();
+    let addedFromAuth = false;
     let nextPageToken: string | undefined;
     do {
       const page = await auth.listUsers(1000, nextPageToken);
       for (const u of page.users) {
         const email = (u.email || '').trim().toLowerCase();
-        if (!isValidEmailAddress(email) || map.has(email)) continue;
-        map.set(email, {
+        if (!isValidEmailAddress(email)) continue;
+        addedFromAuth = true;
+        upsertRecipient(map, {
           uid: u.uid,
           email,
           displayName: (u.displayName || '').trim() || 'there',
@@ -85,19 +233,29 @@ async function loadAllUserEmails(): Promise<{
       nextPageToken = page.pageToken;
     } while (nextPageToken && map.size < 2000);
 
-    if (map.size > 0) {
+    if (addedFromAuth && map.size > 0) {
       return { recipients: Array.from(map.values()), source: 'firebase-auth' };
     }
-  } catch (err) {
+  } catch {
+    // Expected on Vercel without Google ADC/IAM permissions
+  }
+
+  if (map.size > 0) {
     return {
-      recipients: [],
-      source: 'none',
-      error:
-        'Sync user_private_info to Supabase first (run supabase/schema.sql and click Sync All in Database & Sync) so all user emails can be loaded.',
+      recipients: Array.from(map.values()),
+      source: 'supabase-logs',
+      notice:
+        'Loaded emails from Email Logs/Feedback because user_private_info is not synced yet. Click Sync All in Database & Sync to include every registered account.',
     };
   }
 
-  return { recipients: [], source: 'none' };
+  return {
+    recipients: [],
+    source: 'none',
+    error:
+      supabaseDiag ||
+      'No synced emails found in Supabase yet. Run supabase/schema.sql and click Sync All in Database & Sync.',
+  };
 }
 
 export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
@@ -118,6 +276,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
       count: loaded.recipients.length,
       source: loaded.source,
       recipients: loaded.recipients,
+      notice: loaded.notice || null,
       error: loaded.error || null,
     });
     return;
@@ -165,16 +324,40 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   const loaded = await loadAllUserEmails();
   const knownByEmail = new Map<string, BroadcastRecipient>();
   for (const r of loaded.recipients) {
-    knownByEmail.set(r.email.toLowerCase(), r);
+    upsertRecipient(knownByEmail, r);
+  }
+
+  // Merge verified admin-supplied fallback metadata (e.g., from Firestore emailLogs/feedback)
+  const fallbackList: BroadcastRecipient[] = [];
+  if (Array.isArray(body.fallbackRecipients)) {
+    for (const raw of body.fallbackRecipients.slice(0, 1000)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const email = typeof item.email === 'string' ? item.email.trim().toLowerCase() : '';
+      if (!isValidEmailAddress(email)) continue;
+      const rec: BroadcastRecipient = {
+        uid: typeof item.uid === 'string' && item.uid.trim() ? item.uid.trim().slice(0, 128) : email,
+        email,
+        displayName: typeof item.displayName === 'string' ? item.displayName.trim().slice(0, 80) : 'there',
+        ...(typeof item.username === 'string' && item.username.trim()
+          ? { username: item.username.trim().replace(/^@+/, '').slice(0, 40) }
+          : {}),
+      };
+      fallbackList.push(rec);
+      upsertRecipient(knownByEmail, rec);
+    }
   }
 
   const targetMap = new Map<string, BroadcastRecipient>();
   if (includeAllUsers) {
     for (const r of loaded.recipients) {
-      targetMap.set(r.email.toLowerCase(), r);
+      upsertRecipient(targetMap, r);
+    }
+    for (const r of fallbackList) {
+      upsertRecipient(targetMap, r);
     }
   } else if (Array.isArray(body.targetEmails)) {
-    for (const raw of body.targetEmails) {
+    for (const raw of body.targetEmails.slice(0, 1000)) {
       if (typeof raw !== 'string') continue;
       const email = raw.trim().toLowerCase();
       if (!isValidEmailAddress(email) || targetMap.has(email)) continue;
@@ -183,7 +366,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   }
 
   if (Array.isArray(body.extraEmails)) {
-    for (const raw of body.extraEmails) {
+    for (const raw of body.extraEmails.slice(0, 500)) {
       if (typeof raw !== 'string') continue;
       const email = raw.trim().toLowerCase();
       if (!isValidEmailAddress(email) || targetMap.has(email)) continue;

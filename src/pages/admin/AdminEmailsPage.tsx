@@ -1,4 +1,5 @@
-import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { collection, getDocs, limit, onSnapshot, query } from 'firebase/firestore';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -131,6 +132,7 @@ export function AdminEmailsPage() {
   const [preparingBroadcastMedia, setPreparingBroadcastMedia] = useState(false);
   const [broadcastSource, setBroadcastSource] = useState<string>('none');
   const [broadcastInfoError, setBroadcastInfoError] = useState<string | null>(null);
+  const [broadcastInfoNotice, setBroadcastInfoNotice] = useState<string | null>(null);
   const [broadcastExtraEmails, setBroadcastExtraEmails] = useState('');
   const [broadcastSubject, setBroadcastSubject] = useState('Update from HAXCHAT');
   const [broadcastMessage, setBroadcastMessage] = useState('');
@@ -372,9 +374,153 @@ export function AdminEmailsPage() {
     }
   };
 
+  const mergeBroadcastRecipients = useCallback(
+    (
+      primary: Array<{ uid: string; email: string; displayName: string; username?: string }>,
+      secondary: Array<{ uid: string; email: string; displayName: string; username?: string }>,
+    ) => {
+      const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+      const isPlaceholder = (v?: string) => {
+        const s = (v || '').trim().toLowerCase();
+        return !s || s === 'there' || s === 'haxchat user';
+      };
+      const map = new Map<string, { uid: string; email: string; displayName: string; username?: string }>();
+      const add = (r: { uid: string; email: string; displayName: string; username?: string }) => {
+        const email = (r.email || '').trim().toLowerCase();
+        if (!emailRe.test(email)) return;
+        const existing = map.get(email);
+        if (!existing) {
+          map.set(email, {
+            uid: (r.uid || email).trim(),
+            email,
+            displayName: (r.displayName || '').trim() || 'there',
+            ...(r.username?.trim() ? { username: r.username.trim().replace(/^@+/, '') } : {}),
+          });
+          return;
+        }
+        map.set(email, {
+          uid: existing.uid === email && r.uid && r.uid !== email ? r.uid.trim() : existing.uid,
+          email,
+          displayName:
+            isPlaceholder(existing.displayName) && !isPlaceholder(r.displayName)
+              ? r.displayName.trim()
+              : existing.displayName,
+          ...(!existing.username && r.username?.trim()
+            ? { username: r.username.trim().replace(/^@+/, '') }
+            : existing.username
+              ? { username: existing.username }
+              : {}),
+        });
+      };
+      for (const r of primary) add(r);
+      for (const r of secondary) add(r);
+      return Array.from(map.values()).sort((a, b) => a.email.localeCompare(b.email));
+    },
+    [],
+  );
+
+  const loadFirestoreKnownRecipients = useCallback(async () => {
+    const out: Array<{ uid: string; email: string; displayName: string; username?: string }> = [];
+    const userMeta = new Map<string, { displayName: string; username?: string }>();
+
+    try {
+      const [usersSnap, feedbackSnap, grievanceSnap, dataRightsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'users'), limit(500))).catch(() => null),
+        getDocs(query(collection(db, 'feedback'), limit(300))).catch(() => null),
+        getDocs(query(collection(db, 'grievances'), limit(300))).catch(() => null),
+        getDocs(query(collection(db, 'dataRightsRequests'), limit(300))).catch(() => null),
+      ]);
+
+      if (usersSnap) {
+        for (const d of usersSnap.docs) {
+          const u = d.data() as Record<string, unknown>;
+          const uid = typeof u.uid === 'string' ? u.uid : d.id;
+          const displayName =
+            typeof u.displayName === 'string' && u.displayName.trim() ? u.displayName.trim() : 'there';
+          const username =
+            typeof u.username === 'string' && u.username.trim() ? u.username.trim() : undefined;
+          userMeta.set(uid, { displayName, username });
+        }
+      }
+
+      for (const log of logs) {
+        if (!log.toEmail) continue;
+        const meta = log.triggeredByUid ? userMeta.get(log.triggeredByUid) : undefined;
+        out.push({
+          uid: log.triggeredByUid || log.toEmail,
+          email: log.toEmail,
+          displayName: log.recipientName?.trim() || meta?.displayName || 'there',
+          username: meta?.username,
+        });
+      }
+
+      if (feedbackSnap) {
+        for (const d of feedbackSnap.docs) {
+          const f = d.data() as Record<string, unknown>;
+          const email = typeof f.contactEmail === 'string' ? f.contactEmail.trim() : '';
+          if (!email) continue;
+          const uid = typeof f.uid === 'string' ? f.uid : email;
+          const meta = userMeta.get(uid);
+          out.push({
+            uid,
+            email,
+            displayName:
+              (typeof f.displayName === 'string' && f.displayName.trim()) || meta?.displayName || 'there',
+            username: (typeof f.username === 'string' && f.username.trim()) || meta?.username,
+          });
+        }
+      }
+
+      if (grievanceSnap) {
+        for (const d of grievanceSnap.docs) {
+          const g = d.data() as Record<string, unknown>;
+          const email = typeof g.contactEmail === 'string' ? g.contactEmail.trim() : '';
+          if (!email) continue;
+          const uid = typeof g.uid === 'string' ? g.uid : email;
+          const meta = userMeta.get(uid);
+          out.push({
+            uid,
+            email,
+            displayName: meta?.displayName || 'there',
+            username: (typeof g.username === 'string' && g.username.trim()) || meta?.username,
+          });
+        }
+      }
+
+      if (dataRightsSnap) {
+        for (const d of dataRightsSnap.docs) {
+          const r = d.data() as Record<string, unknown>;
+          const email = typeof r.email === 'string' ? r.email.trim() : '';
+          if (!email) continue;
+          const uid = typeof r.uid === 'string' ? r.uid : email;
+          const meta = userMeta.get(uid);
+          out.push({
+            uid,
+            email,
+            displayName: meta?.displayName || 'there',
+            username: (typeof r.username === 'string' && r.username.trim()) || meta?.username,
+          });
+        }
+      }
+    } catch {
+      // Fall back to already loaded emailLogs below
+      for (const log of logs) {
+        if (!log.toEmail) continue;
+        out.push({
+          uid: log.triggeredByUid || log.toEmail,
+          email: log.toEmail,
+          displayName: log.recipientName?.trim() || 'there',
+        });
+      }
+    }
+
+    return out;
+  }, [logs]);
+
   const handleOpenBroadcast = async () => {
     setBroadcastOpen(true);
     setBroadcastInfoError(null);
+    setBroadcastInfoNotice(null);
     setBroadcastMode('all');
     setBroadcastUserSearch('');
     setSelectedBroadcastEmails([]);
@@ -383,28 +529,60 @@ export function AdminEmailsPage() {
     setBroadcastLoading(true);
     try {
       const token = await user.getIdToken();
-      const res = await fetch('/api/admin/broadcast-email', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        count?: number;
-        source?: string;
-        recipients?: Array<{ uid: string; email: string; displayName: string; username?: string }>;
-        error?: string | null;
-      };
-      if (!res.ok) {
-        setBroadcastRecipientsCount(0);
-        setBroadcastRecipients([]);
-        setBroadcastSource('none');
-        setBroadcastInfoError(data.error || 'Unable to load user email list.');
-        return;
+      const [apiRes, firestoreKnown] = await Promise.all([
+        fetch('/api/admin/broadcast-email', {
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => null),
+        loadFirestoreKnownRecipients(),
+      ]);
+
+      let apiRecipients: Array<{ uid: string; email: string; displayName: string; username?: string }> = [];
+      let apiSource = 'none';
+      let apiError: string | null = null;
+      let apiNotice: string | null = null;
+
+      if (apiRes) {
+        const data = (await apiRes.json().catch(() => ({}))) as {
+          count?: number;
+          source?: string;
+          recipients?: Array<{ uid: string; email: string; displayName: string; username?: string }>;
+          notice?: string | null;
+          error?: string | null;
+        };
+        if (apiRes.ok) {
+          apiRecipients = Array.isArray(data.recipients) ? data.recipients : [];
+          apiSource = data.source || 'none';
+          apiNotice = data.notice || null;
+          apiError = data.error || null;
+        } else {
+          apiError = data.error || 'Unable to load user email list from server.';
+        }
+      } else {
+        apiError = 'Could not reach broadcast email API.';
       }
-      setBroadcastRecipientsCount(data.count || 0);
-      setBroadcastRecipients(Array.isArray(data.recipients) ? data.recipients : []);
-      setBroadcastSource(data.source || 'none');
-      if (data.error) setBroadcastInfoError(data.error);
-    } catch {
-      setBroadcastInfoError('Could not reach broadcast email API.');
+
+      const merged = mergeBroadcastRecipients(apiRecipients, firestoreKnown);
+      setBroadcastRecipients(merged);
+      setBroadcastRecipientsCount(merged.length);
+
+      if (apiSource === 'supabase' || apiSource === 'firebase-auth') {
+        setBroadcastSource(apiSource);
+        setBroadcastInfoNotice(null);
+        setBroadcastInfoError(null);
+      } else if (merged.length > 0) {
+        setBroadcastSource(apiSource === 'supabase-logs' ? 'supabase + logs' : 'firestore logs');
+        setBroadcastInfoNotice(
+          apiNotice ||
+            `Loaded ${merged.length} known user email(s) from Email Logs, Feedback & Support records. Sync user_private_info in Database & Sync to include every registered account.`,
+        );
+        setBroadcastInfoError(null);
+      } else {
+        setBroadcastSource('none');
+        setBroadcastInfoError(
+          apiError ||
+            'Sync user_private_info to Supabase first (run supabase/schema.sql and click Sync All in Database & Sync) so all user emails can be loaded.',
+        );
+      }
     } finally {
       setBroadcastLoading(false);
     }
@@ -424,6 +602,11 @@ export function AdminEmailsPage() {
       .split(/[\s,;]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+
+    if (broadcastMode === 'all' && broadcastRecipientsCount === 0 && extraEmails.length === 0) {
+      showToast('Koi recipient email nahi mila. Manual email daalein ya Database & Sync chalayein.', 'error');
+      return;
+    }
 
     if (broadcastMode === 'selected' && selectedBroadcastEmails.length === 0 && extraEmails.length === 0) {
       showToast('Kam se kam ek user select karein ya manual email daalein.', 'error');
@@ -445,6 +628,7 @@ export function AdminEmailsPage() {
           extraEmails,
           includeAllUsers: broadcastMode === 'all',
           targetEmails: broadcastMode === 'selected' ? selectedBroadcastEmails : [],
+          fallbackRecipients: broadcastRecipients.slice(0, 500),
           ...(broadcastMedia
             ? {
                 mediaType: broadcastMedia.mediaType,
@@ -959,9 +1143,9 @@ export function AdminEmailsPage() {
           <form
             onSubmit={handleSendBroadcast}
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[92dvh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl sm:p-6"
+            className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-xl"
           >
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border)] px-5 pb-3.5 pt-5 sm:px-6">
               <div>
                 <h2 className="font-display text-lg font-bold">Send Email / Media</h2>
                 <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -972,13 +1156,14 @@ export function AdminEmailsPage() {
                 type="button"
                 disabled={broadcastSending}
                 onClick={() => setBroadcastOpen(false)}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] hover:bg-[var(--surface-2)]"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] hover:bg-[var(--surface-2)]"
                 aria-label="Close broadcast modal"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
+            <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
             <div className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
@@ -1014,7 +1199,31 @@ export function AdminEmailsPage() {
                 ) : null}
               </div>
 
-              {broadcastInfoError && <p className="text-amber-300">{broadcastInfoError}</p>}
+              {broadcastInfoError && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-amber-300">
+                  <span>{broadcastInfoError}</span>
+                  <Link
+                    to="/admin/database"
+                    onClick={() => setBroadcastOpen(false)}
+                    className="shrink-0 font-semibold underline underline-offset-2 hover:text-amber-200"
+                  >
+                    Open Database &amp; Sync →
+                  </Link>
+                </div>
+              )}
+
+              {!broadcastInfoError && broadcastInfoNotice && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]/70 px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
+                  <span>{broadcastInfoNotice}</span>
+                  <Link
+                    to="/admin/database"
+                    onClick={() => setBroadcastOpen(false)}
+                    className="shrink-0 font-semibold text-[var(--accent)] underline underline-offset-2 hover:opacity-85"
+                  >
+                    Sync All →
+                  </Link>
+                </div>
+              )}
 
               {broadcastMode === 'selected' && (
                 <div className="space-y-2 pt-1">
@@ -1230,7 +1439,9 @@ export function AdminEmailsPage() {
               />
             </label>
 
-            <div className="flex justify-end gap-2 pt-1">
+            </div>
+
+            <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-5 py-3.5 sm:px-6">
               <button
                 type="button"
                 disabled={broadcastSending}
@@ -1248,7 +1459,7 @@ export function AdminEmailsPage() {
                 {broadcastSending
                   ? 'Sending…'
                   : broadcastMode === 'all'
-                    ? `Send to All (${broadcastRecipientsCount})`
+                    ? `Send to All (${broadcastRecipientsCount + broadcastExtraEmails.split(/[\s,;]+/).filter(Boolean).length})`
                     : `Send to ${selectedBroadcastEmails.length + broadcastExtraEmails.split(/[\s,;]+/).filter(Boolean).length} Recipient(s)`}
               </button>
             </div>
