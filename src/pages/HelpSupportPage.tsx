@@ -1,15 +1,14 @@
 import {
   ArrowRight,
   CheckCircle2,
+  CircleDashed,
   Clock,
   Copy,
   LifeBuoy,
   Mail,
-  MessageSquare,
   Phone,
   PhoneCall,
   Send,
-  ShieldCheck,
 } from 'lucide-react';
 import {
   collection,
@@ -26,11 +25,13 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { CharlieVoiceCallModal } from '../components/CharlieVoiceCallModal';
 import { HaxAssistantBadge } from '../components/HaxAssistantBadge';
+import { HaxchatLogo } from '../components/HaxchatLogo';
 import { LinkifiedText } from '../components/LinkifiedText';
 import { Link } from 'react-router-dom';
 import { PublicLayout } from '../components/PublicLayout';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { useActiveStoryMap } from '../hooks/useActiveStoryMap';
 import { executeCharlieAction, type CharlieClientAction } from '../lib/charlieActions';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { checkClientRateLimit } from '../lib/rateLimit';
@@ -146,6 +147,10 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const ownerUid = user?.uid ?? null;
+  const activeStoryByUid = useActiveStoryMap(publicMode ? null : ownerUid);
+  const myActiveStory = ownerUid ? activeStoryByUid.get(ownerUid) : undefined;
+  const isPendingDeletion = profile?.deletionStatus === 'pending' && Boolean(profile?.deletionScheduledFor);
+  const supportAvatarTarget = myActiveStory ? `/app/updates/${myActiveStory.storyId}` : '/app/updates/create';
 
   useEffect(() => {
     if (publicMode || !ownerUid) {
@@ -547,8 +552,8 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
           {/* Live Chat CTA */}
           <div className="mt-8 flex flex-col justify-between gap-4 rounded-2xl border border-[var(--accent)]/35 bg-[var(--surface)] p-6 sm:flex-row sm:items-center">
             <div className="flex items-start gap-3">
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)]/15 text-[var(--accent)]">
-                <MessageSquare className="h-5 w-5" aria-hidden="true" />
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/40 bg-[#091815]">
+                <HaxchatLogo size={26} />
               </span>
               <div>
                 <h2 className="font-display text-lg font-bold text-[var(--text)]">
@@ -611,9 +616,37 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
       <header className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-3.5 sm:px-6">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)]/14 text-[var(--accent)]">
-              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-            </span>
+            {isPendingDeletion ? (
+              <span
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/45 bg-[#091815] shadow-sm"
+                aria-label="HackifyPro Support logo"
+              >
+                <HaxchatLogo size={24} />
+              </span>
+            ) : (
+              <Link
+                to={supportAvatarTarget}
+                title={myActiveStory ? 'View your active story' : 'Post a story update'}
+                aria-label={myActiveStory ? 'View active story' : 'Post a story update'}
+                className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full p-[2px] transition hover:scale-[1.03] ${
+                  myActiveStory
+                    ? 'bg-gradient-to-tr from-[#39E879] via-[#17D8AC] to-[#00C8D7]'
+                    : 'bg-[var(--accent)]/35'
+                }`}
+              >
+                <span className="flex h-full w-full items-center justify-center rounded-full bg-[#091815]">
+                  <HaxchatLogo size={22} />
+                </span>
+                {!myActiveStory && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border-2 border-[var(--surface)] bg-[#1CD8AD] text-[10px] font-bold leading-none text-[#051812]"
+                  >
+                    +
+                  </span>
+                )}
+              </Link>
+            )}
             <div>
               <h1 className="font-display text-base font-bold text-[var(--text)] sm:text-lg">
                 HackifyPro Support
@@ -644,6 +677,15 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {!isPendingDeletion && (
+              <Link
+                to="/app/updates/create"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/20"
+              >
+                <CircleDashed className="h-3.5 w-3.5" aria-hidden="true" />
+                Post Story
+              </Link>
+            )}
             {globalAiEnabled && !thread?.aiPaused && (
               <button
                 type="button"
@@ -744,7 +786,7 @@ export function HelpSupportPage({ publicMode = false }: HelpSupportPageProps) {
                             </>
                           ) : (
                             <>
-                              <ShieldCheck className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                              <HaxchatLogo size={14} />
                               <span>{msg.senderName || 'HackifyPro Support'}</span>
                             </>
                           )}

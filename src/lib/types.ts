@@ -49,6 +49,9 @@ export interface UserPublicProfile {
   privacySettings?: PrivacySettings;
   isOnline?: boolean;
   lastSeenAt?: Timestamp | null;
+  deletionStatus?: 'pending' | 'cancelled' | null;
+  deletionRequestedAt?: Timestamp | null;
+  deletionScheduledFor?: Timestamp | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }

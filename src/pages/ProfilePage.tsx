@@ -32,7 +32,7 @@ import { generateSafeId, normalizeUsername } from '../lib/validation';
 
 export function ProfilePage() {
   const { username: paramUsername } = useParams();
-  const { user, profile, updateProfileData, changeUsername, deleteAccount } = useAuth();
+  const { user, profile, updateProfileData, changeUsername, requestAccountDeletion } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const activeStoryByUid = useActiveStoryMap(user?.uid);
@@ -157,11 +157,12 @@ export function ProfilePage() {
     if (!deleteAck || deleteConfirmText !== 'DELETE') return;
     setDeletingAccount(true);
     try {
-      await deleteAccount(hasPasswordProvider ? deletePass : undefined);
+      await requestAccountDeletion(hasPasswordProvider ? deletePass : undefined);
       setShowDelete(false);
-      navigate('/login', { replace: true });
+      showToast('Account deletion scheduled for 24 hours. You can withdraw anytime before then.', 'info');
+      navigate('/app/chats', { replace: true });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to delete account.', 'error');
+      showToast(err instanceof Error ? err.message : 'Unable to schedule account deletion.', 'error');
     } finally {
       setDeletingAccount(false);
     }
@@ -540,7 +541,7 @@ export function ProfilePage() {
             <section className="rounded-2xl border border-[var(--danger)]/40 bg-[var(--surface)] p-6">
               <h2 className="font-display text-base font-bold text-[var(--danger)]">Delete Account</h2>
               <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                Permanently deletes your username, profile, private info, phone discovery hash, and login account. This action cannot be undone.
+                Schedules your account for permanent deletion in <strong>24 hours</strong>. During this time you will see only <strong>Contact Help</strong> and <strong>Withdraw Delete Account</strong>. After 24 hours your account deletes automatically.
               </p>
               <button
                 type="button"
@@ -569,9 +570,9 @@ export function ProfilePage() {
             aria-modal="true"
             className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--danger)]/40 bg-[var(--surface)] p-6"
           >
-            <h2 className="font-display text-lg font-bold text-[var(--danger)]">Confirm Permanent Deletion</h2>
+            <h2 className="font-display text-lg font-bold text-[var(--danger)]">Schedule Account Deletion (24h)</h2>
             <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-              Type <strong className="text-[var(--text)]">DELETE</strong> below to permanently delete your HAXCHAT account.
+              Type <strong className="text-[var(--text)]">DELETE</strong> below. Your account will be scheduled to auto-delete after 24 hours. You can withdraw this request or contact support during the 24-hour window.
             </p>
             <label className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-[var(--text-muted)]">
               <input
@@ -580,7 +581,7 @@ export function ProfilePage() {
                 onChange={(e) => setDeleteAck(e.target.checked)}
                 className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--danger)]"
               />
-              <span>I understand this permanent action cannot be undone.</span>
+              <span>I understand my account will be deleted automatically after 24 hours unless I withdraw the request.</span>
             </label>
             {hasPasswordProvider && (
               <input
@@ -613,7 +614,7 @@ export function ProfilePage() {
                 disabled={deletingAccount || !deleteAck || deleteConfirmText !== 'DELETE'}
                 className="min-h-[40px] rounded-xl bg-[var(--danger)] px-4 text-sm font-semibold text-white disabled:opacity-50"
               >
-                {deletingAccount ? 'Deleting…' : 'Permanently Delete'}
+                {deletingAccount ? 'Scheduling…' : 'Schedule Deletion (24h)'}
               </button>
             </div>
           </form>

@@ -1,25 +1,43 @@
-import { collection, doc, getDocs, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { CheckCircle2, RefreshCw, Search, ShieldAlert, UserCheck, UserX } from 'lucide-react';
+import { collection, deleteDoc, doc, getDocs, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { CheckCircle2, Clock, RefreshCw, RotateCcw, Search, ShieldAlert, Trash2, UserCheck, UserX } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Avatar } from '../../components/Avatar';
 import { useAuth } from '../../contexts/AuthContext';
 import { db } from '../../lib/firebase';
 import type { AccountStatus, UserPublicProfile } from '../../lib/types';
-import { toDateSafe } from '../../lib/validation';
+import { toDateSafe, toMillisSafe } from '../../lib/validation';
 
 const PAGE_SIZE = 12;
+
+function isPendingDeletion(u: UserPublicProfile): boolean {
+  return u.deletionStatus === 'pending' && Boolean(u.deletionScheduledFor);
+}
+
+function formatDeletionCountdown(u: UserPublicProfile, nowMs: number): string {
+  const targetMs = toMillisSafe(u.deletionScheduledFor);
+  if (!targetMs) return 'Pending';
+  const diff = targetMs - nowMs;
+  if (diff <= 0) return 'Due now';
+  const totalMinutes = Math.floor(diff / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours}h ${minutes}m left`;
+}
 
 export function AdminUsersPage() {
   const { user, logAdminAudit } = useAuth();
   const [users, setUsers] = useState<UserPublicProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [queryText, setQueryText] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending_deletion' | AccountStatus>('all');
   const [page, setPage] = useState(1);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [pendingAction, setPendingAction] = useState<{
     user: UserPublicProfile;
     nextStatus?: AccountStatus;
     nextVerified?: boolean;
+    cancelDeletion?: boolean;
+    deleteAccount?: boolean;
     label: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,10 +83,24 @@ export function AdminUsersPage() {
     void loadUsers();
   }, [loadUsers]);
 
+  useEffect(() => {
+    const t = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const pendingDeletionCount = useMemo(
+    () => users.filter(isPendingDeletion).length,
+    [users],
+  );
+
   const filtered = useMemo(() => {
     const q = queryText.trim().toLowerCase();
     return users.filter((u) => {
-      if (statusFilter !== 'all' && u.accountStatus !== statusFilter) return false;
+      if (statusFilter === 'pending_deletion') {
+        if (!isPendingDeletion(u)) return false;
+      } else if (statusFilter !== 'all' && u.accountStatus !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         u.displayName.toLowerCase().includes(q) ||
@@ -87,13 +119,44 @@ export function AdminUsersPage() {
     setError(null);
     setNotice(null);
     try {
+      if (pendingAction.deleteAccount) {
+        const target = pendingAction.user;
+        if (target.uid === user?.uid) {
+          setError('You cannot delete your own signed-in admin account from here.');
+          return;
+        }
+        await deleteDoc(doc(db, 'users', target.uid));
+        if (target.usernameLowercase) {
+          await deleteDoc(doc(db, 'usernames', target.usernameLowercase)).catch(() => {});
+        }
+        await logAdminAudit(
+          'user_deleted',
+          'user',
+          target.uid,
+          `Deleted HAXCHAT account profile and username @${target.username}`,
+        );
+        setNotice(`Deleted account @${target.username} from User Management.`);
+        setPendingAction(null);
+        await loadUsers();
+        return;
+      }
+
       const updates: Record<string, unknown> = { updatedAt: serverTimestamp() };
       if (pendingAction.nextStatus) updates.accountStatus = pendingAction.nextStatus;
       if (typeof pendingAction.nextVerified === 'boolean') updates.adminVerified = pendingAction.nextVerified;
+      if (pendingAction.cancelDeletion) {
+        updates.deletionStatus = null;
+        updates.deletionRequestedAt = null;
+        updates.deletionScheduledFor = null;
+      }
 
       await updateDoc(doc(db, 'users', pendingAction.user.uid), updates);
       await logAdminAudit(
-        pendingAction.nextStatus ? `user_status_${pendingAction.nextStatus}` : `user_verify_${String(pendingAction.nextVerified)}`,
+        pendingAction.cancelDeletion
+          ? 'user_deletion_cancelled'
+          : pendingAction.nextStatus
+            ? `user_status_${pendingAction.nextStatus}`
+            : `user_verify_${String(pendingAction.nextVerified)}`,
         'user',
         pendingAction.user.uid,
         `${pendingAction.label} for @${pendingAction.user.username}`,
@@ -130,6 +193,22 @@ export function AdminUsersPage() {
       {notice && <p role="status" className="rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-4 py-2.5 text-sm text-[var(--accent)]">{notice}</p>}
       {error && <p role="alert" className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-4 py-2.5 text-sm text-[var(--danger)]">{error}</p>}
 
+      {pendingDeletionCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
+          <span className="inline-flex items-center gap-2 font-medium">
+            <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {pendingDeletionCount} account{pendingDeletionCount > 1 ? 's' : ''} scheduled for 24-hour deletion
+          </span>
+          <button
+            type="button"
+            onClick={() => { setStatusFilter('pending_deletion'); setPage(1); }}
+            className="min-h-[34px] rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 text-xs font-semibold hover:bg-amber-500/25"
+          >
+            View Requests
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -144,10 +223,11 @@ export function AdminUsersPage() {
         <select
           aria-label="Filter users by status"
           value={statusFilter}
-          onChange={(e) => { setStatusFilter(e.target.value as 'all' | AccountStatus); setPage(1); }}
+          onChange={(e) => { setStatusFilter(e.target.value as 'all' | 'pending_deletion' | AccountStatus); setPage(1); }}
           className="min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-sm"
         >
           <option value="all">All statuses</option>
+          <option value="pending_deletion">Pending Deletion ({pendingDeletionCount})</option>
           <option value="active">Active</option>
           <option value="suspended">Suspended</option>
           <option value="banned">Banned</option>
@@ -186,15 +266,23 @@ export function AdminUsersPage() {
                     </div>
                   </td>
                   <td className="px-4 py-3">
-                    <span
-                      className={`inline-block rounded-lg px-2.5 py-1 text-xs font-semibold capitalize ${
-                        u.accountStatus === 'active'
-                          ? 'bg-[var(--accent)]/12 text-[var(--accent)]'
-                          : 'bg-[var(--danger-bg)] text-[var(--danger)]'
-                      }`}
-                    >
-                      {u.accountStatus}
-                    </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span
+                        className={`inline-block rounded-lg px-2.5 py-1 text-xs font-semibold capitalize ${
+                          u.accountStatus === 'active'
+                            ? 'bg-[var(--accent)]/12 text-[var(--accent)]'
+                            : 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                        }`}
+                      >
+                        {u.accountStatus}
+                      </span>
+                      {isPendingDeletion(u) && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-400">
+                          <Clock className="h-3 w-3" aria-hidden="true" />
+                          Deleting · {formatDeletionCountdown(u, nowMs)}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     {u.adminVerified ? (
@@ -224,6 +312,22 @@ export function AdminUsersPage() {
                         <UserCheck className="h-3.5 w-3.5" />
                         {u.adminVerified ? 'Unverify' : 'Verify'}
                       </button>
+                      {isPendingDeletion(u) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingAction({
+                              user: u,
+                              cancelDeletion: true,
+                              label: 'Stop scheduled deletion',
+                            })
+                          }
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/12 px-2.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/20"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          Stop Deletion
+                        </button>
+                      )}
                       {u.accountStatus === 'active' ? (
                         <>
                           <button
@@ -256,6 +360,22 @@ export function AdminUsersPage() {
                           className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[var(--accent)]/40 px-2.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10"
                         >
                           Restore
+                        </button>
+                      )}
+                      {u.uid !== user?.uid && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingAction({
+                              user: u,
+                              deleteAccount: true,
+                              label: 'Delete account permanently',
+                            })
+                          }
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-2.5 text-xs font-semibold text-[var(--danger)] hover:opacity-90"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Delete
                         </button>
                       )}
                     </div>
@@ -298,10 +418,16 @@ export function AdminUsersPage() {
       {pendingAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <div role="dialog" aria-modal="true" className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-            <h2 className="font-display text-lg font-bold">Confirm User Action</h2>
+            <h2 className="font-display text-lg font-bold">
+              {pendingAction.deleteAccount ? 'Confirm Account Deletion' : 'Confirm User Action'}
+            </h2>
             <p className="mt-2 text-sm text-[var(--text-muted)]">
               Are you sure you want to <strong className="text-[var(--text)]">{pendingAction.label}</strong> for{' '}
-              <strong className="text-[var(--text)]">@{pendingAction.user.username}</strong>? This action will be recorded in the append-only audit log.
+              <strong className="text-[var(--text)]">@{pendingAction.user.username}</strong>?{' '}
+              {pendingAction.deleteAccount
+                ? 'This immediately removes their HAXCHAT profile and releases their username. '
+                : ''}
+              This action will be recorded in the append-only audit log.
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -316,9 +442,13 @@ export function AdminUsersPage() {
                 type="button"
                 onClick={() => void confirmAction()}
                 disabled={busy}
-                className="min-h-[40px] rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+                className={`min-h-[40px] rounded-xl px-4 text-sm font-semibold disabled:opacity-50 ${
+                  pendingAction.deleteAccount
+                    ? 'bg-[var(--danger)] text-white'
+                    : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                }`}
               >
-                {busy ? 'Saving…' : 'Confirm'}
+                {busy ? 'Working…' : pendingAction.deleteAccount ? 'Delete Account' : 'Confirm'}
               </button>
             </div>
           </div>

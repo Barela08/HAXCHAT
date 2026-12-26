@@ -26,6 +26,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -108,7 +109,9 @@ interface AuthContextValue {
   updateNotifications: (settings: NotificationSettings) => Promise<void>;
   changeUsername: (newUsername: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
-  deleteAccount: (currentPassword?: string) => Promise<void>;
+  requestAccountDeletion: (currentPassword?: string) => Promise<void>;
+  withdrawAccountDeletion: () => Promise<void>;
+  deleteAccount: (currentPassword?: string, options?: { skipReauth?: boolean }) => Promise<void>;
   reloadProfile: () => Promise<void>;
 }
 
@@ -999,7 +1002,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const deleteAccount = useCallback(
+  const requestAccountDeletion = useCallback(
     async (currentPassword?: string) => {
       const current = auth.currentUser;
       if (!current) throw new Error('Not signed in.');
@@ -1014,6 +1017,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } catch (err) {
         throw new Error(mapAuthError(err));
+      }
+
+      const scheduledFor = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
+      await updateDoc(doc(db, 'users', current.uid), {
+        deletionStatus: 'pending',
+        deletionRequestedAt: serverTimestamp(),
+        deletionScheduledFor: scheduledFor,
+        updatedAt: serverTimestamp(),
+      });
+      await loadProfileForUser(current);
+    },
+    [loadProfileForUser],
+  );
+
+  const withdrawAccountDeletion = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current) throw new Error('Not signed in.');
+    await updateDoc(doc(db, 'users', current.uid), {
+      deletionStatus: null,
+      deletionRequestedAt: null,
+      deletionScheduledFor: null,
+      updatedAt: serverTimestamp(),
+    });
+    await loadProfileForUser(current);
+  }, [loadProfileForUser]);
+
+  const deleteAccount = useCallback(
+    async (currentPassword?: string, options?: { skipReauth?: boolean }) => {
+      const current = auth.currentUser;
+      if (!current) throw new Error('Not signed in.');
+      const usesGoogle = current.providerData.some((p) => p.providerId === 'google.com');
+
+      if (!options?.skipReauth) {
+        try {
+          if (usesGoogle && !currentPassword) {
+            await reauthenticateWithPopup(current, googleProvider);
+          } else if (current.email && currentPassword) {
+            const cred = EmailAuthProvider.credential(current.email, currentPassword);
+            await reauthenticateWithCredential(current, cred);
+          }
+        } catch (err) {
+          throw new Error(mapAuthError(err));
+        }
       }
 
       const uid = current.uid;
@@ -1038,12 +1084,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error(mapAuthError(err));
       }
 
+      removeCached(`profile:${uid}`);
+      removeCached(`private:${uid}`);
       setUser(null);
       setProfile(null);
       setPrivateInfo(null);
       setNeedsProfileSetup(false);
     },
-    [profile],
+    [profile, privateInfo?.phoneHash],
   );
 
   const reloadProfile = useCallback(async () => {
@@ -1079,6 +1127,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateNotifications,
         changeUsername,
         changePassword,
+        requestAccountDeletion,
+        withdrawAccountDeletion,
         deleteAccount,
         reloadProfile,
       }}

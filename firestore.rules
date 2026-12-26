@@ -79,7 +79,7 @@ service cloud.firestore {
     // ---------- Validation Helpers ----------
     function isValidUserPublic(data, uid) {
       return data.keys().hasAll(['uid', 'username', 'usernameLowercase', 'displayName', 'accountStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'username', 'usernameLowercase', 'displayName', 'photoURL', 'bio', 'accountStatus', 'adminVerified', 'onboardingCompleted', 'searchable', 'privacySettings', 'lastSeenAt', 'isOnline', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'usernameLowercase', 'displayName', 'photoURL', 'bio', 'accountStatus', 'adminVerified', 'onboardingCompleted', 'searchable', 'privacySettings', 'lastSeenAt', 'isOnline', 'deletionStatus', 'deletionRequestedAt', 'deletionScheduledFor', 'createdAt', 'updatedAt'])
         && data.uid == uid
         && isValidUsername(data.username)
         && isValidUsernameLower(data.usernameLowercase)
@@ -94,6 +94,9 @@ service cloud.firestore {
         && isOptionalMap(data, 'privacySettings')
         && (!('isOnline' in data) || data.isOnline is bool)
         && (!('lastSeenAt' in data) || data.lastSeenAt is timestamp)
+        && (!('deletionStatus' in data) || data.deletionStatus == null || data.deletionStatus in ['pending', 'cancelled'])
+        && (!('deletionRequestedAt' in data) || data.deletionRequestedAt == null || data.deletionRequestedAt is timestamp)
+        && (!('deletionScheduledFor' in data) || data.deletionScheduledFor == null || data.deletionScheduledFor is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -725,15 +728,15 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLowercase', 'displayName', 'photoURL', 'bio', 'onboardingCompleted', 'searchable', 'privacySettings', 'lastSeenAt', 'isOnline', 'updatedAt']))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLowercase', 'displayName', 'photoURL', 'bio', 'onboardingCompleted', 'searchable', 'privacySettings', 'lastSeenAt', 'isOnline', 'deletionStatus', 'deletionRequestedAt', 'deletionScheduledFor', 'updatedAt']))
         || (isAdmin()
           && isValidUserPublic(incoming(), uid)
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminVerified', 'updatedAt']))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminVerified', 'deletionStatus', 'deletionRequestedAt', 'deletionScheduledFor', 'updatedAt']))
       );
-      allow delete: if isOwner(uid) && isValidId(uid);
+      allow delete: if (isOwner(uid) || isAdmin()) && isValidId(uid);
 
       // Private PII (email, notification prefs) - Owner ONLY
       match /private/info {
@@ -856,7 +859,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'bio', 'searchable', 'updatedAt']);
       allow delete: if isSignedIn() && isValidUsernameLower(usernameLowercase)
-        && existing().uid == request.auth.uid;
+        && (existing().uid == request.auth.uid || isAdmin());
     }
 
     // ---------- Direct 1:1 Conversations ----------

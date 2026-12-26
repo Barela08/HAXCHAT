@@ -1,5 +1,6 @@
 import { collection, doc, limit, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
 import {
+  ArrowLeft,
   Ban,
   CircleDashed,
   Laptop,
@@ -41,6 +42,7 @@ import { syncWebPushSubscription } from '../lib/pushNotifications';
 import type { NotificationRecord, SupportThread, UserChatMeta } from '../lib/types';
 import { Avatar } from './Avatar';
 import { HaxchatLogo } from './HaxchatLogo';
+import { PendingDeletionScreen } from './PendingDeletionScreen';
 import { PermissionsPromptModal } from './PermissionsPromptModal';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -451,6 +453,31 @@ export function AppShell() {
         </div>
       </div>
     );
+  }
+
+  if (profile?.deletionStatus === 'pending' && profile?.deletionScheduledFor) {
+    if (location.pathname === '/app/help') {
+      return (
+        <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5">
+            <Link
+              to="/app/chats"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-2)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              Back to Deletion Status
+            </Link>
+            <span className="truncate text-xs font-semibold text-amber-400">
+              Account deletion scheduled (24h)
+            </span>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <Outlet />
+          </div>
+        </div>
+      );
+    }
+    return <PendingDeletionScreen profile={profile} />;
   }
 
   if (

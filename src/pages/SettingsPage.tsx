@@ -128,7 +128,7 @@ export function SettingsPage() {
     updateNotifications,
     changeUsername,
     changePassword,
-    deleteAccount,
+    requestAccountDeletion,
     logout,
   } = useAuth();
   const {
@@ -758,13 +758,14 @@ export function SettingsPage() {
       return flash('Tick the confirmation checkbox after reviewing what will be deleted.', true);
     }
     if (deleteConfirmText !== 'DELETE') {
-      return flash('Type DELETE to confirm permanent account deletion.', true);
+      return flash('Type DELETE to confirm account deletion.', true);
     }
     try {
-      await deleteAccount(hasPasswordProvider ? deletePass : undefined);
-      navigate('/', { replace: true });
+      await requestAccountDeletion(hasPasswordProvider ? deletePass : undefined);
+      setShowDelete(false);
+      navigate('/app/chats', { replace: true });
     } catch (err) {
-      flash(err instanceof Error ? err.message : 'Account deletion failed.', true);
+      flash(err instanceof Error ? err.message : 'Could not schedule account deletion.', true);
     }
   };
 
@@ -1082,7 +1083,7 @@ export function SettingsPage() {
               <div className="rounded-2xl border border-[var(--danger)]/40 bg-[var(--surface)] p-6">
                 <h2 className="font-display text-base font-bold text-[var(--danger)]">Account Deletion</h2>
                 <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                  Permanently removes your username reservation, private info, phone discovery hash, public profile, and account login.
+                  Schedules your account for permanent deletion after <strong>24 hours</strong>. During that window you can only contact help or withdraw deletion.
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <button
@@ -2377,9 +2378,9 @@ export function SettingsPage() {
       {showDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <form onSubmit={handleDeleteAccount} role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--danger)]/40 bg-[var(--surface)] p-6">
-            <h2 className="font-display text-lg font-bold text-[var(--danger)]">Confirm Permanent Deletion</h2>
+            <h2 className="font-display text-lg font-bold text-[var(--danger)]">Schedule Account Deletion (24h)</h2>
             <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-              Your username reservation, profile, private settings, phone hash index, and authentication account will be deleted. Messages inside others&apos; conversations and compliance audit logs may remain. Type <strong className="text-[var(--text)]">DELETE</strong> below to confirm.
+              Your username reservation, profile, private settings, phone hash index, and authentication account will be scheduled to auto-delete in 24 hours. During the 24-hour window you can withdraw deletion or contact support. Type <strong className="text-[var(--text)]">DELETE</strong> below to confirm.
             </p>
             <label className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-[var(--text-muted)]">
               <input
@@ -2388,7 +2389,7 @@ export function SettingsPage() {
                 onChange={(e) => setDeleteAck(e.target.checked)}
                 className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--danger)]"
               />
-              <span>I understand this permanent action cannot be undone.</span>
+              <span>I understand my account will be deleted automatically after 24 hours unless I withdraw the request.</span>
             </label>
             {hasPasswordProvider && (
               <input
@@ -2410,7 +2411,7 @@ export function SettingsPage() {
             />
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowDelete(false)} className="min-h-[40px] rounded-xl border border-[var(--border)] px-4 text-sm font-medium">Cancel</button>
-              <button type="submit" disabled={!deleteAck || deleteConfirmText !== 'DELETE'} className="min-h-[40px] rounded-xl bg-[var(--danger)] px-4 text-sm font-semibold text-white disabled:opacity-50">Permanently Delete</button>
+              <button type="submit" disabled={!deleteAck || deleteConfirmText !== 'DELETE'} className="min-h-[40px] rounded-xl bg-[var(--danger)] px-4 text-sm font-semibold text-white disabled:opacity-50">Schedule Deletion (24h)</button>
             </div>
           </form>
         </div>

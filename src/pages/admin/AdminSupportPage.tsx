@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   CheckCircle2,
+  CircleDashed,
   Clock,
   LifeBuoy,
   Loader2,
@@ -10,7 +11,6 @@ import {
   RotateCcw,
   Search,
   Send,
-  ShieldCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -29,8 +29,10 @@ import {
 } from 'firebase/firestore';
 import { LinkifiedText } from '../../components/LinkifiedText';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { Avatar } from '../../components/Avatar';
 import { HaxAssistantBadge } from '../../components/HaxAssistantBadge';
+import { HaxchatLogo } from '../../components/HaxchatLogo';
 import { GeminiAiStatusCard } from '../../components/admin/GeminiAiStatusCard';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -523,15 +525,40 @@ export function AdminSupportPage() {
   return (
     <div className="space-y-5">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-        <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--text)]">
-            Support Chats
-          </h1>
-          <p className="mt-1 text-sm text-[var(--text-muted)]">
-            Respond live to user Help &amp; Support messages as HackifyPro Support.
-          </p>
+        <div className="flex items-center gap-3">
+          <Link
+            to="/app/updates/create"
+            title="Post a story update"
+            aria-label="Post a story update"
+            className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#39E879] via-[#17D8AC] to-[#00C8D7] p-[2px] transition hover:scale-[1.03]"
+          >
+            <span className="flex h-full w-full items-center justify-center rounded-full bg-[#091815]">
+              <HaxchatLogo size={24} />
+            </span>
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border-2 border-[var(--bg)] bg-[#1CD8AD] text-[10px] font-bold leading-none text-[#051812]"
+            >
+              +
+            </span>
+          </Link>
+          <div>
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--text)]">
+              Support Chats
+            </h1>
+            <p className="mt-0.5 text-sm text-[var(--text-muted)]">
+              Respond live to user Help &amp; Support messages as HackifyPro Support.
+            </p>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+          <Link
+            to="/app/updates/create"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#1CD8AD]/40 bg-[#0F241C] px-3.5 text-xs font-semibold text-[#1CD8AD] transition hover:bg-[#143026]"
+          >
+            <CircleDashed className="h-3.5 w-3.5" aria-hidden="true" />
+            Post Story
+          </Link>
           <span className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--text)]">
             <Clock className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
             {openCount} Open
@@ -787,7 +814,7 @@ export function AdminSupportPage() {
                         <span className="mb-1 inline-flex items-center gap-1 px-1 text-[11px] font-medium text-[var(--text-muted)]">
                           {isAdminMsg ? (
                             <>
-                              <ShieldCheck className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                              <HaxchatLogo size={14} />
                               <span>{msg.senderName || 'HackifyPro Support'}</span>
                             </>
                           ) : isAiMsg ? (
