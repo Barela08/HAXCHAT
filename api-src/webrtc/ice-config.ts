@@ -44,7 +44,7 @@ export default async function handler(req: NodeLikeReq, res: NodeLikeRes) {
   const turnUsername = cleanEnv(process.env.TURN_USERNAME);
   const turnCredential = cleanEnv(process.env.TURN_CREDENTIAL);
   const parsedUrls = rawTurnUrls
-    .split(',')
+    .split(/[,;\s]+/)
     .map((u) => u.trim())
     .filter((u) => /^turns?:.+/i.test(u));
 

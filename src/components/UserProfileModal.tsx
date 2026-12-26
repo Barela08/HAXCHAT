@@ -25,7 +25,8 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { useActiveStoryMap } from '../hooks/useActiveStoryMap';
 import { db } from '../lib/firebase';
 import { parseLinkSegments } from '../lib/linkify';
 import type { CommunityRef, Message, UserPublicProfile } from '../lib/types';
@@ -98,6 +99,9 @@ export function UserProfileModal({
   onOpenGroup,
   onDeleteChat,
 }: UserProfileModalProps) {
+  const navigate = useNavigate();
+  const activeStoryByUid = useActiveStoryMap(currentUid);
+  const activeStory = uid ? activeStoryByUid.get(uid) : undefined;
   const [profile, setProfile] = useState<UserPublicProfile | null>(null);
   const [loading, setLoading] = useState(false);
   const [mediaTab, setMediaTab] = useState<'media' | 'docs' | 'links'>('media');
@@ -257,9 +261,26 @@ export function UserProfileModal({
           </div>
 
           <div className="-mt-12 flex flex-col items-center px-5 pb-6 text-center">
-            <div className="rounded-full bg-[var(--surface)] p-1 shadow-xl">
-              <Avatar name={displayName} photoURL={photoURL} size="xl" online={showOnline} />
-            </div>
+            {activeStory ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  navigate(`/app/updates/${activeStory.storyId}`);
+                }}
+                aria-label={`View ${displayName}'s update`}
+                className="group relative rounded-full bg-[var(--surface)] p-1 shadow-xl transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                <Avatar name={displayName} photoURL={photoURL} size="xl" online={showOnline} hasStory />
+                <span className="mt-1 inline-block rounded-full bg-[var(--accent)]/15 px-2 py-0.5 text-[10px] font-bold text-[var(--accent)]">
+                  View Update
+                </span>
+              </button>
+            ) : (
+              <div className="rounded-full bg-[var(--surface)] p-1 shadow-xl">
+                <Avatar name={displayName} photoURL={photoURL} size="xl" online={showOnline} />
+              </div>
+            )}
 
             <h2 className="mt-3 flex items-center justify-center gap-1.5 font-display text-xl font-bold text-[var(--text)]">
               <span className="truncate">{displayName}</span>

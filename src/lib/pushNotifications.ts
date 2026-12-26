@@ -104,6 +104,7 @@ export async function triggerWebPushNotification(
     const token = await user.getIdToken();
     const res = await fetch('/api/push/send', {
       method: 'POST',
+      keepalive: true,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,

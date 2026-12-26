@@ -332,6 +332,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const localSmoothVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const remoteSmoothVideoRef = useRef<HTMLVideoElement | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const handledCallIdsRef = useRef<Set<string>>(new Set());
@@ -470,11 +471,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [audioFallbackActive]);
 
   const fetchIceConfig = useCallback(async (): Promise<ResolvedIceConfig> => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 2500);
     try {
       const token = await user?.getIdToken?.();
       if (!token) return { iceServers: DEFAULT_ICE_SERVERS, turnConfigured: false };
       const res = await fetch('/api/webrtc/ice-config', {
         headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
       });
       if (!res.ok) return { iceServers: DEFAULT_ICE_SERVERS, turnConfigured: false };
       const data = (await res.json()) as { iceServers?: RTCIceServer[]; turnConfigured?: boolean };
@@ -488,6 +492,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
     } catch {
       // Fallback gracefully to public STUN servers
+    } finally {
+      window.clearTimeout(timeout);
     }
     return { iceServers: DEFAULT_ICE_SERVERS, turnConfigured: false };
   }, [user]);
@@ -608,6 +614,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
         localSmoothVideoRef.current.srcObject = localSrc;
       }
       void localSmoothVideoRef.current.play().catch(() => {});
+    }
+    if (remoteAudioRef.current && remoteStreamRef.current) {
+      if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
+        remoteAudioRef.current.srcObject = remoteStreamRef.current;
+      }
+      void remoteAudioRef.current.play().catch(() => {});
     }
     if (remoteVideoRef.current && remoteStreamRef.current) {
       if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
@@ -873,6 +885,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     audioFallbackRef.current = false;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (localSmoothVideoRef.current) localSmoothVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
     if (remoteSmoothVideoRef.current) remoteSmoothVideoRef.current.srcObject = null;
     setActiveCall(null);
@@ -1203,34 +1216,63 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      // Kick off permission checks, ICE lookup, and getUserMedia concurrently so
+      // mobile browsers preserve the tap gesture token and calls connect faster.
+      const mediaPromise = acquireMediaStream(callType, 'user');
+      const icePromise = fetchIceConfig();
+      const permPromise = Promise.all([
+        getDoc(doc(db, 'users', uid, 'blocks', peer.uid)),
+        getDoc(doc(db, 'conversations', getConversationId(uid, peer.uid))),
+      ]);
+
+      let stream: MediaStream;
+      let iceConfig: ResolvedIceConfig;
       try {
-        const myBlockSnap = await getDoc(doc(db, 'users', uid, 'blocks', peer.uid));
+        const [permResult, resolvedIce, acquiredStream] = await Promise.allSettled([
+          permPromise,
+          icePromise,
+          mediaPromise,
+        ]);
+
+        if (permResult.status === 'rejected') {
+          if (acquiredStream.status === 'fulfilled') {
+            stopMediaStreamTracks(acquiredStream.value);
+          }
+          setCallError('Unable to verify call permission right now.');
+          return;
+        }
+        const [myBlockSnap, convSnap] = permResult.value;
         if (myBlockSnap.exists()) {
+          if (acquiredStream.status === 'fulfilled') {
+            stopMediaStreamTracks(acquiredStream.value);
+          }
           setCallError(`You have blocked @${peer.username}. Unblock them to place a call.`);
           return;
         }
-        const convSnap = await getDoc(doc(db, 'conversations', getConversationId(uid, peer.uid)));
         if (!convSnap.exists()) {
+          if (acquiredStream.status === 'fulfilled') {
+            stopMediaStreamTracks(acquiredStream.value);
+          }
           setCallError(`Send a message request to @${peer.username} and wait for acceptance before calling.`);
           return;
         }
         const convData = convSnap.data() as Conversation;
         if (convData.requestStatus && convData.requestStatus !== 'accepted') {
+          if (acquiredStream.status === 'fulfilled') {
+            stopMediaStreamTracks(acquiredStream.value);
+          }
           setCallError(`Calling unlocks once @${peer.username} accepts your message request.`);
           return;
         }
-      } catch {
-        setCallError('Unable to verify call permission right now.');
-        return;
-      }
-
-      let stream: MediaStream;
-      let iceConfig: ResolvedIceConfig;
-      try {
-        [stream, iceConfig] = await Promise.all([
-          acquireMediaStream(callType, 'user'),
-          fetchIceConfig(),
-        ]);
+        if (acquiredStream.status === 'rejected') {
+          setCallError(mapMediaError(acquiredStream.reason, callType));
+          return;
+        }
+        stream = acquiredStream.value;
+        iceConfig =
+          resolvedIce.status === 'fulfilled'
+            ? resolvedIce.value
+            : { iceServers: DEFAULT_ICE_SERVERS, turnConfigured: false };
       } catch (err) {
         setCallError(mapMediaError(err, callType));
         return;
@@ -1316,9 +1358,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
             callId,
           });
         }
-      } catch {
+      } catch (err) {
         cleanupMedia();
-        setCallError('Call could not be started. Make sure your request is accepted and neither user is blocked.');
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        setCallError(
+          code === 'permission-denied'
+            ? 'Call could not be started. Make sure your request is accepted and neither user is blocked.'
+            : 'Call could not be started. Check your internet connection and try again.',
+        );
         return;
       }
 
@@ -1474,9 +1524,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
           answer: { type: answer.type, sdp: answer.sdp || '' },
           updatedAt: serverTimestamp(),
         });
-      } catch {
+      } catch (err) {
         cleanupMedia();
-        setCallError('Could not connect to the incoming call. It may have ended.');
+        const msg = err instanceof Error ? err.message : '';
+        setCallError(
+          msg.includes('Missing caller offer')
+            ? 'Incoming call data expired. Please ask them to call again.'
+            : 'Could not connect to the incoming call. Check your connection and try again.',
+        );
         return;
       }
 
@@ -1633,8 +1688,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       t.enabled = !nextHold && !videoOff;
     });
     // Also mute remote audio/video elements while on hold (1:1 + all conference participants)
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = nextHold;
+    }
     if (remoteVideoRef.current) {
-      remoteVideoRef.current.muted = nextHold;
+      remoteVideoRef.current.muted = true;
     }
     extraVideoElsRef.current.forEach((el) => {
       el.muted = nextHold;
@@ -1743,6 +1801,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (!hasSetSink || audioOutputs.length <= 1) {
       const nextSpeaker = !speakerModeOn;
       setSpeakerModeOn(nextSpeaker);
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.volume = nextSpeaker ? 1 : 0.45;
+      }
       if (remoteVideoRef.current) {
         remoteVideoRef.current.volume = nextSpeaker ? 1 : 0.45;
       }
@@ -1767,6 +1828,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const target = audioOutputs[nextIdx];
     try {
       const els: HTMLMediaElement[] = [];
+      if (remoteAudioRef.current) els.push(remoteAudioRef.current);
       if (remoteVideoRef.current) els.push(remoteVideoRef.current);
       extraVideoElsRef.current.forEach((el) => els.push(el));
       if (remoteAudioContainerRef.current) {
@@ -2989,8 +3051,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
     >
       {children}
 
-      {/* Hidden container for extra conference audio streams */}
-      <div ref={remoteAudioContainerRef} className="hidden" aria-hidden="true" />
+      {/* Always-active primary remote audio (works for voice & video calls on mobile without echo) */}
+      <audio
+        ref={remoteAudioRef}
+        autoPlay
+        playsInline
+        muted={onHold}
+        className="pointer-events-none fixed h-px w-px opacity-0"
+        aria-hidden="true"
+      />
+      {/* Visually hidden (non-display:none) container for extra conference audio streams */}
+      <div
+        ref={remoteAudioContainerRef}
+        className="pointer-events-none fixed h-px w-px opacity-0"
+        aria-hidden="true"
+      />
 
       {/* In-place Call Error Toast */}
       {callError && !activeCall && (
@@ -3087,7 +3162,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 ref={remoteVideoRef}
                 autoPlay
                 playsInline
-                muted={onHold}
+                muted
                 className={`h-full w-full ${showRemote ? 'opacity-100' : 'opacity-0'} ${
                   mode === 'main' && remoteFitContain ? 'bg-black object-contain' : 'object-cover'
                 }`}
@@ -3881,7 +3956,7 @@ function ConferenceParticipantTile({
         autoPlay
         playsInline
         muted={onHold}
-        className="hidden"
+        className="pointer-events-none fixed h-px w-px opacity-0"
         aria-hidden="true"
       />
     );

@@ -1572,7 +1572,13 @@ export function UpdatesPage() {
     if (!file) return;
     setCreateError(null);
     try {
-      const dataUrl = await compressImageToDataUrl(file, 960, 0.74, 340000);
+      let dataUrl = await compressImageToDataUrl(file, 960, 0.72, 320000);
+      if (dataUrl.length > 435000) {
+        dataUrl = await compressImageToDataUrl(file, 680, 0.56, 260000);
+      }
+      if (dataUrl.length > 445000) {
+        dataUrl = await compressImageToDataUrl(file, 520, 0.45, 220000);
+      }
       if (dataUrl.length > 445000) {
         throw new Error('This photo is still too large after compression. Please pick a smaller photo.');
       }
@@ -1822,12 +1828,19 @@ export function UpdatesPage() {
           ? Math.max(3, Math.min(MAX_STORY_VIDEO_SECONDS, Math.round(jDuration || jReshare?.durationSec || 7)))
           : 7;
 
+      const rawAuthorPhoto = typeof profile.photoURL === 'string' ? profile.photoURL : '';
+      const safeAuthorPhoto =
+        rawAuthorPhoto.length <= 120000 &&
+        /^(https?:\/\/|data:image\/(jpeg|png|webp|gif);base64,)/i.test(rawAuthorPhoto)
+          ? rawAuthorPhoto
+          : '';
+
       const payload: Record<string, unknown> = {
         storyId,
         authorUid: uid,
         authorUsername: profile.username,
         authorDisplayName: profile.displayName,
-        authorPhotoURL: profile.photoURL || '',
+        authorPhotoURL: safeAuthorPhoto,
         storyType: jType,
         text: jText.trim().slice(0, STORY_TEXT_MAX),
         backgroundColor: (isDirectReshare && jReshare?.backgroundColor) || bgPreset.solidColor,
@@ -1835,7 +1848,7 @@ export function UpdatesPage() {
         fontStyle: (isDirectReshare && jReshare?.fontStyle) || 'display',
         mediaFilter: (isDirectReshare && jReshare?.mediaFilter) || 'none',
         textPosition: jType === 'text' ? 'center' : 'bottom',
-        durationSec: effectiveDuration,
+        durationSec: Math.max(3, Math.min(120, effectiveDuration)),
         audience: audienceFields.audience,
         expiresAt,
         createdAt: serverTimestamp(),
@@ -1861,6 +1874,9 @@ export function UpdatesPage() {
       }
 
       if (jType === 'image' && jImage) {
+        if (jImage.length > 445000) {
+          throw new Error('This photo is too large to publish. Please pick a smaller photo.');
+        }
         reportProgress(40, isDirectReshare ? 'Sharing photo…' : 'Publishing photo…');
         payload.imageDataUrl = jImage;
       }
@@ -1870,7 +1886,9 @@ export function UpdatesPage() {
         payload.videoUrl = jReshare.videoUrl;
         if (jReshare.mediaMimeType) payload.mediaMimeType = jReshare.mediaMimeType;
         if (jReshare.storagePath) payload.storagePath = jReshare.storagePath;
-        if (jReshare.durationSec) payload.durationSec = jReshare.durationSec;
+        if (jReshare.durationSec) {
+          payload.durationSec = Math.max(3, Math.min(120, Math.round(jReshare.durationSec)));
+        }
       }
 
       if (jType === 'video' && jVideo) {
@@ -1907,6 +1925,7 @@ export function UpdatesPage() {
 
         payload.mediaMimeType = vMime;
         let mediaSaved = false;
+        let storageErrorNote = '';
 
         if (supabaseReady) {
           reportProgress(8, 'Uploading video…');
@@ -1919,9 +1938,9 @@ export function UpdatesPage() {
             mediaSaved = true;
             reportProgress(98, 'Publishing…');
           } catch (storageErr) {
-            if (!isStorageUnavailableError(storageErr)) {
-              throw storageErr;
-            }
+            storageErrorNote =
+              storageErr instanceof Error ? storageErr.message : 'Cloud storage upload failed.';
+            // Always fall through to inline compression/transcode so short clips still publish cleanly
           }
         }
 
@@ -1987,13 +2006,14 @@ export function UpdatesPage() {
             }
           }
           if (!mediaSaved) {
+            const suffix = storageErrorNote ? ` (${storageErrorNote})` : '';
             if (lastReason === 'decode_error') {
               throw new Error(
-                `Could not preview or compress "${jVideo.name}" (${formatFileSize(jVideo.size)}) in this browser. Check Supabase Storage setup to upload any video directly.`,
+                `Could not preview or compress "${jVideo.name}" (${formatFileSize(jVideo.size)}) in this browser. Check Supabase Storage setup to upload any video directly.${suffix}`,
               );
             }
             throw new Error(
-              `This video (${formatFileSize(jVideo.size)}${jDuration > 0 ? `, ${formatClipDuration(jDuration)}` : ''}) exceeds the 650 KB inline limit. Fix Supabase Storage to upload videos up to 50 MB.`,
+              `This video (${formatFileSize(jVideo.size)}${jDuration > 0 ? `, ${formatClipDuration(jDuration)}` : ''}) exceeds the 650 KB inline limit. Fix Supabase Storage to upload videos up to 50 MB.${suffix}`,
             );
           }
         }

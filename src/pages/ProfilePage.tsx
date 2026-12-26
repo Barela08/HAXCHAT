@@ -24,6 +24,7 @@ import { AvatarUpload } from '../components/AvatarUpload';
 import { LinkifiedText } from '../components/LinkifiedText';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { useActiveStoryMap } from '../hooks/useActiveStoryMap';
 import { getCached, setCached } from '../lib/appCache';
 import { db } from '../lib/firebase';
 import type { UsernameReservation } from '../lib/types';
@@ -34,6 +35,7 @@ export function ProfilePage() {
   const { user, profile, updateProfileData, changeUsername, deleteAccount } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const activeStoryByUid = useActiveStoryMap(user?.uid);
 
   const isViewingSelf =
     !paramUsername ||
@@ -279,7 +281,24 @@ export function ProfilePage() {
             </div>
           ) : (
             <div className="mx-auto max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center">
-              <Avatar name={publicUser.displayName} photoURL={publicUser.photoURL} size="xl" />
+              {(() => {
+                const peerStory = activeStoryByUid.get(publicUser.uid);
+                return peerStory ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/app/updates/${peerStory.storyId}`)}
+                    aria-label={`View ${publicUser.displayName}'s update`}
+                    className="inline-flex flex-col items-center gap-1.5 transition hover:scale-105"
+                  >
+                    <Avatar name={publicUser.displayName} photoURL={publicUser.photoURL} size="xl" hasStory />
+                    <span className="rounded-full bg-[var(--accent)]/15 px-2.5 py-0.5 text-[10px] font-bold text-[var(--accent)]">
+                      View Update
+                    </span>
+                  </button>
+                ) : (
+                  <Avatar name={publicUser.displayName} photoURL={publicUser.photoURL} size="xl" />
+                );
+              })()}
               <h2 className="mt-4 font-display text-2xl font-bold">{publicUser.displayName}</h2>
               <p className="text-sm text-[var(--accent)]">@{publicUser.username}</p>
               {publicUser.bio && (
@@ -344,7 +363,24 @@ export function ProfilePage() {
           /* Clean read-only profile overview — edit fields & Delete Account open ONLY after tapping Edit Profile */
           <div className="grid gap-6 md:grid-cols-12">
             <section className="flex flex-col items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center md:col-span-7">
-              <Avatar name={profile?.displayName || 'User'} photoURL={profile?.photoURL} size="xl" />
+              {(() => {
+                const myStory = user?.uid ? activeStoryByUid.get(user.uid) : undefined;
+                return myStory ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/app/updates/${myStory.storyId}`)}
+                    aria-label="View your active update"
+                    className="inline-flex flex-col items-center gap-1.5 transition hover:scale-105"
+                  >
+                    <Avatar name={profile?.displayName || 'User'} photoURL={profile?.photoURL} size="xl" hasStory />
+                    <span className="rounded-full bg-[var(--accent)]/15 px-2.5 py-0.5 text-[10px] font-bold text-[var(--accent)]">
+                      View Update
+                    </span>
+                  </button>
+                ) : (
+                  <Avatar name={profile?.displayName || 'User'} photoURL={profile?.photoURL} size="xl" />
+                );
+              })()}
               <h2 className="mt-4 flex items-center justify-center gap-1.5 font-display text-2xl font-bold">
                 {profile?.displayName}
                 {profile?.adminVerified && <CheckCircle2 className="h-5 w-5 text-[var(--accent-2)]" />}

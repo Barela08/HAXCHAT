@@ -5,6 +5,8 @@ interface AvatarProps {
   photoURL?: string | null;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   online?: boolean;
+  hasStory?: boolean;
+  storySeen?: boolean;
   className?: string;
 }
 
@@ -29,13 +31,21 @@ function pickColor(name: string): string {
   return BG_PALETTE[Math.abs(hash) % BG_PALETTE.length];
 }
 
-export function Avatar({ name, photoURL, size = 'md', online, className = '' }: AvatarProps) {
+export function Avatar({
+  name,
+  photoURL,
+  size = 'md',
+  online,
+  hasStory = false,
+  storySeen = false,
+  className = '',
+}: AvatarProps) {
   const safeSrc = photoURL?.startsWith('data:image/')
     ? photoURL
     : sanitizeUrl(photoURL);
 
-  return (
-    <span className={`relative inline-flex shrink-0 ${className}`}>
+  const inner = (
+    <>
       {safeSrc ? (
         <img
           src={safeSrc}
@@ -57,6 +67,28 @@ export function Avatar({ name, photoURL, size = 'md', online, className = '' }: 
           className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[var(--surface)] bg-[var(--accent)]"
         />
       )}
+    </>
+  );
+
+  if (hasStory) {
+    return (
+      <span
+        className={`relative inline-flex shrink-0 rounded-full p-[2px] ${
+          storySeen
+            ? 'bg-gradient-to-tr from-[var(--text-muted)]/45 to-[var(--border)]'
+            : 'bg-gradient-to-tr from-[#39E879] via-[#14D9B0] to-[#00C8D7]'
+        } ${className}`}
+      >
+        <span className="relative inline-flex rounded-full bg-[var(--surface)] p-[1.5px]">
+          {inner}
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <span className={`relative inline-flex shrink-0 ${className}`}>
+      {inner}
     </span>
   );
 }

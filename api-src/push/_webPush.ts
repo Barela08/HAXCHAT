@@ -145,7 +145,7 @@ export async function sendWebPushToRecipients(params: {
     let failed = 0;
     const staleIds: string[] = [];
 
-    const BATCH_SIZE = 15;
+    const BATCH_SIZE = 40;
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
       const batch = rows.slice(i, i + BATCH_SIZE);
       await Promise.all(
@@ -162,7 +162,7 @@ export async function sendWebPushToRecipients(params: {
               jsonPayload,
               {
                 TTL: params.payload.isCall ? 60 : 86_400,
-                urgency: params.payload.isCall ? 'high' : 'normal',
+                urgency: 'high',
               },
             );
             sent += 1;

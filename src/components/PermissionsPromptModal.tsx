@@ -13,6 +13,7 @@ import {
   PERMISSION_CATALOG,
   formatPermissionStateLabel,
   getBrowserPermissionRecoveryGuide,
+  markPermissionsPromptDismissedThisSession,
   markPermissionsSetupCompleted,
   queryAllPermissions,
   requestSinglePermission,
@@ -141,7 +142,10 @@ export function PermissionsPromptModal({
   };
 
   const handleLater = () => {
-    markPermissionsSetupCompleted(uid);
+    markPermissionsPromptDismissedThisSession(uid);
+    if (visibleCatalog.every((m) => states[m.name] === 'granted' || states[m.name] === 'unsupported')) {
+      markPermissionsSetupCompleted(uid);
+    }
     onClose();
   };
 

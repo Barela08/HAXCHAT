@@ -44,6 +44,7 @@ export const PERMISSION_CATALOG: readonly PermissionMeta[] = [
 ] as const;
 
 const PERMS_PROMPT_KEY_PREFIX = 'haxchat_permissions_prompted_v2:';
+const PERMS_SESSION_DISMISS_PREFIX = 'haxchat_permissions_session_dismissed_v1:';
 const CONTACTS_ACK_KEY_PREFIX = 'haxchat_contacts_perm_ack_v1:';
 
 export function hasPermissionsSetupCompleted(uid: string): boolean {
@@ -59,6 +60,24 @@ export function markPermissionsSetupCompleted(uid: string): void {
   if (!uid || typeof window === 'undefined') return;
   try {
     localStorage.setItem(`${PERMS_PROMPT_KEY_PREFIX}${uid}`, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function hasPermissionsPromptDismissedThisSession(uid: string): boolean {
+  if (!uid || typeof window === 'undefined') return true;
+  try {
+    return sessionStorage.getItem(`${PERMS_SESSION_DISMISS_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markPermissionsPromptDismissedThisSession(uid: string): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(`${PERMS_SESSION_DISMISS_PREFIX}${uid}`, '1');
   } catch {
     // ignore storage errors
   }

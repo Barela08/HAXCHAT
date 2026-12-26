@@ -26,6 +26,7 @@ import { Avatar } from '../components/Avatar';
 import { UserProfileModal } from '../components/UserProfileModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useCall } from '../contexts/CallContext';
+import { useActiveStoryMap } from '../hooks/useActiveStoryMap';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { CallRecord } from '../lib/types';
 import { formatCallDuration, formatRelativeTime, getConversationId, toMillisSafe } from '../lib/validation';
@@ -48,6 +49,7 @@ export function CallsPage() {
   } | null>(null);
 
   const uid = user?.uid || '';
+  const activeStoryByUid = useActiveStoryMap(uid);
 
   useEffect(() => {
     if (!uid) return;
@@ -224,34 +226,52 @@ export function CallsPage() {
                   key={c.callId}
                   className="flex items-center justify-between gap-2 px-3 py-3 transition hover:bg-[var(--surface-2)]/70 sm:px-4"
                 >
-                  {/* Entire row taps to immediately place the call back */}
-                  <button
-                    type="button"
-                    onClick={() => callBack(c.callType)}
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                    aria-label={`Call back ${peerName}`}
-                  >
-                    <Avatar name={peerName} size="md" />
-                    <div className="min-w-0 flex-1">
-                      <p className={`truncate text-sm font-semibold ${isMissed ? 'text-[var(--danger)]' : 'text-[var(--text)]'}`}>
-                        {peerName}
-                      </p>
-                      <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
-                        <DirIcon className={`h-3.5 w-3.5 shrink-0 ${dirColor}`} />
-                        <span>
-                          {isMissed ? 'Missed' : isOutgoing ? 'Outgoing' : 'Incoming'} · {c.callType}
-                        </span>
-                        {c.durationSeconds > 0 && (
-                          <span className="font-mono-tabular">· {formatCallDuration(c.durationSeconds)}</span>
-                        )}
-                      </p>
-                      <p className="mt-0.5 font-mono-tabular text-[10px] text-[var(--text-muted)]">
-                        {createdMs ? new Date(createdMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
-                        {endedMs ? ` → Cut ${new Date(endedMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
-                        {createdMs ? ` · ${formatRelativeTime(createdMs)}` : ''}
-                      </p>
-                    </div>
-                  </button>
+                  {/* Tap avatar with ring to open active update directly; tap row to call back */}
+                  {(() => {
+                    const peerStory = activeStoryByUid.get(peerUid);
+                    return (
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (peerStory) {
+                              navigate(`/app/updates/${peerStory.storyId}`);
+                            } else {
+                              setProfilePeer({ uid: peerUid, name: peerName, username: peerUser });
+                            }
+                          }}
+                          aria-label={peerStory ? `View ${peerName}'s update` : `View ${peerName}'s profile`}
+                          className="shrink-0 rounded-full transition hover:scale-105"
+                        >
+                          <Avatar name={peerName} size="md" hasStory={Boolean(peerStory)} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => callBack(c.callType)}
+                          className="min-w-0 flex-1 text-left"
+                          aria-label={`Call back ${peerName}`}
+                        >
+                          <p className={`truncate text-sm font-semibold ${isMissed ? 'text-[var(--danger)]' : 'text-[var(--text)]'}`}>
+                            {peerName}
+                          </p>
+                          <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                            <DirIcon className={`h-3.5 w-3.5 shrink-0 ${dirColor}`} />
+                            <span>
+                              {isMissed ? 'Missed' : isOutgoing ? 'Outgoing' : 'Incoming'} · {c.callType}
+                            </span>
+                            {c.durationSeconds > 0 && (
+                              <span className="font-mono-tabular">· {formatCallDuration(c.durationSeconds)}</span>
+                            )}
+                          </p>
+                          <p className="mt-0.5 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                            {createdMs ? new Date(createdMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                            {endedMs ? ` → Cut ${new Date(endedMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                            {createdMs ? ` · ${formatRelativeTime(createdMs)}` : ''}
+                          </p>
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   <div className="flex shrink-0 items-center gap-1">
                     <button
@@ -322,6 +342,7 @@ export function CallsPage() {
       {profilePeer && (
         <UserProfileModal
           uid={profilePeer.uid}
+          currentUid={uid}
           fallbackName={profilePeer.name}
           fallbackUsername={profilePeer.username}
           onClose={() => setProfilePeer(null)}

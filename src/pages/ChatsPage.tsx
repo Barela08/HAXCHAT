@@ -75,12 +75,14 @@ import {
 import { EmojiGifPicker } from '../components/EmojiGifPicker';
 import { LocationMessageCard } from '../components/LocationMessageCard';
 import { MessageStatusIcon, type MessageDeliveryStatus } from '../components/MessageStatusIcon';
+import { SwipeToReplyRow } from '../components/SwipeToReplyRow';
 import { UnifiedForwardSheet } from '../components/UnifiedForwardSheet';
 import { UserProfileModal, type DisappearingDuration } from '../components/UserProfileModal';
 import { WallpaperAdjustControls } from '../components/WallpaperAdjustControls';
 import { useAppLock } from '../contexts/AppLockContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useCall } from '../contexts/CallContext';
+import { useActiveStoryMap } from '../hooks/useActiveStoryMap';
 import {
   buildQuickGifText,
   getGifAnimationClass,
@@ -236,6 +238,7 @@ export function ChatsPage() {
   const [sending, setSending] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [replyTo, setReplyTo] = useState<ReplyRef | null>(null);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
   const [editingMsg, setEditingMsg] = useState<Message | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [pickerInitialTab, setPickerInitialTab] = useState<'emoji' | 'gif'>('emoji');
@@ -296,6 +299,7 @@ export function ChatsPage() {
   const [renameDraft, setRenameDraft] = useState('');
 
   const uid = user?.uid || '';
+  const activeStoryByUid = useActiveStoryMap(uid);
   const { aliases, resolveName, saveAlias, clearAlias } = useContactAliases(uid);
   const { discovered: discoveredContacts, mergeMatches: mergeDiscoveredContacts } = useDiscoveredContacts(uid);
   const [syncingModalContacts, setSyncingModalContacts] = useState(false);
@@ -1234,11 +1238,18 @@ export function ChatsPage() {
 
     try {
       if (stagedFiles.length === 0) {
-        await commitMessageDoc('text', text, null, text, true);
+        const previousReply = replyTo;
         setDraft('');
         setReplyTo(null);
         setShowEmojiPicker(false);
         void setTyping(false);
+        try {
+          await commitMessageDoc('text', text, null, text, true);
+        } catch (sendErr) {
+          setDraft((curr) => (curr ? curr : text));
+          setReplyTo((curr) => (curr ? curr : previousReply));
+          throw sendErr;
+        }
         return;
       }
 
@@ -2344,6 +2355,17 @@ export function ChatsPage() {
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      if (user && activeChat.peerUid) {
+        void triggerWebPushNotification(user, {
+          recipientUids: [activeChat.peerUid],
+          title: profile?.displayName || (profile?.username ? `@${profile.username}` : 'HAXCHAT'),
+          body: preview,
+          url: `/app/chats/${activeConvId}`,
+          tag: `chat_${activeConvId}`,
+          kind: 'message',
+          conversationId: activeConvId,
+        });
+      }
     } catch {
       notify('Could not send sticker right now.');
     }
@@ -2752,19 +2774,28 @@ export function ChatsPage() {
                       onPointerLeave={clearLongPress}
                       className="flex w-full items-center gap-2.5 px-3 py-2.5 sm:px-4"
                     >
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          clearLongPress();
-                          setRowProfileChat(c);
-                        }}
-                        aria-label={`View ${displayName}'s profile`}
-                        title={`View ${displayName}'s profile`}
-                        className="shrink-0 rounded-full ring-2 ring-transparent transition hover:ring-[var(--accent)]/60 focus-visible:outline-none focus-visible:ring-[var(--accent)]"
-                      >
-                        <Avatar name={displayName} photoURL={c.peerPhotoURL} size="md" />
-                      </button>
+                      {(() => {
+                        const peerStory = activeStoryByUid.get(c.peerUid);
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              clearLongPress();
+                              if (peerStory) {
+                                navigate(`/app/updates/${peerStory.storyId}`);
+                              } else {
+                                setRowProfileChat(c);
+                              }
+                            }}
+                            aria-label={peerStory ? `View ${displayName}'s update` : `View ${displayName}'s profile`}
+                            title={peerStory ? `View ${displayName}'s update` : `View ${displayName}'s profile`}
+                            className="shrink-0 rounded-full ring-2 ring-transparent transition hover:scale-105 hover:ring-[var(--accent)]/60 focus-visible:outline-none focus-visible:ring-[var(--accent)]"
+                          >
+                            <Avatar name={displayName} photoURL={c.peerPhotoURL} size="md" hasStory={Boolean(peerStory)} />
+                          </button>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => {
@@ -2959,31 +2990,52 @@ export function ChatsPage() {
                 >
                   <ArrowLeft className="h-5 w-5" aria-hidden="true" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPeerProfile(true)}
-                  className="flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 text-left transition hover:bg-[var(--surface-2)]"
-                  aria-label={`View ${resolveName(activeChat.peerUid, peerProfile?.displayName || activeChat.peerDisplayName)}'s profile`}
-                >
-                  <Avatar
-                    name={resolveName(activeChat.peerUid, peerProfile?.displayName || activeChat.peerDisplayName)}
-                    photoURL={peerProfile?.photoURL || activeChat.peerPhotoURL}
-                    size="sm"
-                    online={Boolean(peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody')}
-                  />
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-[var(--text)]">
-                      {resolveName(activeChat.peerUid, peerProfile?.displayName || activeChat.peerDisplayName)}
-                    </p>
-                    <p className="truncate text-xs text-[var(--text-muted)]">
-                      {peerState?.isTyping
-                        ? 'Typing…'
-                        : peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody'
-                          ? 'Online'
-                          : `@${activeChat.peerUsername}`}
-                    </p>
-                  </div>
-                </button>
+                {(() => {
+                  const headerStory = activeStoryByUid.get(activeChat.peerUid);
+                  const peerShownName = resolveName(activeChat.peerUid, peerProfile?.displayName || activeChat.peerDisplayName);
+                  return (
+                    <div className="flex min-w-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (headerStory) {
+                            navigate(`/app/updates/${headerStory.storyId}`);
+                          } else {
+                            setShowPeerProfile(true);
+                          }
+                        }}
+                        aria-label={headerStory ? `View ${peerShownName}'s update` : `View ${peerShownName}'s profile`}
+                        title={headerStory ? `View ${peerShownName}'s update` : `View ${peerShownName}'s profile`}
+                        className="shrink-0 rounded-full transition hover:scale-105"
+                      >
+                        <Avatar
+                          name={peerShownName}
+                          photoURL={peerProfile?.photoURL || activeChat.peerPhotoURL}
+                          size="sm"
+                          hasStory={Boolean(headerStory)}
+                          online={Boolean(peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody')}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowPeerProfile(true)}
+                        className="min-w-0 rounded-xl px-1 py-1 text-left transition hover:bg-[var(--surface-2)]"
+                        aria-label={`View ${peerShownName}'s profile`}
+                      >
+                        <p className="truncate text-sm font-semibold text-[var(--text)]">
+                          {peerShownName}
+                        </p>
+                        <p className="truncate text-xs text-[var(--text-muted)]">
+                          {peerState?.isTyping
+                            ? 'Typing…'
+                            : peerProfile?.isOnline && peerProfile?.privacySettings?.onlineVisibility !== 'nobody'
+                              ? 'Online'
+                              : `@${activeChat.peerUsername}`}
+                        </p>
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="flex items-center gap-1">
@@ -3230,7 +3282,20 @@ export function ChatsPage() {
                         {m.deleted ? (
                           <DeletedMessageBubble timeLabel={createdMs ? formatMessageTime(createdMs) : 'now'} />
                         ) : (
-                        <div className={`group relative flex max-w-[88%] items-start gap-1.5 sm:max-w-[72%] lg:max-w-[65%] ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
+                        <SwipeToReplyRow
+                          onReply={() => {
+                            setReplyTo({
+                              messageId: m.messageId,
+                              senderId: m.senderId,
+                              senderName: isMine ? 'You' : activeChat.peerDisplayName,
+                              snippet: m.text.slice(0, 80) || 'Attachment',
+                            });
+                            setActiveMsgMenu(null);
+                            window.setTimeout(() => composerInputRef.current?.focus(), 40);
+                          }}
+                          className={isMine ? 'items-end' : 'items-start'}
+                        >
+                        <div className={`group relative flex max-w-[88%] items-start gap-1.5 sm:max-w-[72%] lg:max-w-[65%] ${isMine ? 'flex-row-reverse self-end' : 'flex-row self-start'}`}>
                           <div
                             className={`min-w-0 max-w-full overflow-hidden rounded-2xl px-3 py-2.5 text-sm leading-relaxed sm:px-3.5 ${
                               isMine
@@ -3423,6 +3488,7 @@ export function ChatsPage() {
                             </div>
                           )}
                         </div>
+                        </SwipeToReplyRow>
                         )}
                         {reactions.length > 0 && !m.deleted && (
                           <div className="mt-1 flex gap-1">
@@ -3650,6 +3716,7 @@ export function ChatsPage() {
                       </button>
 
                       <input
+                        ref={composerInputRef}
                         type="text"
                         value={draft}
                         onChange={(e) => handleDraftChange(e.target.value)}

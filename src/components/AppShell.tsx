@@ -26,8 +26,10 @@ import { CallProvider } from '../contexts/CallContext';
 import { isChatIdLocked } from '../lib/appLock';
 import { db } from '../lib/firebase';
 import {
+  hasPermissionsPromptDismissedThisSession,
   hasPermissionsSetupCompleted,
   queryAllPermissions,
+  type AppPermissionName,
 } from '../lib/permissions';
 import {
   closeSystemNotifications,
@@ -68,6 +70,7 @@ export function AppShell() {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [permsModalOpen, setPermsModalOpen] = useState(false);
+  const [permsModalList, setPermsModalList] = useState<AppPermissionName[] | undefined>(undefined);
   const menuRef = useRef<HTMLDivElement>(null);
   const seenNotifEventsRef = useRef<Set<string>>(new Set());
   const initialChatsLoadedRef = useRef(false);
@@ -137,17 +140,33 @@ export function AppShell() {
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
   }, [uid, navigate]);
 
-  // Prompt every logged-in user once for mobile popup Notifications + Contacts (Mic & Camera stay optional in Settings)
+  // Show permissions Allow popup on app open for first-time users and anyone who hasn't allowed Notifications yet
   useEffect(() => {
     if (!uid || !user?.emailVerified || needsProfileSetup) return;
     if (profile && profile.onboardingCompleted === false) return;
     if (location.pathname === '/app/onboarding') return;
-    if (hasPermissionsSetupCompleted(uid)) return;
+    if (hasPermissionsPromptDismissedThisSession(uid)) return;
 
+    const isFirstTime = !hasPermissionsSetupCompleted(uid);
     let cancelled = false;
     void queryAllPermissions(uid).then((states) => {
       if (cancelled) return;
-      if (states.notifications === 'not_requested' || states.contacts === 'not_requested') {
+      if (isFirstTime) {
+        const needsAny =
+          states.notifications !== 'granted' ||
+          states.microphone === 'not_requested' ||
+          states.camera === 'not_requested' ||
+          states.contacts === 'not_requested';
+        if (needsAny) {
+          setPermsModalList(undefined);
+          setPermsModalOpen(true);
+        }
+        return;
+      }
+      if (states.notifications !== 'granted' && states.notifications !== 'unsupported') {
+        const pending: AppPermissionName[] = ['notifications'];
+        if (states.contacts === 'not_requested') pending.push('contacts');
+        setPermsModalList(pending);
         setPermsModalOpen(true);
       }
     });
@@ -633,7 +652,12 @@ export function AppShell() {
         <PermissionsPromptModal
           uid={uid}
           open={permsModalOpen}
-          onlyPermissions={['notifications', 'contacts']}
+          onlyPermissions={permsModalList}
+          onUpdated={(nextStates) => {
+            if (nextStates.notifications === 'granted' && user) {
+              void syncWebPushSubscription(user);
+            }
+          }}
           onClose={() => setPermsModalOpen(false)}
         />
       </div>
